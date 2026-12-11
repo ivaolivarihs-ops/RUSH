@@ -151,7 +151,7 @@ class QuizletImporter(
     }
 
     private fun extractTitle(html: String): String? {
-        val ogTitle = Regex("""<meta[^>]*property="og:title"[^>]*content="([^"]+)"""", RegexOption.IGNORE_CASE)
+        val ogTitle = Regex("<meta[^>]*property=\"og:title\"[^>]*content=\"([^\"]+)\"", RegexOption.IGNORE_CASE)
             .find(html)?.groupValues?.getOrNull(1)
         val tagTitle = Regex("""<title>(.*?)</title>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
             .find(html)?.groupValues?.getOrNull(1)
@@ -189,7 +189,7 @@ class QuizletImporter(
             .replace("&amp;", "&")
             .replace("&lt;", "<")
             .replace("&gt;", ">")
-            .replace("&quot;", """)
+            .replace("&quot;", "\"")
             .replace("&#39;", "'")
             .replace("&nbsp;", " ")
             .replace(Regex("\s+"), " ")
