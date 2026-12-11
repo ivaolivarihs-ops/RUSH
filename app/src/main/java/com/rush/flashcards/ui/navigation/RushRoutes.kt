@@ -1,0 +1,19 @@
+package com.rush.flashcards.ui.navigation
+
+object RushRoutes {
+    const val HOME = "home"
+    const val ALL_DECKS = "all_decks"
+    const val CATEGORIES = "categories"
+    const val FAVORITES = "favorites"
+    const val RECENTLY_STUDIED = "recently_studied"
+    const val HISTORY = "history"
+    const val IMPORT = "import"
+    const val SETTINGS = "settings"
+    const val SEARCH = "search"
+    const val DECK_DETAIL = "deck/{deckId}"
+    const val REVIEWER = "review/{deckId}"
+    const val REVIEW_FAVORITES = "review_favorites"
+
+    fun deckDetail(deckId: String) = "deck/$deckId"
+    fun reviewer(deckId: String) = "review/$deckId"
+}
