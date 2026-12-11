@@ -131,7 +131,7 @@ class QuizletImporter(
 
         for (line in lines) {
             val parts = when {
-                line.contains("	") -> line.split("	", limit = 2)
+                line.contains("\t") -> line.split("\t", limit = 2)
                 line.contains(" - ") -> line.split(" - ", limit = 2)
                 line.contains(" :: ") -> line.split(" :: ", limit = 2)
                 line.contains(",") -> line.split(",", limit = 2)
@@ -192,7 +192,7 @@ class QuizletImporter(
             .replace("&quot;", "\"")
             .replace("&#39;", "'")
             .replace("&nbsp;", " ")
-            .replace(Regex("\s+"), " ")
+            .replace(Regex("\\s+"), " ")
             .trim()
     }
 }
