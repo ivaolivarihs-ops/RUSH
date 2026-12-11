@@ -83,7 +83,7 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
         if (title.isBlank()) return
         viewModelScope.launch {
             repo.createDeck(title, description, categoryId)
-            _statusMessage.value = "Created deck "$title""
+            _statusMessage.value = "Created deck '$title'"
         }
     }
 
@@ -173,7 +173,7 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
         if (name.isBlank()) return
         viewModelScope.launch {
             repo.createCategory(name)
-            _statusMessage.value = "Created category "$name""
+            _statusMessage.value = "Created category '$name'"
         }
     }
 
@@ -196,7 +196,7 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
             when (val res = quizletImporter.importFromUrl(url)) {
                 is ImportResult.Success -> {
                     val deck = repo.saveImportedStudySet(res.studySet, customTitle)
-                    _statusMessage.value = "Imported "${deck.title}" (${res.studySet.cards.size} cards)"
+                    _statusMessage.value = "Imported '${deck.title}' (${res.studySet.cards.size} cards)"
                     onSuccess(deck.id)
                 }
                 is ImportResult.Error -> _statusMessage.value = res.message
@@ -210,7 +210,7 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
             when (val res = quizletImporter.parseManualText(title, rawText)) {
                 is ImportResult.Success -> {
                     val deck = repo.saveImportedStudySet(res.studySet, title)
-                    _statusMessage.value = "Imported "${deck.title}" (${res.studySet.cards.size} cards)"
+                    _statusMessage.value = "Imported '${deck.title}' (${res.studySet.cards.size} cards)"
                     onSuccess(deck.id)
                 }
                 is ImportResult.Error -> _statusMessage.value = res.message
