@@ -11,26 +11,26 @@ data class CardSearchHit(
 
 @Dao
 interface CardDao {
-    @Query("SELECT * FROM cards WHERE deckId = :deckId ORDER BY sortOrder ASC, createdAt ASC")
+    @Query("SELECT * FROM cards WHERE deckId = :deckId AND deletedAt IS NULL ORDER BY sortOrder ASC, createdAt ASC")
     fun observeByDeck(deckId: String): Flow<List<CardEntity>>
 
-    @Query("SELECT * FROM cards WHERE deckId = :deckId ORDER BY sortOrder ASC, createdAt ASC")
+    @Query("SELECT * FROM cards WHERE deletedAt IS NOT NULL ORDER BY deletedAt DESC")
+    fun observeDeleted(): Flow<List<CardEntity>>
+
+    @Query("SELECT * FROM cards WHERE deckId = :deckId AND deletedAt IS NULL ORDER BY sortOrder ASC, createdAt ASC")
     suspend fun getByDeckOnce(deckId: String): List<CardEntity>
 
-    @Query("SELECT * FROM cards WHERE deckId IN (:deckIds)")
+    @Query("SELECT * FROM cards WHERE deckId IN (:deckIds) AND deletedAt IS NULL")
     suspend fun getByDeckIdsOnce(deckIds: List<String>): List<CardEntity>
 
-    @Query("SELECT * FROM cards")
+    @Query("SELECT * FROM cards WHERE deletedAt IS NULL")
     suspend fun getAllOnce(): List<CardEntity>
-
-    @Query("SELECT * FROM cards WHERE isFavorite = 1 ORDER BY updatedAt DESC")
-    fun observeFavorites(): Flow<List<CardEntity>>
 
     @Query("""
         SELECT c.*, d.title AS deckTitle
         FROM cards c
-        INNER JOIN decks d ON d.id = c.deckId
-        WHERE c.isFavorite = 1
+        INNER JOIN decks d ON d.id = c.deckId AND d.deletedAt IS NULL
+        WHERE c.deletedAt IS NULL AND c.isFavorite = 1
           AND (:query = '' OR c.front LIKE '%' || :query || '%' OR c.back LIKE '%' || :query || '%' OR d.title LIKE '%' || :query || '%')
         ORDER BY c.updatedAt DESC
     """)
@@ -39,10 +39,11 @@ interface CardDao {
     @Query("""
         SELECT c.*, d.title AS deckTitle
         FROM cards c
-        INNER JOIN decks d ON d.id = c.deckId
-        WHERE c.front LIKE '%' || :query || '%'
+        INNER JOIN decks d ON d.id = c.deckId AND d.deletedAt IS NULL
+        WHERE c.deletedAt IS NULL
+          AND (c.front LIKE '%' || :query || '%'
            OR c.back LIKE '%' || :query || '%'
-           OR c.notes LIKE '%' || :query || '%'
+           OR c.notes LIKE '%' || :query || '%')
         ORDER BY c.isFavorite DESC, c.updatedAt DESC
         LIMIT 100
     """)
@@ -62,6 +63,15 @@ interface CardDao {
 
     @Query("UPDATE cards SET isFavorite = :isFavorite, updatedAt = :updatedAt WHERE id = :id")
     suspend fun setFavorite(id: String, isFavorite: Boolean, updatedAt: Long = System.currentTimeMillis())
+
+    @Query("UPDATE cards SET deckId = :newDeckId, updatedAt = :updatedAt WHERE id = :id")
+    suspend fun moveToDeck(id: String, newDeckId: String, updatedAt: Long = System.currentTimeMillis())
+
+    @Query("UPDATE cards SET deletedAt = :deletedAt WHERE id = :id")
+    suspend fun setDeletedAt(id: String, deletedAt: Long?)
+
+    @Query("UPDATE cards SET deletedAt = :deletedAt WHERE deckId = :deckId")
+    suspend fun setDeletedAtForDeck(deckId: String, deletedAt: Long?)
 
     @Query("DELETE FROM cards WHERE id = :id")
     suspend fun deleteById(id: String)

@@ -17,22 +17,20 @@ data class ApkjManifest(
 ) {
     companion object {
         const val FORMAT_ID = "RUSH_APKJ_ARCHIVE"
-        const val CURRENT_VERSION = 1
+        const val CURRENT_VERSION = 2
         const val MANIFEST_ENTRY = "manifest.json"
         const val PAYLOAD_ENTRY = "payload.json"
     }
 }
 
-enum class ExportScope {
-    FULL,
-    SELECTED_DECKS
-}
+enum class ExportScope { FULL, SELECTED_DECKS }
 
 @Serializable
 data class ApkjPayload(
     val categories: List<CategoryEntity> = emptyList(),
     val decks: List<DeckEntity> = emptyList(),
     val cards: List<CardEntity> = emptyList(),
+    val cardImages: List<CardImageEntity> = emptyList(),
     val reviewHistory: List<ReviewHistoryEntity> = emptyList(),
     val settings: List<AppSettingsEntity> = emptyList()
 )

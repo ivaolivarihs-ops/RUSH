@@ -9,6 +9,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.rush.flashcards.data.local.dao.ReviewHistoryItem
+import com.rush.flashcards.domain.FsrsScheduler
 import java.text.SimpleDateFormat
 import java.util.*
 
@@ -34,15 +35,15 @@ fun LearningHistoryScreen(
                 ) {
                     Column {
                         Text("$totalReviews", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                        Text("Total Reviews", style = MaterialTheme.typography.bodySmall)
+                        Text("Reviews", style = MaterialTheme.typography.bodySmall)
                     }
                     Column {
                         Text("$knownReviews", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                        Text("Marked Known", style = MaterialTheme.typography.bodySmall)
+                        Text("Recalled", style = MaterialTheme.typography.bodySmall)
                     }
                     Column {
                         Text("$accuracy%", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                        Text("Known Rate", style = MaterialTheme.typography.bodySmall)
+                        Text("Success", style = MaterialTheme.typography.bodySmall)
                     }
                 }
             }
@@ -52,10 +53,14 @@ fun LearningHistoryScreen(
                 Column(modifier = Modifier.padding(12.dp)) {
                     Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                         Text(item.deckTitle, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
-                        Text(item.history.result.name, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                        Text(item.history.rating.name, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                     }
-                    Text(item.cardFront, style = MaterialTheme.typography.bodyMedium)
-                    Text(formatter.format(Date(item.history.reviewedAt)), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(item.cardFront, style = MaterialTheme.typography.bodyMedium, maxLines = 2)
+                    Text(
+                        "${FsrsScheduler.formatInterval(item.history.previousIntervalDays)} → ${FsrsScheduler.formatInterval(item.history.newIntervalDays)} • ${formatter.format(Date(item.history.reviewedAt))}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
         }

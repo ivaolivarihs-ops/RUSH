@@ -8,6 +8,7 @@ object RushRoutes {
     const val RECENTLY_STUDIED = "recently_studied"
     const val HISTORY = "history"
     const val IMPORT = "import"
+    const val TRASH = "trash"
     const val SETTINGS = "settings"
     const val SEARCH = "search"
     const val DECK_DETAIL = "deck/{deckId}"

@@ -15,44 +15,45 @@ data class DeckWithStats(
 @Dao
 interface DeckDao {
     @Query("""
-        SELECT d.*, 
+        SELECT d.*,
                COUNT(c.id) AS totalCards,
-               COALESCE(SUM(CASE WHEN c.status = 'KNOWN' THEN 1 ELSE 0 END), 0) AS knownCards,
-               COALESCE(SUM(CASE WHEN c.status = 'DIFFICULT' THEN 1 ELSE 0 END), 0) AS difficultCards,
+               COALESCE(SUM(CASE WHEN c.status = 'REVIEW' THEN 1 ELSE 0 END), 0) AS knownCards,
+               COALESCE(SUM(CASE WHEN c.status = 'RELEARNING' OR c.status = 'LEARNING' THEN 1 ELSE 0 END), 0) AS difficultCards,
                cat.name AS categoryName
         FROM decks d
-        LEFT JOIN cards c ON c.deckId = d.id
-        LEFT JOIN categories cat ON cat.id = d.categoryId
+        LEFT JOIN cards c ON c.deckId = d.id AND c.deletedAt IS NULL
+        LEFT JOIN categories cat ON cat.id = d.categoryId AND cat.deletedAt IS NULL
+        WHERE d.deletedAt IS NULL AND d.isArchived = 0
         GROUP BY d.id
-        ORDER BY d.isFavorite DESC, d.updatedAt DESC
+        ORDER BY d.isPinned DESC, d.isFavorite DESC, d.updatedAt DESC
     """)
     fun observeAllWithStats(): Flow<List<DeckWithStats>>
 
     @Query("""
-        SELECT d.*, 
+        SELECT d.*,
                COUNT(c.id) AS totalCards,
-               COALESCE(SUM(CASE WHEN c.status = 'KNOWN' THEN 1 ELSE 0 END), 0) AS knownCards,
-               COALESCE(SUM(CASE WHEN c.status = 'DIFFICULT' THEN 1 ELSE 0 END), 0) AS difficultCards,
+               COALESCE(SUM(CASE WHEN c.status = 'REVIEW' THEN 1 ELSE 0 END), 0) AS knownCards,
+               COALESCE(SUM(CASE WHEN c.status = 'RELEARNING' OR c.status = 'LEARNING' THEN 1 ELSE 0 END), 0) AS difficultCards,
                cat.name AS categoryName
         FROM decks d
-        LEFT JOIN cards c ON c.deckId = d.id
-        LEFT JOIN categories cat ON cat.id = d.categoryId
-        WHERE d.isFavorite = 1
+        LEFT JOIN cards c ON c.deckId = d.id AND c.deletedAt IS NULL
+        LEFT JOIN categories cat ON cat.id = d.categoryId AND cat.deletedAt IS NULL
+        WHERE d.deletedAt IS NULL AND d.isFavorite = 1
         GROUP BY d.id
         ORDER BY d.updatedAt DESC
     """)
     fun observeFavoriteDecks(): Flow<List<DeckWithStats>>
 
     @Query("""
-        SELECT d.*, 
+        SELECT d.*,
                COUNT(c.id) AS totalCards,
-               COALESCE(SUM(CASE WHEN c.status = 'KNOWN' THEN 1 ELSE 0 END), 0) AS knownCards,
-               COALESCE(SUM(CASE WHEN c.status = 'DIFFICULT' THEN 1 ELSE 0 END), 0) AS difficultCards,
+               COALESCE(SUM(CASE WHEN c.status = 'REVIEW' THEN 1 ELSE 0 END), 0) AS knownCards,
+               COALESCE(SUM(CASE WHEN c.status = 'RELEARNING' OR c.status = 'LEARNING' THEN 1 ELSE 0 END), 0) AS difficultCards,
                cat.name AS categoryName
         FROM decks d
-        LEFT JOIN cards c ON c.deckId = d.id
-        LEFT JOIN categories cat ON cat.id = d.categoryId
-        WHERE d.lastStudiedAt IS NOT NULL
+        LEFT JOIN cards c ON c.deckId = d.id AND c.deletedAt IS NULL
+        LEFT JOIN categories cat ON cat.id = d.categoryId AND cat.deletedAt IS NULL
+        WHERE d.deletedAt IS NULL AND d.lastStudiedAt IS NOT NULL
         GROUP BY d.id
         ORDER BY d.lastStudiedAt DESC
         LIMIT 20
@@ -60,45 +61,49 @@ interface DeckDao {
     fun observeRecentlyStudied(): Flow<List<DeckWithStats>>
 
     @Query("""
-        SELECT d.*, 
+        SELECT d.*,
                COUNT(c.id) AS totalCards,
-               COALESCE(SUM(CASE WHEN c.status = 'KNOWN' THEN 1 ELSE 0 END), 0) AS knownCards,
-               COALESCE(SUM(CASE WHEN c.status = 'DIFFICULT' THEN 1 ELSE 0 END), 0) AS difficultCards,
+               COALESCE(SUM(CASE WHEN c.status = 'REVIEW' THEN 1 ELSE 0 END), 0) AS knownCards,
+               COALESCE(SUM(CASE WHEN c.status = 'RELEARNING' OR c.status = 'LEARNING' THEN 1 ELSE 0 END), 0) AS difficultCards,
                cat.name AS categoryName
         FROM decks d
-        LEFT JOIN cards c ON c.deckId = d.id
-        LEFT JOIN categories cat ON cat.id = d.categoryId
-        WHERE d.categoryId = :categoryId
+        LEFT JOIN cards c ON c.deckId = d.id AND c.deletedAt IS NULL
+        LEFT JOIN categories cat ON cat.id = d.categoryId AND cat.deletedAt IS NULL
+        WHERE d.deletedAt IS NULL AND d.categoryId = :categoryId
         GROUP BY d.id
-        ORDER BY d.isFavorite DESC, d.title ASC
+        ORDER BY d.isPinned DESC, d.isFavorite DESC, d.title ASC
     """)
     fun observeByCategory(categoryId: String): Flow<List<DeckWithStats>>
+
+    @Query("SELECT * FROM decks WHERE deletedAt IS NOT NULL ORDER BY deletedAt DESC")
+    fun observeDeleted(): Flow<List<DeckEntity>>
 
     @Query("SELECT * FROM decks WHERE id = :id")
     suspend fun getById(id: String): DeckEntity?
 
-    @Query("SELECT * FROM decks WHERE id = :id")
+    @Query("SELECT * FROM decks WHERE id = :id AND deletedAt IS NULL")
     fun observeById(id: String): Flow<DeckEntity?>
 
-    @Query("SELECT * FROM decks")
+    @Query("SELECT * FROM decks WHERE deletedAt IS NULL")
     suspend fun getAllOnce(): List<DeckEntity>
 
     @Query("SELECT * FROM decks WHERE id IN (:deckIds)")
     suspend fun getByIds(deckIds: List<String>): List<DeckEntity>
 
     @Query("""
-        SELECT d.*, 
+        SELECT d.*,
                COUNT(c.id) AS totalCards,
-               COALESCE(SUM(CASE WHEN c.status = 'KNOWN' THEN 1 ELSE 0 END), 0) AS knownCards,
-               COALESCE(SUM(CASE WHEN c.status = 'DIFFICULT' THEN 1 ELSE 0 END), 0) AS difficultCards,
+               COALESCE(SUM(CASE WHEN c.status = 'REVIEW' THEN 1 ELSE 0 END), 0) AS knownCards,
+               COALESCE(SUM(CASE WHEN c.status = 'RELEARNING' OR c.status = 'LEARNING' THEN 1 ELSE 0 END), 0) AS difficultCards,
                cat.name AS categoryName
         FROM decks d
-        LEFT JOIN cards c ON c.deckId = d.id
-        LEFT JOIN categories cat ON cat.id = d.categoryId
-        WHERE d.title LIKE '%' || :query || '%'
+        LEFT JOIN cards c ON c.deckId = d.id AND c.deletedAt IS NULL
+        LEFT JOIN categories cat ON cat.id = d.categoryId AND cat.deletedAt IS NULL
+        WHERE d.deletedAt IS NULL
+          AND (d.title LIKE '%' || :query || '%'
            OR d.description LIKE '%' || :query || '%'
            OR d.sourceUrl LIKE '%' || :query || '%'
-           OR cat.name LIKE '%' || :query || '%'
+           OR cat.name LIKE '%' || :query || '%')
         GROUP BY d.id
         ORDER BY d.isFavorite DESC, d.title ASC
     """)
@@ -116,11 +121,20 @@ interface DeckDao {
     @Query("UPDATE decks SET isFavorite = :isFavorite, updatedAt = :updatedAt WHERE id = :id")
     suspend fun setFavorite(id: String, isFavorite: Boolean, updatedAt: Long = System.currentTimeMillis())
 
+    @Query("UPDATE decks SET isPinned = :isPinned, updatedAt = :updatedAt WHERE id = :id")
+    suspend fun setPinned(id: String, isPinned: Boolean, updatedAt: Long = System.currentTimeMillis())
+
+    @Query("UPDATE decks SET isArchived = :isArchived, updatedAt = :updatedAt WHERE id = :id")
+    suspend fun setArchived(id: String, isArchived: Boolean, updatedAt: Long = System.currentTimeMillis())
+
     @Query("UPDATE decks SET categoryId = :categoryId, updatedAt = :updatedAt WHERE id = :id")
     suspend fun assignCategory(id: String, categoryId: String?, updatedAt: Long = System.currentTimeMillis())
 
     @Query("UPDATE decks SET lastStudiedAt = :timestamp, updatedAt = :timestamp WHERE id = :id")
-    suspend fun updateLastStudied(id: String, timestamp: Long = System.currentTimeMillis())
+    suspend fun updateLastStudied(id: String, timestamp: Long? = System.currentTimeMillis())
+
+    @Query("UPDATE decks SET deletedAt = :deletedAt WHERE id = :id")
+    suspend fun setDeletedAt(id: String, deletedAt: Long?)
 
     @Query("DELETE FROM decks WHERE id = :id")
     suspend fun deleteById(id: String)

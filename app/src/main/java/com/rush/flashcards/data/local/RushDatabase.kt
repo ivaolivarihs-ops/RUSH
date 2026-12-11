@@ -13,10 +13,11 @@ import com.rush.flashcards.data.local.entity.*
         CategoryEntity::class,
         DeckEntity::class,
         CardEntity::class,
+        CardImageEntity::class,
         ReviewHistoryEntity::class,
         AppSettingsEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
@@ -24,6 +25,7 @@ abstract class RushDatabase : RoomDatabase() {
     abstract fun categoryDao(): CategoryDao
     abstract fun deckDao(): DeckDao
     abstract fun cardDao(): CardDao
+    abstract fun cardImageDao(): CardImageDao
     abstract fun reviewHistoryDao(): ReviewHistoryDao
     abstract fun settingsDao(): SettingsDao
 

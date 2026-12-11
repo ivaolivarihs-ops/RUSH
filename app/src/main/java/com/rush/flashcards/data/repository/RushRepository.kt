@@ -8,8 +8,7 @@ import com.rush.flashcards.data.local.dao.CardSearchHit
 import com.rush.flashcards.data.local.dao.DeckWithStats
 import com.rush.flashcards.data.local.dao.ReviewHistoryItem
 import com.rush.flashcards.data.local.entity.*
-import com.rush.flashcards.domain.NoOpStudyEventHook
-import com.rush.flashcards.domain.StudyEventHook
+import com.rush.flashcards.domain.*
 import kotlinx.coroutines.flow.Flow
 import java.io.InputStream
 import java.io.OutputStream
@@ -23,6 +22,7 @@ class RushRepository(
     private val categoryDao = db.categoryDao()
     private val deckDao = db.deckDao()
     private val cardDao = db.cardDao()
+    private val cardImageDao = db.cardImageDao()
     private val historyDao = db.reviewHistoryDao()
     private val settingsDao = db.settingsDao()
 
@@ -30,6 +30,9 @@ class RushRepository(
     fun observeFavoriteDecks(): Flow<List<DeckWithStats>> = deckDao.observeFavoriteDecks()
     fun observeRecentlyStudied(): Flow<List<DeckWithStats>> = deckDao.observeRecentlyStudied()
     fun observeDecksByCategory(categoryId: String): Flow<List<DeckWithStats>> = deckDao.observeByCategory(categoryId)
+    fun observeDeletedDecks(): Flow<List<DeckEntity>> = deckDao.observeDeleted()
+    fun observeDeletedCards(): Flow<List<CardEntity>> = cardDao.observeDeleted()
+    fun observeDeletedCategories(): Flow<List<CategoryEntity>> = categoryDao.observeDeleted()
     fun observeDeck(deckId: String): Flow<DeckEntity?> = deckDao.observeById(deckId)
     fun observeCards(deckId: String): Flow<List<CardEntity>> = cardDao.observeByDeck(deckId)
     fun observeFavoriteCards(query: String = ""): Flow<List<CardSearchHit>> = cardDao.observeFavoriteHits(query)
@@ -94,17 +97,28 @@ class RushRepository(
         if (newTitle.isNotBlank()) deckDao.rename(deckId, newTitle.trim())
     }
 
-    suspend fun toggleDeckFavorite(deckId: String, isFavorite: Boolean) {
-        deckDao.setFavorite(deckId, isFavorite)
+    suspend fun toggleDeckFavorite(deckId: String, isFavorite: Boolean) = deckDao.setFavorite(deckId, isFavorite)
+    suspend fun setDeckPinned(deckId: String, isPinned: Boolean) = deckDao.setPinned(deckId, isPinned)
+    suspend fun setDeckArchived(deckId: String, isArchived: Boolean) = deckDao.setArchived(deckId, isArchived)
+    suspend fun assignDeckCategory(deckId: String, categoryId: String?) = deckDao.assignCategory(deckId, categoryId)
+
+    suspend fun softDeleteDeck(deckId: String): Long {
+        val now = System.currentTimeMillis()
+        db.withTransaction {
+            deckDao.setDeletedAt(deckId, now)
+            cardDao.setDeletedAtForDeck(deckId, now)
+        }
+        return now
     }
 
-    suspend fun assignDeckCategory(deckId: String, categoryId: String?) {
-        deckDao.assignCategory(deckId, categoryId)
+    suspend fun restoreDeck(deckId: String) {
+        db.withTransaction {
+            deckDao.setDeletedAt(deckId, null)
+            cardDao.setDeletedAtForDeck(deckId, null)
+        }
     }
 
-    suspend fun deleteDeck(deckId: String) {
-        deckDao.deleteById(deckId)
-    }
+    suspend fun permanentlyDeleteDeck(deckId: String) = deckDao.deleteById(deckId)
 
     suspend fun addCard(deckId: String, front: String, back: String, notes: String = "") {
         val now = System.currentTimeMillis()
@@ -123,53 +137,153 @@ class RushRepository(
         )
     }
 
-    suspend fun toggleCardFavorite(cardId: String, isFavorite: Boolean) {
-        cardDao.setFavorite(cardId, isFavorite)
-    }
-
-    suspend fun deleteCard(cardId: String) {
-        cardDao.deleteById(cardId)
-    }
-
-    suspend fun recordReview(card: CardEntity, result: ReviewResult, sessionId: String, durationMs: Long = 0L) {
+    suspend fun updateCardContent(
+        card: CardEntity,
+        newFront: String,
+        newBack: String,
+        newDeckId: String,
+        resetScheduling: Boolean
+    ) {
         val now = System.currentTimeMillis()
-        val newStatus = when (result) {
-            ReviewResult.KNOWN -> CardStatus.KNOWN
-            ReviewResult.DIFFICULT -> CardStatus.DIFFICULT
-            ReviewResult.SKIPPED -> if (card.status == CardStatus.NEW) CardStatus.LEARNING else card.status
-        }
-        val updatedCard = card.copy(
-            status = newStatus,
-            reviewCount = card.reviewCount + 1,
-            correctCount = card.correctCount + if (result == ReviewResult.KNOWN) 1 else 0,
-            incorrectCount = card.incorrectCount + if (result == ReviewResult.DIFFICULT) 1 else 0,
-            lastReviewedAt = now,
-            updatedAt = now
-        )
-        db.withTransaction {
-            cardDao.upsert(updatedCard)
-            deckDao.updateLastStudied(card.deckId, now)
-            historyDao.insert(
-                ReviewHistoryEntity(
-                    id = UUID.randomUUID().toString(),
-                    cardId = card.id,
-                    deckId = card.deckId,
-                    result = result,
-                    reviewedAt = now,
-                    sessionId = sessionId,
-                    durationMs = durationMs
-                )
+        val updated = if (resetScheduling) {
+            card.copy(
+                deckId = newDeckId,
+                front = newFront.trim(),
+                back = newBack.trim(),
+                status = CardStatus.NEW,
+                difficulty = 5.0,
+                stability = 0.0,
+                intervalDays = 0.0,
+                previousIntervalDays = 0.0,
+                learningStepIndex = 0,
+                reviewCount = 0,
+                correctCount = 0,
+                lapses = 0,
+                lastReviewedAt = null,
+                dueAt = null,
+                updatedAt = now
+            )
+        } else {
+            card.copy(
+                deckId = newDeckId,
+                front = newFront.trim(),
+                back = newBack.trim(),
+                updatedAt = now
             )
         }
-        studyHook.onCardReviewed(updatedCard, result)
+        cardDao.upsert(updated)
     }
 
-    suspend fun createCategory(name: String, colorHex: String = "#7C4DFF"): CategoryEntity {
+    suspend fun toggleCardFavorite(cardId: String, isFavorite: Boolean) = cardDao.setFavorite(cardId, isFavorite)
+    suspend fun softDeleteCard(cardId: String) = cardDao.setDeletedAt(cardId, System.currentTimeMillis())
+    suspend fun restoreCard(cardId: String) = cardDao.setDeletedAt(cardId, null)
+    suspend fun permanentlyDeleteCard(cardId: String) = cardDao.deleteById(cardId)
+
+    suspend fun recordReview(
+        card: CardEntity,
+        rating: ReviewRating,
+        settings: SchedulingSettings,
+        sessionId: String,
+        durationMs: Long = 0L
+    ): UndoableAction.ReviewAction {
+        val now = System.currentTimeMillis()
+        val deck = deckDao.getById(card.deckId)
+        val outcome = FsrsScheduler.schedule(card, rating, settings, now)
+        val historyEntry = ReviewHistoryEntity(
+            id = UUID.randomUUID().toString(),
+            cardId = card.id,
+            deckId = card.deckId,
+            rating = rating,
+            previousIntervalDays = card.intervalDays,
+            newIntervalDays = outcome.intervalDays,
+            dueAt = outcome.nextDueAt,
+            difficultyAfter = outcome.updatedCard.difficulty,
+            stabilityAfter = outcome.updatedCard.stability,
+            reviewedAt = now,
+            sessionId = sessionId,
+            durationMs = durationMs
+        )
+        db.withTransaction {
+            cardDao.upsert(outcome.updatedCard)
+            deckDao.updateLastStudied(card.deckId, now)
+            historyDao.insert(historyEntry)
+        }
+        studyHook.onCardReviewed(outcome.updatedCard, rating)
+        return UndoableAction.ReviewAction(
+            previousCardState = card,
+            updatedCardState = outcome.updatedCard,
+            previousDeckLastStudied = deck?.lastStudiedAt,
+            newDeckLastStudied = now,
+            historyEntry = historyEntry
+        )
+    }
+
+    suspend fun applyUndo(action: UndoableAction) {
+        db.withTransaction {
+            when (action) {
+                is UndoableAction.ReviewAction -> {
+                    cardDao.upsert(action.previousCardState)
+                    deckDao.updateLastStudied(action.previousCardState.deckId, action.previousDeckLastStudied)
+                    historyDao.setDeletedAt(action.historyEntry.id, System.currentTimeMillis())
+                }
+                is UndoableAction.ToggleDeckFavorite -> deckDao.setFavorite(action.deckId, action.previousFavorite)
+                is UndoableAction.ToggleCardFavorite -> cardDao.setFavorite(action.cardId, action.previousFavorite)
+                is UndoableAction.SoftDeleteDeck -> restoreDeck(action.deckId)
+                is UndoableAction.SoftDeleteCard -> cardDao.setDeletedAt(action.cardId, null)
+            }
+        }
+    }
+
+    suspend fun applyRedo(action: UndoableAction) {
+        db.withTransaction {
+            when (action) {
+                is UndoableAction.ReviewAction -> {
+                    cardDao.upsert(action.updatedCardState)
+                    deckDao.updateLastStudied(action.updatedCardState.deckId, action.newDeckLastStudied)
+                    historyDao.setDeletedAt(action.historyEntry.id, null)
+                }
+                is UndoableAction.ToggleDeckFavorite -> deckDao.setFavorite(action.deckId, !action.previousFavorite)
+                is UndoableAction.ToggleCardFavorite -> cardDao.setFavorite(action.cardId, !action.previousFavorite)
+                is UndoableAction.SoftDeleteDeck -> {
+                    deckDao.setDeletedAt(action.deckId, action.deletedAt)
+                    cardDao.setDeletedAtForDeck(action.deckId, action.deletedAt)
+                }
+                is UndoableAction.SoftDeleteCard -> cardDao.setDeletedAt(action.cardId, action.deletedAt)
+            }
+        }
+    }
+
+    suspend fun clearReviewHistory(retainScheduling: Boolean) {
+        db.withTransaction {
+            historyDao.softDeleteAll(System.currentTimeMillis())
+            if (!retainScheduling) {
+                val allCards = cardDao.getAllOnce()
+                val reset = allCards.map {
+                    it.copy(
+                        status = CardStatus.NEW,
+                        difficulty = 5.0,
+                        stability = 0.0,
+                        intervalDays = 0.0,
+                        previousIntervalDays = 0.0,
+                        learningStepIndex = 0,
+                        reviewCount = 0,
+                        correctCount = 0,
+                        lapses = 0,
+                        lastReviewedAt = null,
+                        dueAt = null
+                    )
+                }
+                cardDao.upsertAll(reset)
+            }
+        }
+    }
+
+    suspend fun createCategory(name: String, parentCategoryId: String? = null): CategoryEntity {
         val now = System.currentTimeMillis()
         val category = CategoryEntity(
             id = UUID.randomUUID().toString(),
             name = name.trim(),
-            colorHex = colorHex,
+            parentCategoryId = parentCategoryId,
             createdAt = now,
             updatedAt = now
         )
@@ -181,9 +295,9 @@ class RushRepository(
         if (newName.isNotBlank()) categoryDao.rename(categoryId, newName.trim())
     }
 
-    suspend fun deleteCategory(category: CategoryEntity) {
-        categoryDao.delete(category)
-    }
+    suspend fun softDeleteCategory(categoryId: String) = categoryDao.setDeletedAt(categoryId, System.currentTimeMillis())
+    suspend fun restoreCategory(categoryId: String) = categoryDao.setDeletedAt(categoryId, null)
+    suspend fun permanentlyDeleteCategory(categoryId: String) = categoryDao.permanentlyDelete(categoryId)
 
     suspend fun searchAll(query: String): GlobalSearchResults {
         val q = query.trim()
@@ -200,6 +314,7 @@ class RushRepository(
             categories = categoryDao.getAllOnce(),
             decks = deckDao.getAllOnce(),
             cards = cardDao.getAllOnce(),
+            cardImages = cardImageDao.getAllOnce(),
             reviewHistory = historyDao.getAllOnce(),
             settings = settingsDao.getAllOnce()
         )
@@ -211,19 +326,20 @@ class RushRepository(
         val decks = deckDao.getByIds(idList)
         val catIds = decks.mapNotNull { it.categoryId }.toSet()
         val categories = categoryDao.getAllOnce().filter { it.id in catIds }
+        val cards = cardDao.getByDeckIdsOnce(idList)
+        val cardIds = cards.map { it.id }.toSet()
         val payload = ApkjPayload(
             categories = categories,
             decks = decks,
-            cards = cardDao.getByDeckIdsOnce(idList),
+            cards = cards,
+            cardImages = cardImageDao.getAllOnce().filter { it.cardId in cardIds },
             reviewHistory = historyDao.getByDeckIdsOnce(idList),
             settings = emptyList()
         )
         return backupManager.writeArchive(payload, ExportScope.SELECTED_DECKS, outputStream)
     }
 
-    fun inspectApkj(inputStream: InputStream): ApkjInspectResult {
-        return backupManager.readArchive(inputStream)
-    }
+    fun inspectApkj(inputStream: InputStream): ApkjInspectResult = backupManager.readArchive(inputStream)
 
     suspend fun restoreFromPayload(
         payload: ApkjPayload,
@@ -250,6 +366,9 @@ class RushRepository(
             val cardsToInsert = scoped.cards.filter { it.deckId in newDeckIds }
             cardDao.insertIgnore(cardsToInsert)
 
+            val cardIds = cardsToInsert.map { it.id }.toSet()
+            cardImageDao.insertIgnore(scoped.cardImages.filter { it.cardId in cardIds })
+
             val historyToInsert = scoped.reviewHistory.filter { it.deckId in newDeckIds }
             historyDao.insertIgnore(historyToInsert)
 
@@ -267,11 +386,7 @@ class RushRepository(
         }
     }
 
-    suspend fun setSetting(key: String, value: String) {
-        settingsDao.set(AppSettingsEntity(key, value))
-    }
-
-    suspend fun getSetting(key: String): String? = settingsDao.getValue(key)
+    suspend fun setSetting(key: String, value: String) = settingsDao.set(AppSettingsEntity(key, value))
 }
 
 data class GlobalSearchResults(

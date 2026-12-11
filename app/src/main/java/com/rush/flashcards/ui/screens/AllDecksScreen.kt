@@ -1,8 +1,10 @@
 package com.rush.flashcards.ui.screens
 
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material3.*
@@ -24,7 +26,7 @@ fun AllDecksScreen(
     onToggleFavorite: (String, Boolean) -> Unit
 ) {
     var showCreateDialog by remember { mutableStateOf(false) }
-    var sortMode by remember { mutableStateOf(DeckOrganizer.DeckSortMode.FAVORITES_FIRST) }
+    var sortMode by remember { mutableStateOf(DeckOrganizer.DeckSortMode.PINNED_AND_FAVORITES) }
     val sortedDecks = remember(decks, sortMode) { DeckOrganizer.sortDecks(decks, sortMode) }
 
     Scaffold(
@@ -37,7 +39,9 @@ fun AllDecksScreen(
         Column(modifier = Modifier.fillMaxSize().padding(padding)) {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                modifier = Modifier
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
             ) {
                 DeckOrganizer.DeckSortMode.entries.forEach { mode ->
                     FilterChip(
@@ -46,10 +50,12 @@ fun AllDecksScreen(
                         label = {
                             Text(
                                 when (mode) {
-                                    DeckOrganizer.DeckSortMode.FAVORITES_FIRST -> "Favorites"
-                                    DeckOrganizer.DeckSortMode.RECENTLY_STUDIED -> "Recent"
+                                    DeckOrganizer.DeckSortMode.PINNED_AND_FAVORITES -> "Pinned"
                                     DeckOrganizer.DeckSortMode.TITLE_ASC -> "A-Z"
-                                    DeckOrganizer.DeckSortMode.MOST_DIFFICULT -> "Difficult"
+                                    DeckOrganizer.DeckSortMode.RECENTLY_STUDIED -> "Recent"
+                                    DeckOrganizer.DeckSortMode.CREATED_DESC -> "Created"
+                                    DeckOrganizer.DeckSortMode.CARD_COUNT_DESC -> "Cards"
+                                    DeckOrganizer.DeckSortMode.DUE_COUNT_DESC -> "Due"
                                 }
                             )
                         }
@@ -79,13 +85,12 @@ fun AllDecksScreen(
         var selectedCatId by remember { mutableStateOf<String?>(null) }
         AlertDialog(
             onDismissRequest = { showCreateDialog = false },
-            title = { Text("New Independent Deck") },
+            title = { Text("New Deck") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Deck Title") }, singleLine = true)
-                    OutlinedTextField(value = desc, onValueChange = { desc = it }, label = { Text("Description (optional)") })
+                    OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Title") }, singleLine = true)
+                    OutlinedTextField(value = desc, onValueChange = { desc = it }, label = { Text("Description") })
                     if (categories.isNotEmpty()) {
-                        Text("Major Category:", style = MaterialTheme.typography.labelMedium)
                         categories.forEach { cat ->
                             Row {
                                 RadioButton(selected = selectedCatId == cat.id, onClick = { selectedCatId = cat.id })
@@ -96,18 +101,9 @@ fun AllDecksScreen(
                 }
             },
             confirmButton = {
-                TextButton(
-                    onClick = {
-                        if (title.isNotBlank()) {
-                            onCreateDeck(title, desc, selectedCatId)
-                            showCreateDialog = false
-                        }
-                    }
-                ) { Text("Create") }
+                TextButton(onClick = { if (title.isNotBlank()) { onCreateDeck(title, desc, selectedCatId); showCreateDialog = false } }) { Text("Create") }
             },
-            dismissButton = {
-                TextButton(onClick = { showCreateDialog = false }) { Text("Cancel") }
-            }
+            dismissButton = { TextButton(onClick = { showCreateDialog = false }) { Text("Cancel") } }
         )
     }
 }
