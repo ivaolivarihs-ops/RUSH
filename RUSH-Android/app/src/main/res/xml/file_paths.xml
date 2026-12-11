@@ -1,0 +1,4 @@
+<paths>
+    <cache-path name="backups" path="backups/" />
+    <files-path name="exports" path="exports/" />
+</paths>

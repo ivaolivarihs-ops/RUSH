@@ -1,0 +1,26 @@
+package com.rush.flashcards.data.local.dao
+
+import androidx.room.*
+import com.rush.flashcards.data.local.entity.CardImageEntity
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface CardImageDao {
+    @Query("SELECT * FROM card_images WHERE cardId = :cardId ORDER BY sortOrder ASC")
+    fun observeByCard(cardId: String): Flow<List<CardImageEntity>>
+
+    @Query("SELECT * FROM card_images WHERE cardId = :cardId ORDER BY sortOrder ASC")
+    suspend fun getByCardOnce(cardId: String): List<CardImageEntity>
+
+    @Query("SELECT * FROM card_images")
+    suspend fun getAllOnce(): List<CardImageEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(images: List<CardImageEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertIgnore(images: List<CardImageEntity>)
+
+    @Query("DELETE FROM card_images WHERE id = :id")
+    suspend fun deleteById(id: String)
+}

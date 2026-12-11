@@ -1,0 +1,116 @@
+package com.rush.flashcards.ui.screens
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import com.rush.flashcards.data.local.dao.DeckWithStats
+import com.rush.flashcards.data.local.entity.CategoryEntity
+import com.rush.flashcards.ui.components.DeckCard
+
+@Composable
+fun CategoriesScreen(
+    categories: List<CategoryEntity>,
+    selectedCategoryDecks: List<DeckWithStats>,
+    selectedCategoryId: String?,
+    onSelectCategory: (String?) -> Unit,
+    onCreateCategory: (String) -> Unit,
+    onRenameCategory: (String, String) -> Unit,
+    onDeleteCategory: (CategoryEntity) -> Unit,
+    onOpenDeck: (String) -> Unit,
+    onStudyDeck: (String) -> Unit,
+    onToggleFavorite: (String, Boolean) -> Unit
+) {
+    var showCreate by remember { mutableStateOf(false) }
+    var renameTarget by remember { mutableStateOf<CategoryEntity?>(null) }
+
+    Scaffold(
+        floatingActionButton = {
+            FloatingActionButton(onClick = { showCreate = true }) {
+                Icon(Icons.Filled.Add, contentDescription = "Add Category")
+            }
+        }
+    ) { padding ->
+        LazyColumn(
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.fillMaxSize().padding(padding)
+        ) {
+            if (selectedCategoryId != null) {
+                val activeCat = categories.firstOrNull { it.id == selectedCategoryId }
+                item {
+                    OutlinedButton(onClick = { onSelectCategory(null) }) {
+                        Text("← All Major Categories")
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(activeCat?.name ?: "Category", style = MaterialTheme.typography.titleLarge)
+                }
+                items(selectedCategoryDecks, key = { it.deck.id }) { deck ->
+                    DeckCard(
+                        item = deck,
+                        onOpenDeck = { onOpenDeck(deck.deck.id) },
+                        onStudyDeck = { onStudyDeck(deck.deck.id) },
+                        onToggleFavorite = { onToggleFavorite(deck.deck.id, deck.deck.isFavorite) }
+                    )
+                }
+            } else {
+                items(categories, key = { it.id }) { cat ->
+                    ElevatedCard(
+                        modifier = Modifier.fillMaxWidth().clickable { onSelectCategory(cat.id) }
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(16.dp).fillMaxWidth()
+                        ) {
+                            Icon(Icons.Filled.Folder, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Spacer(Modifier.width(12.dp))
+                            Text(cat.name, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                            IconButton(onClick = { renameTarget = cat }) {
+                                Icon(Icons.Filled.Edit, contentDescription = "Rename")
+                            }
+                            IconButton(onClick = { onDeleteCategory(cat) }) {
+                                Icon(Icons.Filled.Delete, contentDescription = "Delete")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showCreate) {
+        var name by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showCreate = false },
+            title = { Text("Create Major Category") },
+            text = { OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Category Name") }) },
+            confirmButton = {
+                TextButton(onClick = { onCreateCategory(name); showCreate = false }) { Text("Create") }
+            },
+            dismissButton = { TextButton(onClick = { showCreate = false }) { Text("Cancel") } }
+        )
+    }
+
+    renameTarget?.let { target ->
+        var newName by remember(target) { mutableStateOf(target.name) }
+        AlertDialog(
+            onDismissRequest = { renameTarget = null },
+            title = { Text("Rename Category") },
+            text = { OutlinedTextField(value = newName, onValueChange = { newName = it }) },
+            confirmButton = {
+                TextButton(onClick = { onRenameCategory(target.id, newName); renameTarget = null }) { Text("Save") }
+            },
+            dismissButton = { TextButton(onClick = { renameTarget = null }) { Text("Cancel") } }
+        )
+    }
+}
