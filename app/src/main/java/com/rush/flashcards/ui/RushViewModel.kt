@@ -6,11 +6,8 @@ import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.rush.flashcards.RushApplication
-import com.rush.flashcards.data.backup.ApkjInspectResult
-import com.rush.flashcards.data.backup.ApkjPayload
 import com.rush.flashcards.data.drive.DriveBackupFile
 import com.rush.flashcards.data.drive.DriveBackupStatus
-import com.rush.flashcards.data.export.DetectedPackageType
 import com.rush.flashcards.data.export.ExportFormat
 import com.rush.flashcards.data.importer.*
 import com.rush.flashcards.data.local.dao.CardSearchHit
@@ -65,6 +62,28 @@ data class QuizletBulkImportState(
     val results: List<QuizletBatchItemResult> = emptyList()
 )
 
+data class QuizletFolderSetDraft(
+    val url: String,
+    val setId: String,
+    val title: String,
+    val cardCount: Int? = null,
+    val existingDeckTitle: String? = null,
+    val selected: Boolean = true
+)
+
+data class QuizletFolderImportState(
+    val folderUrl: String = "",
+    val folderTitle: String = "",
+    val sets: List<QuizletFolderSetDraft> = emptyList(),
+    val createdMainDeckId: String? = null,
+    val isLoading: Boolean = false,
+    val isImporting: Boolean = false,
+    val currentIndex: Int = 0,
+    val totalToImport: Int = 0,
+    val currentTitle: String = "",
+    val results: List<QuizletBatchItemResult> = emptyList()
+)
+
 class RushViewModel(application: Application) : AndroidViewModel(application) {
     private val repo = (application as RushApplication).repository
     private val driveCoordinator = (application as RushApplication).driveBackupCoordinator
@@ -110,6 +129,11 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     val themeMode: StateFlow<String> = repo.observeSettings()
         .map { list -> list.firstOrNull { it.key == "theme_mode" }?.value ?: "system" }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "system")
+    val textScale: StateFlow<Float> = repo.observeSettings()
+        .map { list ->
+            list.firstOrNull { it.key == "text_scale" }?.value?.toFloatOrNull()?.coerceIn(0.85f, 1.35f) ?: 1.0f
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 1.0f)
     val timerEnabled: StateFlow<Boolean> = repo.observeSettings()
         .map { list -> list.firstOrNull { it.key == "timer_enabled" }?.value == "true" }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
@@ -142,13 +166,17 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
     private val _searchResults = MutableStateFlow(GlobalSearchResults())
     val searchResults: StateFlow<GlobalSearchResults> = _searchResults.asStateFlow()
-    private val _inspectedBackup = MutableStateFlow<ApkjInspectResult?>(null)
-    val inspectedBackup: StateFlow<ApkjInspectResult?> = _inspectedBackup.asStateFlow()
     private val _isImporting = MutableStateFlow(false)
     val isImporting: StateFlow<Boolean> = _isImporting.asStateFlow()
 
     private val _quizletWebViewRequest = MutableStateFlow<ImportResult.RequiresWebView?>(null)
     val quizletWebViewRequest: StateFlow<ImportResult.RequiresWebView?> = _quizletWebViewRequest.asStateFlow()
+
+    private val _quizletFolderWebViewRequest = MutableStateFlow<QuizletFolderResult.RequiresWebView?>(null)
+    val quizletFolderWebViewRequest: StateFlow<QuizletFolderResult.RequiresWebView?> = _quizletFolderWebViewRequest.asStateFlow()
+
+    private val _quizletFolderState = MutableStateFlow(QuizletFolderImportState())
+    val quizletFolderState: StateFlow<QuizletFolderImportState> = _quizletFolderState.asStateFlow()
 
     private val _quizletBulkState = MutableStateFlow(QuizletBulkImportState())
     val quizletBulkState: StateFlow<QuizletBulkImportState> = _quizletBulkState.asStateFlow()
@@ -261,6 +289,41 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val moved = repo.moveSubdeck(deckId, newParentDeckId)
             _statusMessage.value = if (moved) "Moved deck" else "Cannot move a deck into itself or its subdeck"
+        }
+    }
+
+    fun reorderDecks(orderedDeckIds: List<String>) {
+        if (orderedDeckIds.isEmpty()) return
+        viewModelScope.launch {
+            repo.updateDeckOrders(orderedDeckIds)
+        }
+    }
+
+    fun clearStudyActivity() {
+        viewModelScope.launch {
+            repo.clearStudyActivityDisplay()
+            _statusMessage.value = "Recent study activity cleared (statistics preserved)"
+        }
+    }
+
+    fun swapCardImages(cardId: String) {
+        viewModelScope.launch {
+            repo.swapCardImagesSide(cardId)
+        }
+    }
+
+    fun swapCardsFrontAndBack(cardIds: List<String>) {
+        if (cardIds.isEmpty()) return
+        viewModelScope.launch {
+            val count = repo.swapCardsFrontAndBack(cardIds)
+            _statusMessage.value = "Swapped front & back for $count card(s)"
+        }
+    }
+
+    fun swapDeckTreeFrontAndBack(rootDeckId: String) {
+        viewModelScope.launch {
+            val count = repo.swapDeckTreeFrontAndBack(rootDeckId)
+            _statusMessage.value = "Swapped front & back for $count card(s)"
         }
     }
 
@@ -425,7 +488,6 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     fun backupToGoogleDriveNow() = driveCoordinator.backupNow()
     fun refreshGoogleDriveBackups() = driveCoordinator.refreshAvailableBackups()
     fun setGoogleDriveAutoSync(enabled: Boolean) = driveCoordinator.setAutoSyncEnabled(enabled)
-    fun setGoogleDriveIncludeApkg(enabled: Boolean) = driveCoordinator.setIncludeApkgBackup(enabled)
     fun prepareGoogleDriveRestore(file: DriveBackupFile) = driveCoordinator.prepareRestoreFromDrive(file)
     fun confirmGoogleDriveRestore(replaceExisting: Boolean) = driveCoordinator.confirmRestoreConflict(replaceExisting)
     fun cancelGoogleDriveRestore() = driveCoordinator.cancelRestoreConflict()
@@ -668,53 +730,193 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // --- Content-Aware File Import (APKG / APKJ / CSV / TSV / TXT / JSON) ---
-    fun handlePickedImportFile(uri: Uri, onApkgSuccess: () -> Unit) {
-        val name = queryDisplayName(uri)
+
+    // --- Quizlet Folder Import ---
+    fun loadQuizletFolder(rawUrl: String) {
+        val url = rawUrl.trim()
+        if (url.isBlank()) return
         viewModelScope.launch {
-            val detected = withContext(Dispatchers.IO) {
-                getApplication<Application>().contentResolver.openInputStream(uri)?.use { input ->
-                    repo.detectPackageType(input)
-                } ?: DetectedPackageType.TEXT_OR_OTHER
-            }
-            when (detected) {
-                DetectedPackageType.APKG -> importApkgUri(uri, onApkgSuccess)
-                DetectedPackageType.APKJ -> inspectBackupUri(uri)
-                DetectedPackageType.TEXT_OR_OTHER -> {
-                    val lower = name?.lowercase().orEmpty()
-                    if (lower.endsWith(".apkg")) {
-                        importApkgUri(uri, onApkgSuccess)
-                    } else if (lower.endsWith(".apkj")) {
-                        inspectBackupUri(uri)
-                    } else {
-                        loadBulkFileUri(uri, name)
-                    }
+            _quizletFolderState.update { it.copy(folderUrl = url, isLoading = true, results = emptyList()) }
+            when (val res = quizletImporter.fetchFolderSets(url)) {
+                is QuizletFolderResult.Success -> applyFolderResult(res)
+                is QuizletFolderResult.RequiresWebView -> {
+                    _quizletFolderState.update { it.copy(isLoading = false) }
+                    _quizletFolderWebViewRequest.value = res
+                }
+                is QuizletFolderResult.Error -> {
+                    _quizletFolderState.update { it.copy(isLoading = false) }
+                    _statusMessage.value = res.message
                 }
             }
         }
     }
 
-    fun importApkgUri(uri: Uri, onSuccess: () -> Unit) {
+    fun onQuizletFolderWebViewExtracted(payloadJson: String) {
+        val req = _quizletFolderWebViewRequest.value ?: return
         viewModelScope.launch {
-            _isImporting.value = true
-            runCatching {
-                withContext(Dispatchers.IO) {
-                    getApplication<Application>().contentResolver.openInputStream(uri)?.use { input ->
-                        repo.importApkg(input)
-                    } ?: error("Cannot open .apkg file")
+            when (val res = quizletImporter.parseFolderWebViewPayload(payloadJson, req.url, req.fallbackTitle)) {
+                is QuizletFolderResult.Success -> {
+                    _quizletFolderWebViewRequest.value = null
+                    applyFolderResult(res)
                 }
-            }.onSuccess { (decks, cards) ->
-                if (decks == 0) {
-                    _statusMessage.value = "No cards found in .apkg file"
-                } else {
-                    _statusMessage.value = "Imported $decks deck(s), $cards card(s) from .apkg"
-                    onSuccess()
+                is QuizletFolderResult.Error -> {
+                    _statusMessage.value = res.message
                 }
-            }.onFailure { e ->
-                _statusMessage.value = "APKG import failed: ${e.localizedMessage}"
+                is QuizletFolderResult.RequiresWebView -> Unit
             }
-            _isImporting.value = false
         }
+    }
+
+    private fun applyFolderResult(res: QuizletFolderResult.Success) {
+        val existingBySetId = allDecks.value
+            .mapNotNull { d ->
+                val sid = d.deck.sourceUrl?.let { quizletImporter.extractSetId(it) }
+                if (sid != null) sid to d.deck.title else null
+            }
+            .toMap()
+
+        val drafts = res.sets.map { set ->
+            val existingTitle = existingBySetId[set.setId]
+            QuizletFolderSetDraft(
+                url = set.url,
+                setId = set.setId,
+                title = set.title,
+                cardCount = set.cardCount,
+                existingDeckTitle = existingTitle,
+                selected = existingTitle == null
+            )
+        }
+        _quizletFolderState.value = QuizletFolderImportState(
+            folderUrl = res.folderUrl,
+            folderTitle = res.folderTitle,
+            sets = drafts,
+            isLoading = false
+        )
+    }
+
+    fun dismissQuizletFolderWebView() {
+        _quizletFolderWebViewRequest.value = null
+        _quizletFolderState.update { it.copy(isLoading = false) }
+    }
+
+    fun updateQuizletFolderTitle(newTitle: String) {
+        _quizletFolderState.update { it.copy(folderTitle = newTitle) }
+    }
+
+    fun toggleQuizletFolderSetSelected(setId: String, selected: Boolean) {
+        _quizletFolderState.update { st ->
+            st.copy(sets = st.sets.map { if (it.setId == setId) it.copy(selected = selected) else it })
+        }
+    }
+
+    fun selectAllQuizletFolderSets(selected: Boolean) {
+        _quizletFolderState.update { st ->
+            st.copy(sets = st.sets.map { it.copy(selected = selected) })
+        }
+    }
+
+    fun clearQuizletFolderState() {
+        _quizletFolderState.value = QuizletFolderImportState()
+    }
+
+    fun startQuizletFolderImport() {
+        val state = _quizletFolderState.value
+        if (state.isImporting) return
+        val selectedSets = state.sets.filter { it.selected }
+        if (selectedSets.isEmpty()) return
+
+        viewModelScope.launch {
+            val folderName = state.folderTitle.trim().ifBlank { "Quizlet Folder" }
+            val mainDeck = repo.createDeck(
+                title = folderName,
+                description = "Imported from Quizlet folder",
+                isMainDeck = true
+            )
+            val results = mutableListOf<QuizletBatchItemResult>()
+
+            state.sets.filter { !it.selected && it.existingDeckTitle != null }.forEach { dup ->
+                results.add(
+                    QuizletBatchItemResult(
+                        url = dup.url,
+                        setId = dup.setId,
+                        subdeckTitle = dup.title,
+                        status = QuizletBatchItemStatus.SKIPPED_DUPLICATE,
+                        message = "Already imported as '${dup.existingDeckTitle}'"
+                    )
+                )
+            }
+
+            _quizletFolderState.update {
+                it.copy(
+                    createdMainDeckId = mainDeck.id,
+                    isImporting = true,
+                    currentIndex = 0,
+                    totalToImport = selectedSets.size,
+                    results = results.toList()
+                )
+            }
+
+            selectedSets.forEachIndexed { idx, set ->
+                _quizletFolderState.update {
+                    it.copy(currentIndex = idx + 1, currentTitle = set.title)
+                }
+                when (val res = quizletImporter.importFromUrl(set.url)) {
+                    is ImportResult.Success -> {
+                        val finalTitle = set.title.ifBlank { res.studySet.title }
+                        val savedSubdeck = repo.saveImportedStudySet(
+                            studySet = res.studySet,
+                            customTitle = finalTitle,
+                            parentDeckId = mainDeck.id
+                        )
+                        results.add(
+                            QuizletBatchItemResult(
+                                url = set.url,
+                                setId = set.setId,
+                                subdeckTitle = savedSubdeck.title,
+                                status = QuizletBatchItemStatus.SUCCESS,
+                                cardCount = res.studySet.cards.size,
+                                createdDeckId = savedSubdeck.id,
+                                message = "Imported ${res.studySet.cards.size} cards"
+                            )
+                        )
+                    }
+                    is ImportResult.RequiresWebView -> {
+                        results.add(
+                            QuizletBatchItemResult(
+                                url = set.url,
+                                setId = set.setId,
+                                subdeckTitle = set.title,
+                                status = QuizletBatchItemStatus.AUTH_REQUIRED,
+                                message = "Requires browser verification or Quizlet sign-in"
+                            )
+                        )
+                    }
+                    is ImportResult.Error -> {
+                        results.add(
+                            QuizletBatchItemResult(
+                                url = set.url,
+                                setId = set.setId,
+                                subdeckTitle = set.title,
+                                status = if (res.isAccessRestricted) QuizletBatchItemStatus.AUTH_REQUIRED else QuizletBatchItemStatus.FAILED,
+                                message = res.message
+                            )
+                        )
+                    }
+                }
+                _quizletFolderState.update { it.copy(results = results.toList()) }
+            }
+
+            val okCount = results.count { it.status == QuizletBatchItemStatus.SUCCESS }
+            val failCount = results.count { it.status == QuizletBatchItemStatus.FAILED || it.status == QuizletBatchItemStatus.AUTH_REQUIRED }
+            _quizletFolderState.update { it.copy(isImporting = false, currentTitle = "") }
+            _statusMessage.value = "Folder '$folderName': $okCount set(s) imported, $failCount failed/blocked"
+        }
+    }
+
+    // --- Text & Table File Import (CSV / TSV / TXT / JSON) ---
+    fun handlePickedImportFile(uri: Uri, onComplete: () -> Unit = {}) {
+        val name = queryDisplayName(uri)
+        loadBulkFileUri(uri, name)
     }
 
     fun loadBulkFileUri(uri: Uri, fileName: String?) {
@@ -801,7 +1003,7 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
         _bulkFileName.value = null
     }
 
-    // --- Export & Backup ---
+    // --- Export ---
     fun exportDecksToUri(format: ExportFormat, deckIds: Set<String>?, uri: Uri) {
         viewModelScope.launch {
             runCatching {
@@ -815,41 +1017,8 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun exportAllBackup(uri: Uri) = exportDecksToUri(ExportFormat.APKJ, null, uri)
-    fun exportSingleDeckBackup(deckId: String, uri: Uri) = exportDecksToUri(ExportFormat.APKJ, setOf(deckId), uri)
-
-    fun inspectBackupUri(uri: Uri, onApkgDetected: () -> Unit = {}) {
-        viewModelScope.launch {
-            val detected = withContext(Dispatchers.IO) {
-                getApplication<Application>().contentResolver.openInputStream(uri)?.use { input ->
-                    repo.detectPackageType(input)
-                } ?: DetectedPackageType.APKJ
-            }
-            if (detected == DetectedPackageType.APKG) {
-                importApkgUri(uri, onApkgDetected)
-                return@launch
-            }
-            runCatching {
-                withContext(Dispatchers.IO) {
-                    getApplication<Application>().contentResolver.openInputStream(uri)?.use { input ->
-                        repo.inspectApkj(input)
-                    } ?: error("Cannot read .apkj file")
-                }
-            }.onSuccess { _inspectedBackup.value = it }
-                .onFailure { e -> _statusMessage.value = "Invalid backup: ${e.localizedMessage}" }
-        }
-    }
-
-    fun restoreBackup(payload: ApkjPayload, selectedDeckIds: Set<String>?) {
-        viewModelScope.launch {
-            val s = repo.restoreFromPayload(payload, selectedDeckIds)
-            _inspectedBackup.value = null
-            _statusMessage.value = "Restored ${s.decksAdded} deck(s), ${s.cardsAdded} card(s)"
-        }
-    }
-
-    fun clearInspectedBackup() { _inspectedBackup.value = null }
     fun setThemeMode(mode: String) { viewModelScope.launch { repo.setSetting("theme_mode", mode) } }
+    fun setTextScale(scale: Float) { viewModelScope.launch { repo.setSetting("text_scale", scale.coerceIn(0.85f, 1.35f).toString()) } }
     fun setTimerEnabled(enabled: Boolean) { viewModelScope.launch { repo.setSetting("timer_enabled", enabled.toString()) } }
     fun setTimerDurationSec(seconds: Int) { viewModelScope.launch { repo.setSetting("timer_seconds", seconds.toString()) } }
     fun updateSchedulingSettings(updated: SchedulingSettings) { _schedulingSettings.value = updated }

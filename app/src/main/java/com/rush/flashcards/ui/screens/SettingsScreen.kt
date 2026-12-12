@@ -11,6 +11,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.FormatSize
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -34,7 +35,8 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.rush.flashcards.data.drive.DriveBackupFile
-import com.rush.flashcards.data.drive.DriveBackupFileType
+import com.rush.flashcards.data.drive.SyncState
+import kotlin.math.roundToInt
 import com.rush.flashcards.data.drive.DriveBackupStatus
 import com.rush.flashcards.data.drive.GoogleDriveLinkParser
 import java.text.DateFormat
@@ -44,14 +46,14 @@ import java.util.Date
 fun SettingsScreen(
     themeMode: String,
     onSetThemeMode: (String) -> Unit,
-    onExportAllBackup: () -> Unit,
+    textScale: Float = 1.0f,
+    onSetTextScale: (Float) -> Unit = {},
     driveStatus: DriveBackupStatus,
     onConnectDriveFolder: (String) -> Unit,
     onDisconnectDriveFolder: () -> Unit,
     onBackupNow: () -> Unit,
     onRefreshDriveBackups: () -> Unit,
     onToggleAutoSync: (Boolean) -> Unit,
-    onToggleIncludeApkg: (Boolean) -> Unit,
     onRestoreDriveFile: (DriveBackupFile) -> Unit,
     onConfirmRestoreConflict: (Boolean) -> Unit,
     onCancelRestoreConflict: () -> Unit
@@ -188,6 +190,64 @@ fun SettingsScreen(
                             "Apply ${previewTheme.displayName}"
                         }
                     )
+                }
+            }
+        }
+
+        // Global Text Size Settings
+        ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Filled.FormatSize, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Column {
+                            Text("Text Size", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Text(
+                                "Scale text across flashcards, decks, and menus (${(textScale * 100).roundToInt()}%)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    TextButton(
+                        onClick = { onSetTextScale(1.0f) },
+                        enabled = textScale != 1.0f
+                    ) {
+                        Text("Reset")
+                    }
+                }
+                Slider(
+                    value = textScale.coerceIn(0.85f, 1.35f),
+                    onValueChange = { raw ->
+                        val snapped = (raw * 20f).roundToInt() / 20f
+                        onSetTextScale(snapped.coerceIn(0.85f, 1.35f))
+                    },
+                    valueRange = 0.85f..1.35f,
+                    steps = 9
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    val presets = listOf(
+                        "Smaller" to 0.85f,
+                        "Default" to 1.0f,
+                        "Larger" to 1.15f,
+                        "XL" to 1.30f
+                    )
+                    presets.forEach { (label, value) ->
+                        val selected = kotlin.math.abs(textScale - value) < 0.03f
+                        FilterChip(
+                            selected = selected,
+                            onClick = { onSetTextScale(value) },
+                            label = { Text(label, maxLines = 1) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
             }
         }
@@ -354,7 +414,14 @@ fun SettingsScreen(
                             )
                         }
                         Text(
-                            text = "Last successful backup: ${
+                            text = "Last auto-sync: ${
+                                driveStatus.lastSyncedAt?.let { formatTimestamp(it) } ?: "Never"
+                            }",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "Last dated backup: ${
                                 driveStatus.lastSuccessfulBackupAt?.let { formatTimestamp(it) } ?: "Never"
                             }",
                             style = MaterialTheme.typography.bodySmall,
@@ -370,7 +437,7 @@ fun SettingsScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Auto-sync changes", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                             Text(
-                                "Automatically syncs offline changes when internet returns",
+                                "Updates rolling sync file automatically when online (never creates dated snapshots)",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -381,24 +448,7 @@ fun SettingsScreen(
                         )
                     }
 
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Include .apkg export", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                            Text(
-                                "Also keep an Anki-compatible .apkg copy in the folder",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Switch(
-                            checked = driveStatus.includeApkgBackup,
-                            onCheckedChange = onToggleIncludeApkg
-                        )
-                    }
+
 
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         Button(
@@ -447,10 +497,12 @@ fun SettingsScreen(
                                     ) {
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(file.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                                            val kind = if (file.type == DriveBackupFileType.APKJ) {
-                                                "Full RUSH backup (with progress)"
+                                            val kind = if (file.name.startsWith("RUSH_Backup_")) {
+                                                "Dated snapshot"
+                                            } else if (file.name == "rush_sync_latest.apkj") {
+                                                "Auto-sync snapshot"
                                             } else {
-                                                "Anki .apkg collection"
+                                                "Full RUSH backup"
                                             }
                                             Text(
                                                 "$kind • ${formatSize(file.sizeBytes)} • ${
@@ -477,18 +529,7 @@ fun SettingsScreen(
             }
         }
 
-        ElevatedCard(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Local Portable Backups (.apkj)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                Text(
-                    "Exports all decks, flashcards, favorites, categories, learning history, and settings into a RUSH .apkj archive.",
-                    style = MaterialTheme.typography.bodySmall
-                )
-                Button(onClick = onExportAllBackup) {
-                    Text("Export Full .apkj Backup")
-                }
-            }
-        }
+
     }
 
     val conflict = driveStatus.pendingRestoreConflict

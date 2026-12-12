@@ -13,20 +13,24 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.rush.flashcards.data.backup.ApkjInspectResult
-import com.rush.flashcards.data.backup.ApkjPayload
 import com.rush.flashcards.data.importer.*
 import com.rush.flashcards.data.local.dao.DeckWithStats
 import com.rush.flashcards.data.local.entity.CategoryEntity
 import com.rush.flashcards.ui.QuizletBatchItemStatus
 import com.rush.flashcards.ui.QuizletBulkImportState
+import com.rush.flashcards.ui.QuizletFolderImportState
 import com.rush.flashcards.ui.components.QuizletWebViewDialog
 
 private enum class ImportTab(val label: String) {
     QUIZLET("Quizlet"),
     FILE("File"),
-    TEXT("Text"),
-    BACKUP("Backup")
+    TEXT("Text")
+}
+
+private enum class QuizletMode {
+    SINGLE,
+    FOLDER,
+    BULK
 }
 
 @Composable
@@ -34,8 +38,9 @@ fun ImportScreen(
     isImporting: Boolean,
     allDecks: List<DeckWithStats>,
     categories: List<CategoryEntity>,
-    inspectedBackup: ApkjInspectResult?,
     quizletWebViewRequest: ImportResult.RequiresWebView?,
+    quizletFolderWebViewRequest: QuizletFolderResult.RequiresWebView? = null,
+    quizletFolderState: QuizletFolderImportState = QuizletFolderImportState(),
     quizletBulkState: QuizletBulkImportState = QuizletBulkImportState(),
     bulkRawText: String,
     bulkParseResult: BulkParseResult?,
@@ -54,14 +59,20 @@ fun ImportScreen(
     onParseBulkText: (String, BulkFormat, SeparatorOption, Int, Int, Int?, Boolean) -> Unit,
     onConfirmBulkImport: (String?, String, String?, Boolean) -> Unit,
     onClearBulkPreview: () -> Unit,
-    onPickApkjFile: () -> Unit,
-    onConfirmRestore: (ApkjPayload, Set<String>?) -> Unit,
-    onCancelRestore: () -> Unit
+    onLoadQuizletFolder: (String) -> Unit = {},
+    onQuizletFolderWebViewExtracted: (String) -> Unit = {},
+    onDismissQuizletFolderWebView: () -> Unit = {},
+    onUpdateQuizletFolderTitle: (String) -> Unit = {},
+    onToggleQuizletFolderSetSelected: (String, Boolean) -> Unit = { _, _ -> },
+    onSelectAllQuizletFolderSets: (Boolean) -> Unit = {},
+    onStartQuizletFolderImport: () -> Unit = {},
+    onClearQuizletFolder: () -> Unit = {}
 ) {
     var selectedTab by remember { mutableStateOf(ImportTab.QUIZLET) }
-    var isBulkQuizletMode by remember { mutableStateOf(false) }
+    var quizletMode by remember { mutableStateOf(QuizletMode.SINGLE) }
     var quizletUrl by remember { mutableStateOf("") }
     var customDeckTitle by remember { mutableStateOf("") }
+    var quizletFolderUrl by remember { mutableStateOf("") }
     var quizletBulkText by remember { mutableStateOf("") }
 
     var pastedText by remember(bulkRawText) { mutableStateOf(bulkRawText) }
@@ -109,12 +120,7 @@ fun ImportScreen(
                 leadingIcon = { Icon(Icons.Filled.TextFields, contentDescription = null, modifier = Modifier.size(18.dp)) },
                 label = { Text("Text") }
             )
-            FilterChip(
-                selected = selectedTab == ImportTab.BACKUP,
-                onClick = { selectedTab = ImportTab.BACKUP },
-                leadingIcon = { Icon(Icons.Filled.Restore, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                label = { Text("Backup") }
-            )
+
         }
 
         when (selectedTab) {
@@ -123,21 +129,27 @@ fun ImportScreen(
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.horizontalScroll(rememberScrollState())
                         ) {
                             FilterChip(
-                                selected = !isBulkQuizletMode,
-                                onClick = { isBulkQuizletMode = false },
+                                selected = quizletMode == QuizletMode.SINGLE,
+                                onClick = { quizletMode = QuizletMode.SINGLE },
                                 label = { Text("Single Link") }
                             )
                             FilterChip(
-                                selected = isBulkQuizletMode,
-                                onClick = { isBulkQuizletMode = true },
-                                label = { Text("Multiple Links (Bulk)") }
+                                selected = quizletMode == QuizletMode.FOLDER,
+                                onClick = { quizletMode = QuizletMode.FOLDER },
+                                label = { Text("Quizlet Folder") }
+                            )
+                            FilterChip(
+                                selected = quizletMode == QuizletMode.BULK,
+                                onClick = { quizletMode = QuizletMode.BULK },
+                                label = { Text("Multiple Links") }
                             )
                         }
 
-                        if (!isBulkQuizletMode) {
+                        if (quizletMode == QuizletMode.SINGLE) {
                             Text("Quizlet Link", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                             OutlinedTextField(
                                 value = quizletUrl,
@@ -167,6 +179,48 @@ fun ImportScreen(
                                     Spacer(Modifier.width(8.dp))
                                 }
                                 Text(if (isImporting) "Importing..." else "Import")
+                            }
+                        } else if (quizletMode == QuizletMode.FOLDER) {
+                            Text("Import Quizlet Folder", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Text(
+                                "Paste a Quizlet folder link. RUSH creates a Main Deck for the folder and imports each study set as a Subdeck.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            OutlinedTextField(
+                                value = quizletFolderUrl,
+                                onValueChange = { quizletFolderUrl = it },
+                                label = { Text("Quizlet Folder URL") },
+                                placeholder = { Text("https://quizlet.com/user/.../folders/...") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                Button(
+                                    onClick = { onLoadQuizletFolder(quizletFolderUrl) },
+                                    enabled = quizletFolderUrl.isNotBlank() && !quizletFolderState.isLoading && !quizletFolderState.isImporting,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    if (quizletFolderState.isLoading) {
+                                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                        Spacer(Modifier.width(8.dp))
+                                    } else {
+                                        Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                    }
+                                    Text(if (quizletFolderState.isLoading) "Loading..." else "Load Folder")
+                                }
+                                if (quizletFolderState.sets.isNotEmpty() || quizletFolderState.results.isNotEmpty()) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            quizletFolderUrl = ""
+                                            onClearQuizletFolder()
+                                        },
+                                        enabled = !quizletFolderState.isLoading && !quizletFolderState.isImporting
+                                    ) {
+                                        Text("Clear")
+                                    }
+                                }
                             }
                         } else {
                             Text("Bulk Quizlet Import", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
@@ -210,7 +264,157 @@ fun ImportScreen(
                     }
                 }
 
-                if (isBulkQuizletMode && quizletBulkState.drafts.isNotEmpty()) {
+                if (quizletMode == QuizletMode.FOLDER && quizletFolderState.sets.isNotEmpty()) {
+                    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text(
+                                "Folder Preview (${quizletFolderState.sets.size} sets)",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            OutlinedTextField(
+                                value = quizletFolderState.folderTitle,
+                                onValueChange = onUpdateQuizletFolderTitle,
+                                label = { Text("Main Deck Name") },
+                                singleLine = true,
+                                enabled = !quizletFolderState.isImporting,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                TextButton(
+                                    onClick = { onSelectAllQuizletFolderSets(true) },
+                                    enabled = !quizletFolderState.isImporting
+                                ) { Text("Select All") }
+                                TextButton(
+                                    onClick = { onSelectAllQuizletFolderSets(false) },
+                                    enabled = !quizletFolderState.isImporting
+                                ) { Text("Clear Selection") }
+                            }
+                            HorizontalDivider()
+                            quizletFolderState.sets.forEach { item ->
+                                Surface(
+                                    tonalElevation = 1.dp,
+                                    shape = MaterialTheme.shapes.small,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(10.dp)
+                                    ) {
+                                        Checkbox(
+                                            checked = item.selected,
+                                            enabled = !quizletFolderState.isImporting,
+                                            onCheckedChange = { checked ->
+                                                onToggleQuizletFolderSetSelected(item.setId, checked)
+                                            }
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(item.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                            val meta = buildString {
+                                                append("Set #${item.setId}")
+                                                item.cardCount?.let { append(" • $it cards") }
+                                                item.existingDeckTitle?.let { append(" • Already imported as '$it'") }
+                                            }
+                                            Text(
+                                                meta,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (item.existingDeckTitle != null) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            if (quizletFolderState.isImporting) {
+                                val progress = if (quizletFolderState.totalToImport > 0) {
+                                    quizletFolderState.currentIndex.toFloat() / quizletFolderState.totalToImport.toFloat()
+                                } else 0f
+                                LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
+                                Text(
+                                    "Importing ${quizletFolderState.currentIndex} of ${quizletFolderState.totalToImport}: ${quizletFolderState.currentTitle}",
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                            }
+                            val selectedFolderCount = quizletFolderState.sets.count { it.selected }
+                            Button(
+                                onClick = onStartQuizletFolderImport,
+                                enabled = selectedFolderCount > 0 && !quizletFolderState.isImporting,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    if (quizletFolderState.isImporting) "Importing Folder..."
+                                    else "Import $selectedFolderCount Set(s) into Main Deck"
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (quizletMode == QuizletMode.FOLDER && quizletFolderState.results.isNotEmpty()) {
+                    val okCount = quizletFolderState.results.count { it.status == QuizletBatchItemStatus.SUCCESS }
+                    val authCount = quizletFolderState.results.count { it.status == QuizletBatchItemStatus.AUTH_REQUIRED }
+                    val failCount = quizletFolderState.results.count { it.status == QuizletBatchItemStatus.FAILED }
+                    val dupCount = quizletFolderState.results.count { it.status == QuizletBatchItemStatus.SKIPPED_DUPLICATE }
+                    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Folder Import Results", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Text(
+                                "$okCount imported • $authCount browser check • $failCount failed • $dupCount skipped",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            quizletFolderState.createdMainDeckId?.let { mainId ->
+                                FilledTonalButton(onClick = { onOpenDeck(mainId) }, modifier = Modifier.fillMaxWidth()) {
+                                    Icon(Icons.Filled.Folder, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Open Folder Main Deck")
+                                }
+                            }
+                            HorizontalDivider()
+                            quizletFolderState.results.forEach { res ->
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
+                                ) {
+                                    val icon = when (res.status) {
+                                        QuizletBatchItemStatus.SUCCESS -> Icons.Filled.CheckCircle
+                                        QuizletBatchItemStatus.AUTH_REQUIRED -> Icons.Filled.Language
+                                        QuizletBatchItemStatus.FAILED -> Icons.Filled.Error
+                                        QuizletBatchItemStatus.SKIPPED_DUPLICATE -> Icons.Filled.ContentCopy
+                                    }
+                                    val tint = when (res.status) {
+                                        QuizletBatchItemStatus.SUCCESS -> MaterialTheme.colorScheme.primary
+                                        QuizletBatchItemStatus.AUTH_REQUIRED -> MaterialTheme.colorScheme.tertiary
+                                        QuizletBatchItemStatus.FAILED -> MaterialTheme.colorScheme.error
+                                        QuizletBatchItemStatus.SKIPPED_DUPLICATE -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
+                                    Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(res.subdeckTitle, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                        Text(res.message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    if (res.status == QuizletBatchItemStatus.SUCCESS && res.createdDeckId != null) {
+                                        TextButton(onClick = { onOpenDeck(res.createdDeckId) }) { Text("Open") }
+                                    } else if (res.status == QuizletBatchItemStatus.AUTH_REQUIRED) {
+                                        TextButton(
+                                            onClick = {
+                                                onOpenQuizletWebViewForBlockedLink(
+                                                    res.url,
+                                                    res.subdeckTitle,
+                                                    quizletFolderState.createdMainDeckId
+                                                )
+                                            }
+                                        ) { Text("Browser") }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (quizletMode == QuizletMode.BULK && quizletBulkState.drafts.isNotEmpty()) {
                     ElevatedCard(modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Text(
@@ -324,7 +528,7 @@ fun ImportScreen(
                     }
                 }
 
-                if (isBulkQuizletMode && quizletBulkState.results.isNotEmpty()) {
+                if (quizletMode == QuizletMode.BULK && quizletBulkState.results.isNotEmpty()) {
                     val okCount = quizletBulkState.results.count { it.status == QuizletBatchItemStatus.SUCCESS }
                     val authCount = quizletBulkState.results.count { it.status == QuizletBatchItemStatus.AUTH_REQUIRED }
                     val failCount = quizletBulkState.results.count { it.status == QuizletBatchItemStatus.FAILED }
@@ -391,7 +595,7 @@ fun ImportScreen(
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text("Import File", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         Text(
-                            "Supports CSV, TSV, TXT, JSON, Anki (.apkg), and RUSH (.apkj).",
+                            "Supports CSV, TSV, TXT, and JSON flashcard files.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -435,23 +639,7 @@ fun ImportScreen(
                 }
             }
 
-            ImportTab.BACKUP -> {
-                ElevatedCard(modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("Restore Backup", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        Text(
-                            "Select an .apkj file to restore decks, cards, images, and review history.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Button(onClick = onPickApkjFile, modifier = Modifier.fillMaxWidth()) {
-                            Icon(Icons.Filled.Restore, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text("Select .apkj")
-                        }
-                    }
-                }
-            }
+
         }
 
         // Bulk Preview & Column Mapping Section (appears for both File and Text imports)
@@ -644,38 +832,15 @@ fun ImportScreen(
         )
     }
 
-    inspectedBackup?.let { inspected ->
-        var selectedIds by remember(inspected) {
-            mutableStateOf(inspected.payload.decks.map { it.id }.toSet())
-        }
-        AlertDialog(
-            onDismissRequest = onCancelRestore,
-            title = { Text("Restore Backup") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("${inspected.payload.decks.size} deck(s), ${inspected.payload.cards.size} card(s), ${inspected.payload.reviewHistory.size} reviews.")
-                    inspected.payload.decks.forEach { deck ->
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(
-                                checked = deck.id in selectedIds,
-                                onCheckedChange = { checked ->
-                                    selectedIds = if (checked) selectedIds + deck.id else selectedIds - deck.id
-                                }
-                            )
-                            Text(deck.title)
-                        }
-                    }
-                }
+    quizletFolderWebViewRequest?.let { req ->
+        QuizletWebViewDialog(
+            url = req.url,
+            setId = "",
+            isFolder = true,
+            onExtractedJson = { payload ->
+                onQuizletFolderWebViewExtracted(payload)
             },
-            confirmButton = {
-                TextButton(
-                    onClick = { onConfirmRestore(inspected.payload, selectedIds) },
-                    enabled = selectedIds.isNotEmpty()
-                ) { Text("Restore") }
-            },
-            dismissButton = {
-                TextButton(onClick = onCancelRestore) { Text("Cancel") }
-            }
+            onDismiss = onDismissQuizletFolderWebView
         )
     }
 }

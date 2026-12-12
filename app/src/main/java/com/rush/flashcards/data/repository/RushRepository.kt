@@ -755,34 +755,8 @@ class RushRepository(
         val cards = if (targetIds.isEmpty()) emptyList() else cardDao.getByDeckIdsOnce(targetIds)
         val cardsByDeck = cards.groupBy { it.deckId }
 
-        return when (format) {
-            ExportFormat.APKJ -> {
-                val manifest = if (expandedIds == null) {
-                    exportAllToApkj(outputStream)
-                } else {
-                    exportDecksToApkj(expandedIds, outputStream)
-                }
-                "Exported ${manifest.deckCount} deck(s), ${manifest.cardCount} card(s) to .apkj"
-            }
-            ExportFormat.APKG -> {
-                val dir = cacheDir ?: error("Cache directory unavailable")
-                val cardIds = cards.map { it.id }
-                val images = if (cardIds.isEmpty()) emptyList() else cardImageDao.getByCardIdsOnce(cardIds)
-                val summary = apkgManager.exportToApkg(
-                    decks = targetDecks,
-                    cardsByDeck = cardsByDeck,
-                    imagesByCard = images.groupBy { it.cardId },
-                    imageStorage = imageStorage,
-                    cacheDir = dir,
-                    outputStream = outputStream
-                )
-                "Exported ${summary.deckCount} deck(s), ${summary.cardCount} card(s) to .apkg"
-            }
-            ExportFormat.CSV, ExportFormat.TSV, ExportFormat.TXT, ExportFormat.JSON -> {
-                val count = deckExporter.exportTextFormat(format, targetDecks, cardsByDeck, outputStream)
-                "Exported ${targetDecks.size} deck(s), $count card(s) to ${format.label}"
-            }
-        }
+        val count = deckExporter.exportTextFormat(format, targetDecks, cardsByDeck, outputStream)
+        return "Exported ${targetDecks.size} deck(s), $count card(s) to ${format.label}" 
     }
 
     suspend fun exportAllToApkj(outputStream: OutputStream): ApkjManifest {
@@ -909,30 +883,65 @@ class RushRepository(
         return manifest
     }
 
-    suspend fun exportAllToApkgFile(targetFile: File): ApkgExportSummary {
-        val dir = cacheDir ?: error("Cache directory unavailable")
-        val tempFile = File(targetFile.parentFile ?: dir, "${targetFile.name}.tmp")
-        val targetDecks = deckDao.getAllOnce()
-        val cards = cardDao.getAllOnce()
-        val cardsByDeck = cards.groupBy { it.deckId }
-        val cardIds = cards.map { it.id }
-        val images = if (cardIds.isEmpty()) emptyList() else cardImageDao.getByCardIdsOnce(cardIds)
-        val summary = FileOutputStream(tempFile).use { fos ->
-            apkgManager.exportToApkg(
-                decks = targetDecks,
-                cardsByDeck = cardsByDeck,
-                imagesByCard = images.groupBy { it.cardId },
-                imageStorage = imageStorage,
-                cacheDir = dir,
-                outputStream = fos
-            )
+    suspend fun clearStudyActivityDisplay() {
+        deckDao.clearStudyActivityDisplay(System.currentTimeMillis())
+    }
+
+    suspend fun updateDeckOrders(orderedDeckIds: List<String>) {
+        if (orderedDeckIds.isEmpty()) return
+        val now = System.currentTimeMillis()
+        db.withTransaction {
+            orderedDeckIds.forEachIndexed { idx, id ->
+                deckDao.updateSortOrder(id, idx, now)
+            }
         }
-        if (targetFile.exists()) targetFile.delete()
-        if (!tempFile.renameTo(targetFile)) {
-            tempFile.copyTo(targetFile, overwrite = true)
-            tempFile.delete()
+        onDataMutated?.invoke()
+    }
+
+    suspend fun swapCardImagesSide(cardId: String) {
+        val imgs = cardImageDao.getByCard(cardId)
+        if (imgs.isEmpty()) return
+        db.withTransaction {
+            imgs.forEach { img ->
+                cardImageDao.upsert(
+                    img.copy(side = if (img.side == CardSide.FRONT) CardSide.BACK else CardSide.FRONT)
+                )
+            }
         }
-        return summary
+        onDataMutated?.invoke()
+    }
+
+    suspend fun swapCardsFrontAndBack(cardIds: List<String>): Int {
+        if (cardIds.isEmpty()) return 0
+        val now = System.currentTimeMillis()
+        var swappedCount = 0
+        db.withTransaction {
+            val cards = cardIds.mapNotNull { cardDao.getById(it) }.filter { it.deletedAt == null }
+            if (cards.isEmpty()) return@withTransaction
+            val updatedCards = cards.map { card ->
+                card.copy(
+                    front = card.back,
+                    back = card.front,
+                    updatedAt = now
+                )
+            }
+            cardDao.upsertAll(updatedCards)
+            val imgs = cardImageDao.getByCardIdsOnce(cards.map { it.id })
+            if (imgs.isNotEmpty()) {
+                val flippedImgs = imgs.map { img ->
+                    img.copy(side = if (img.side == CardSide.FRONT) CardSide.BACK else CardSide.FRONT)
+                }
+                cardImageDao.upsertAll(flippedImgs)
+            }
+            swappedCount = updatedCards.size
+        }
+        if (swappedCount > 0) onDataMutated?.invoke()
+        return swappedCount
+    }
+
+    suspend fun swapDeckTreeFrontAndBack(rootDeckId: String): Int {
+        val cards = getAllCardsInScope(rootDeckId)
+        return swapCardsFrontAndBack(cards.map { it.id })
     }
 
     suspend fun restoreFullBackup(

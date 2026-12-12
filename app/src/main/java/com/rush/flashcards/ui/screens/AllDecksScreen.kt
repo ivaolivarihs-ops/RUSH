@@ -47,10 +47,22 @@ fun AllDecksScreen(
     var sortMode by remember { mutableStateOf(DeckOrganizer.DeckSortMode.PINNED_AND_FAVORITES) }
     val sortedDecks = remember(decks, sortMode) { DeckOrganizer.sortDecks(decks, sortMode) }
 
-    // Bulk selection state for Recently Added
+    // Deck-grouped Recently Added state
+    var openedRecentDeckId by remember { mutableStateOf<String?>(null) }
     var selectedCardIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showMoveDialog by remember { mutableStateOf(false) }
     var showDeleteDialog by remember { mutableStateOf(false) }
+
+    val groupedRecentByDeck = remember(recentlyAddedCards, decks) {
+        recentlyAddedCards
+            .groupBy { it.deckId }
+            .entries
+            .map { (deckId, cards) ->
+                val sortedCards = cards.sortedByDescending { it.createdAt }
+                Triple(deckId, sortedCards, sortedCards.maxOfOrNull { it.createdAt } ?: 0L)
+            }
+            .sortedByDescending { it.third }
+    }
 
     val deckMap = remember(decks) { decks.associate { it.deck.id to it.deck } }
     val deckPathLabel: (String) -> String = remember(deckMap) {
@@ -138,63 +150,12 @@ fun AllDecksScreen(
                     }
                 }
             } else {
-                // Recently Added tab with bulk selection & move/delete
-                if (recentlyAddedCards.isNotEmpty()) {
-                    Surface(
-                        tonalElevation = 2.dp,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 4.dp),
-                        shape = MaterialTheme.shapes.medium
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp)
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                val allSelected = selectedCardIds.size == recentlyAddedCards.size && recentlyAddedCards.isNotEmpty()
-                                TextButton(
-                                    onClick = {
-                                        selectedCardIds = if (allSelected) emptySet()
-                                        else recentlyAddedCards.map { it.id }.toSet()
-                                    }
-                                ) {
-                                    Text(if (allSelected) "Clear" else "Select All")
-                                }
-                                if (selectedCardIds.isNotEmpty()) {
-                                    Text(
-                                        "${selectedCardIds.size} selected",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                }
-                            }
-                            if (selectedCardIds.isNotEmpty()) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    FilledTonalButton(
-                                        onClick = { showMoveDialog = true },
-                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                                    ) {
-                                        Icon(Icons.Filled.DriveFileMove, contentDescription = null, modifier = Modifier.size(18.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("Move")
-                                    }
-                                    OutlinedButton(
-                                        onClick = { showDeleteDialog = true },
-                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                                    ) {
-                                        Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("Delete")
-                                    }
-                                }
-                            }
-                        }
-                    }
+                val activeRecentCards = remember(openedRecentDeckId, groupedRecentByDeck) {
+                    groupedRecentByDeck.firstOrNull { it.first == openedRecentDeckId }?.second.orEmpty()
+                }
+                if (openedRecentDeckId != null && activeRecentCards.isEmpty()) {
+                    openedRecentDeckId = null
+                    selectedCardIds = emptySet()
                 }
 
                 if (recentlyAddedCards.isEmpty()) {
@@ -211,19 +172,174 @@ fun AllDecksScreen(
                             )
                             Text("No flashcards yet", style = MaterialTheme.typography.titleMedium)
                             Text(
-                                "Newly created or imported flashcards will appear here newest-first for easy organization.",
+                                "Newly created or imported flashcards will appear here grouped by Main Deck and Subdeck.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
-                } else {
+                } else if (openedRecentDeckId == null) {
+                    // Folder-style Deck Grouping
                     LazyColumn(
                         contentPadding = PaddingValues(16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
-                        items(recentlyAddedCards, key = { it.id }) { card ->
+                        items(groupedRecentByDeck, key = { it.first }) { (deckId, cards, latestAt) ->
+                            val targetDeck = deckMap[deckId]
+                            val parentTitle = targetDeck?.parentDeckId?.let { deckMap[it]?.title }
+                            val subTitle = targetDeck?.title ?: "Unknown Deck"
+                            ElevatedCard(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        selectedCardIds = emptySet()
+                                        openedRecentDeckId = deckId
+                                    }
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    modifier = Modifier.padding(14.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Filled.Folder,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(32.dp)
+                                    )
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        if (!parentTitle.isNullOrBlank()) {
+                                            Text(
+                                                parentTitle,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Text(
+                                            subTitle,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            "${cards.size} new card(s) • Added ${dateFormatter.format(Date(latestAt))}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Icon(
+                                        Icons.Filled.ChevronRight,
+                                        contentDescription = "Open Folder",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    // Inside a Deck Folder: View & Bulk Organize its Recently Added Cards
+                    val currentDeckId = openedRecentDeckId!!
+                    Surface(
+                        tonalElevation = 2.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                        shape = MaterialTheme.shapes.medium
+                    ) {
+                        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    IconButton(onClick = {
+                                        openedRecentDeckId = null
+                                        selectedCardIds = emptySet()
+                                    }) {
+                                        Icon(Icons.Filled.ArrowBack, contentDescription = "Back to Decks")
+                                    }
+                                    Column {
+                                        Text(
+                                            deckPathLabel(currentDeckId),
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            "${activeRecentCards.size} recently added card(s)",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                TextButton(onClick = { onOpenDeck(currentDeckId) }) {
+                                    Text("Open Deck")
+                                }
+                            }
+
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    val allSelected = selectedCardIds.size == activeRecentCards.size && activeRecentCards.isNotEmpty()
+                                    TextButton(
+                                        onClick = {
+                                            selectedCardIds = if (allSelected) emptySet()
+                                            else activeRecentCards.map { it.id }.toSet()
+                                        }
+                                    ) {
+                                        Text(if (allSelected) "Clear" else "Select All")
+                                    }
+                                    if (selectedCardIds.isNotEmpty()) {
+                                        Text(
+                                            "${selectedCardIds.size} selected",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+                                if (selectedCardIds.isNotEmpty()) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        FilledTonalButton(
+                                            onClick = { showMoveDialog = true },
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                        ) {
+                                            Icon(Icons.Filled.DriveFileMove, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Move")
+                                        }
+                                        OutlinedButton(
+                                            onClick = { showDeleteDialog = true },
+                                            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                        ) {
+                                            Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Delete")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    LazyColumn(
+                        contentPadding = PaddingValues(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        items(activeRecentCards, key = { it.id }) { card ->
                             val isSelected = card.id in selectedCardIds
                             ElevatedCard(
                                 modifier = Modifier
@@ -261,30 +377,11 @@ fun AllDecksScreen(
                                             maxLines = 2,
                                             overflow = TextOverflow.Ellipsis
                                         )
-                                        Row(
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
-                                        ) {
-                                            AssistChip(
-                                                onClick = { onOpenDeck(card.deckId) },
-                                                label = {
-                                                    Text(
-                                                        deckPathLabel(card.deckId),
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
-                                                },
-                                                leadingIcon = {
-                                                    Icon(Icons.Filled.Folder, contentDescription = null, modifier = Modifier.size(14.dp))
-                                                }
-                                            )
-                                            Text(
-                                                dateFormatter.format(Date(card.createdAt)),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
+                                        Text(
+                                            "Added ${dateFormatter.format(Date(card.createdAt))}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
                                     }
                                 }
                             }

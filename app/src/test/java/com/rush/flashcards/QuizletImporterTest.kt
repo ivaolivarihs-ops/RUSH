@@ -31,4 +31,12 @@ class QuizletImporterTest {
         val url = "https://quizlet.com/987654321/anatomy-cranial-nerves-flash-cards/"
         assertEquals("Anatomy Cranial Nerves", importer.extractFallbackTitle(url))
     }
+
+    @Test
+    fun `isQuizletFolderUrl and extractFolderFallbackTitle handle folder links`() {
+        val folderUrl = "https://quizlet.com/user/IvanJohn00/folders/finals-brunner-based-ms-lec?i=5i1dgu&x=1xqt"
+        assertTrue(importer.isQuizletFolderUrl(folderUrl))
+        assertFalse(importer.isQuizletFolderUrl("https://quizlet.com/123456/sample-flash-cards/"))
+        assertEquals("Finals Brunner Based Ms Lec", importer.extractFolderFallbackTitle(folderUrl))
+    }
 }

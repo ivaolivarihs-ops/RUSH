@@ -3,9 +3,16 @@ package com.rush.flashcards.data.drive
 import android.content.Intent
 import com.rush.flashcards.data.backup.ApkjInspectResult
 
+enum class SyncState(val label: String) {
+    SAVED("Saved"),
+    SYNCING("Syncing"),
+    SYNCED("Synced"),
+    PENDING("Pending"),
+    ERROR("Error")
+}
+
 enum class DriveBackupFileType {
-    APKJ,
-    APKG
+    APKJ
 }
 
 data class DriveFolderInfo(
@@ -44,15 +51,16 @@ data class DriveBackupStatus(
     val accountName: String? = null,
     val isConnected: Boolean = false,
     val autoSyncEnabled: Boolean = true,
-    val includeApkgBackup: Boolean = true,
     val isOnline: Boolean = true,
     val isSyncing: Boolean = false,
     val isRestoring: Boolean = false,
     val isConnecting: Boolean = false,
     val hasPendingChanges: Boolean = false,
+    val syncState: SyncState = SyncState.SAVED,
+    val lastSyncedAt: Long? = null,
     val lastSuccessfulBackupAt: Long? = null,
     val lastSyncError: String? = null,
-    val statusText: String = "Not connected",
+    val statusText: String = "Saved locally",
     val availableBackups: List<DriveBackupFile> = emptyList(),
     val pendingRestoreConflict: RestoreConflictInfo? = null,
     val pendingConsentIntent: Intent? = null,

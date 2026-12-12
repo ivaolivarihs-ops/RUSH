@@ -26,7 +26,17 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.draw.rotate
+import com.rush.flashcards.data.drive.SyncState
 import com.rush.flashcards.data.export.ExportFormat
+import java.text.DateFormat
+import java.util.Date
 import com.rush.flashcards.data.local.entity.CardEntity
 import com.rush.flashcards.data.local.entity.CramDifficulty
 import com.rush.flashcards.data.local.entity.StudyMode
@@ -43,7 +53,9 @@ class MainActivity : ComponentActivity() {
         setContent {
             val vm: RushViewModel = viewModel()
             val themeMode by vm.themeMode.collectAsState()
-            RushTheme(themeMode = themeMode) { RushAppShell(vm) }
+    val textScale by vm.textScale.collectAsState()
+            val textScale by vm.textScale.collectAsState()
+            RushTheme(themeMode = themeMode, textScale = textScale) { RushAppShell(vm) }
         }
     }
 }
@@ -75,14 +87,16 @@ fun RushAppShell(vm: RushViewModel) {
     val deletedCards by vm.deletedCards.collectAsState()
     val deletedCategories by vm.deletedCategories.collectAsState()
     val themeMode by vm.themeMode.collectAsState()
+    val textScale by vm.textScale.collectAsState()
     val timerEnabled by vm.timerEnabled.collectAsState()
     val timerDurationSec by vm.timerDurationSec.collectAsState()
     val statusMessage by vm.statusMessage.collectAsState()
     val searchQuery by vm.searchQuery.collectAsState()
     val searchResults by vm.searchResults.collectAsState()
-    val inspectedBackup by vm.inspectedBackup.collectAsState()
     val isImporting by vm.isImporting.collectAsState()
     val quizletWebViewRequest by vm.quizletWebViewRequest.collectAsState()
+    val quizletFolderWebViewRequest by vm.quizletFolderWebViewRequest.collectAsState()
+    val quizletFolderState by vm.quizletFolderState.collectAsState()
     val bulkRawText by vm.bulkRawText.collectAsState()
     val bulkParseResult by vm.bulkParseResult.collectAsState()
     val canUndo by vm.canUndo.collectAsState()
@@ -123,7 +137,7 @@ fun RushAppShell(vm: RushViewModel) {
         }
     }
 
-    var pendingExportFormat by remember { mutableStateOf(ExportFormat.APKG) }
+    var pendingExportFormat by remember { mutableStateOf(ExportFormat.CSV) }
     var pendingExportDeckIds by remember { mutableStateOf<Set<String>?>(null) }
 
     val exportDocumentLauncher = rememberLauncherForActivityResult(
@@ -144,15 +158,7 @@ fun RushAppShell(vm: RushViewModel) {
         }
     }
 
-    val importApkjLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        uri?.let {
-            vm.inspectBackupUri(it) {
-                navController.navigate(RushRoutes.HOME) { launchSingleTop = true }
-            }
-        }
-    }
+
 
     LaunchedEffect(statusMessage) {
         statusMessage?.let {
@@ -177,6 +183,7 @@ fun RushAppShell(vm: RushViewModel) {
 
     val currentBackStack by navController.currentBackStackEntryAsState()
     val currentRoute = currentBackStack?.destination?.route
+    var showSyncStatusDialog by remember { mutableStateOf(false) }
 
     ModalNavigationDrawer(
         drawerState = drawerState,
@@ -224,6 +231,10 @@ fun RushAppShell(vm: RushViewModel) {
                         }
                     },
                     actions = {
+                        SyncStatusTopBarButton(
+                            syncState = driveStatus.syncState,
+                            onClick = { showSyncStatusDialog = true }
+                        )
                         IconButton(onClick = vm::undo, enabled = canUndo) {
                             Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo")
                         }
@@ -260,7 +271,8 @@ fun RushAppShell(vm: RushViewModel) {
                         onStudyFavoriteCards = { navController.navigate(RushRoutes.REVIEW_FAVORITES) },
                         onNavigateImport = { navController.navigate(RushRoutes.IMPORT) },
                         onNavigateCreate = { navController.navigate(RushRoutes.CREATE) },
-                        onNavigateExport = { navController.navigate(RushRoutes.EXPORT) }
+                        onNavigateExport = { navController.navigate(RushRoutes.EXPORT) },
+                        onReorderDecks = vm::reorderDecks
                     )
                 }
                 composable(RushRoutes.ALL_DECKS) {
@@ -329,7 +341,8 @@ fun RushAppShell(vm: RushViewModel) {
                         recentDecks = recentDecks,
                         onOpenDeck = { navController.navigate(RushRoutes.deckDetail(it)) },
                         onStudyDeck = { navController.navigate(RushRoutes.reviewer(it)) },
-                        onToggleFavorite = vm::toggleDeckFavorite
+                        onToggleFavorite = vm::toggleDeckFavorite,
+                        onClearActivity = vm::clearStudyActivity
                     )
                 }
                 composable(RushRoutes.HISTORY) {
@@ -341,7 +354,8 @@ fun RushAppShell(vm: RushViewModel) {
                         heatmapCounts = heatmapCounts,
                         totalCardsCount = allCards.size,
                         totalReviews = totalReviews,
-                        knownReviews = knownReviews
+                        knownReviews = knownReviews,
+                        onOpenDeck = { navController.navigate(RushRoutes.deckDetail(it)) }
                     )
                 }
                 composable(RushRoutes.IMPORT) {
@@ -349,8 +363,9 @@ fun RushAppShell(vm: RushViewModel) {
                         isImporting = isImporting,
                         allDecks = allDecks,
                         categories = categories,
-                        inspectedBackup = inspectedBackup,
                         quizletWebViewRequest = quizletWebViewRequest,
+                        quizletFolderWebViewRequest = quizletFolderWebViewRequest,
+                        quizletFolderState = quizletFolderState,
                         quizletBulkState = quizletBulkState,
                         bulkRawText = bulkRawText,
                         bulkParseResult = bulkParseResult,
@@ -383,9 +398,14 @@ fun RushAppShell(vm: RushViewModel) {
                             }
                         },
                         onClearBulkPreview = vm::clearBulkPreview,
-                        onPickApkjFile = { importApkjLauncher.launch(arrayOf("*/*")) },
-                        onConfirmRestore = vm::restoreBackup,
-                        onCancelRestore = vm::clearInspectedBackup
+                        onLoadQuizletFolder = vm::loadQuizletFolder,
+                        onQuizletFolderWebViewExtracted = vm::onQuizletFolderWebViewExtracted,
+                        onDismissQuizletFolderWebView = vm::dismissQuizletFolderWebView,
+                        onUpdateQuizletFolderTitle = vm::updateQuizletFolderTitle,
+                        onToggleQuizletFolderSetSelected = vm::toggleQuizletFolderSetSelected,
+                        onSelectAllQuizletFolderSets = vm::selectAllQuizletFolderSets,
+                        onStartQuizletFolderImport = vm::startQuizletFolderImport,
+                        onClearQuizletFolder = vm::clearQuizletFolderState
                     )
                 }
                 composable(RushRoutes.CREATE) {
@@ -430,18 +450,14 @@ fun RushAppShell(vm: RushViewModel) {
                     SettingsScreen(
                         themeMode = themeMode,
                         onSetThemeMode = vm::setThemeMode,
-                        onExportAllBackup = {
-                            pendingExportFormat = ExportFormat.APKJ
-                            pendingExportDeckIds = null
-                            exportDocumentLauncher.launch("rush-backup.apkj")
-                        },
+                        textScale = textScale,
+                        onSetTextScale = vm::setTextScale,
                         driveStatus = driveStatus,
                         onConnectDriveFolder = vm::connectGoogleDriveFolder,
                         onDisconnectDriveFolder = vm::disconnectGoogleDriveFolder,
                         onBackupNow = vm::backupToGoogleDriveNow,
                         onRefreshDriveBackups = vm::refreshGoogleDriveBackups,
                         onToggleAutoSync = vm::setGoogleDriveAutoSync,
-                        onToggleIncludeApkg = vm::setGoogleDriveIncludeApkg,
                         onRestoreDriveFile = vm::prepareGoogleDriveRestore,
                         onConfirmRestoreConflict = vm::confirmGoogleDriveRestore,
                         onCancelRestoreConflict = vm::cancelGoogleDriveRestore
@@ -510,7 +526,11 @@ fun RushAppShell(vm: RushViewModel) {
                         onDeleteDeck = { targetId, isCurrent ->
                             vm.deleteDeck(targetId)
                             if (isCurrent) navController.popBackStack()
-                        }
+                        },
+                        onReorderSubdecks = vm::reorderDecks,
+                        onSwapCardImages = vm::swapCardImages,
+                        onBulkSwapCards = vm::swapCardsFrontAndBack,
+                        onBulkSwapDeckTree = vm::swapDeckTreeFrontAndBack
                     )
                 }
                 composable(RushRoutes.REVIEWER) { entry ->
@@ -626,5 +646,88 @@ fun RushAppShell(vm: RushViewModel) {
                 }
             }
         }
+    }
+
+    if (showSyncStatusDialog) {
+        val lastSyncText = driveStatus.lastSyncedAt?.let {
+            DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(it))
+        } ?: "Never"
+        val lastBackupText = driveStatus.lastSuccessfulBackupAt?.let {
+            DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(it))
+        } ?: "Never"
+        AlertDialog(
+            onDismissRequest = { showSyncStatusDialog = false },
+            title = { Text("Sync Status: ${driveStatus.syncState.label}") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(driveStatus.statusText, style = MaterialTheme.typography.bodyMedium)
+                    Text("Last Google Drive sync: $lastSyncText", style = MaterialTheme.typography.bodySmall)
+                    Text("Last dated backup: $lastBackupText", style = MaterialTheme.typography.bodySmall)
+                    if (!driveStatus.isConnected) {
+                        Text(
+                            "Changes are safely stored locally. Connect a Google Drive folder in Settings to enable automatic cloud sync.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    driveStatus.lastSyncError?.let { err ->
+                        Text(err, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            },
+            confirmButton = {
+                if (driveStatus.isConnected) {
+                    TextButton(
+                        onClick = {
+                            vm.backupToGoogleDriveNow()
+                            showSyncStatusDialog = false
+                        },
+                        enabled = !driveStatus.isSyncing && !driveStatus.isRestoring
+                    ) { Text("Backup Now") }
+                } else {
+                    TextButton(
+                        onClick = {
+                            showSyncStatusDialog = false
+                            navController.navigate(RushRoutes.SETTINGS) { launchSingleTop = true }
+                        }
+                    ) { Text("Settings") }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSyncStatusDialog = false }) { Text("Close") }
+            }
+        )
+    }
+}
+
+@Composable
+private fun SyncStatusTopBarButton(
+    syncState: SyncState,
+    onClick: () -> Unit
+) {
+    val infiniteTransition = rememberInfiniteTransition(label = "sync_spin")
+    val angle by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1000, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "sync_angle"
+    )
+    val (icon, tint) = when (syncState) {
+        SyncState.SAVED -> Icons.Filled.CloudQueue to MaterialTheme.colorScheme.onSurfaceVariant
+        SyncState.SYNCING -> Icons.Filled.Sync to MaterialTheme.colorScheme.primary
+        SyncState.SYNCED -> Icons.Filled.CloudDone to MaterialTheme.colorScheme.primary
+        SyncState.PENDING -> Icons.Filled.CloudOff to MaterialTheme.colorScheme.tertiary
+        SyncState.ERROR -> Icons.Filled.ErrorOutline to MaterialTheme.colorScheme.error
+    }
+    IconButton(onClick = onClick) {
+        Icon(
+            imageVector = icon,
+            contentDescription = "Sync status: ${syncState.label}",
+            tint = tint,
+            modifier = if (syncState == SyncState.SYNCING) Modifier.rotate(angle) else Modifier
+        )
     }
 }

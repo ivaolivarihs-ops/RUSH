@@ -68,13 +68,24 @@ data class DeckDetailAnalytics(
     val challengingCards: List<CardChallengeItem>
 )
 
+data class ReviewRecommendation(
+    val deck: DeckEntity,
+    val pathLabel: String,
+    val priorityScore: Double,
+    val reason: String,
+    val dueCount: Int,
+    val avgFsrsDifficulty: Double,
+    val accuracyPercent: Int
+)
+
 data class StudyAnalyticsDashboard(
     val majorDecks: List<DeckAnalyticsSummary>,
     val subdecks: List<DeckAnalyticsSummary>,
     val dailyTrends: List<DailyReviewTrend>,
     val performanceTrend: PerformanceTrendSummary,
     val attentionDecks: List<DeckAnalyticsSummary>,
-    val strongDecks: List<DeckAnalyticsSummary>
+    val strongDecks: List<DeckAnalyticsSummary>,
+    val recommendations: List<ReviewRecommendation> = emptyList()
 )
 
 object AnalyticsEngine {
@@ -114,13 +125,17 @@ object AnalyticsEngine {
             }
             .sortedByDescending { it.accuracyPercent }
 
+        val nowMs = today.atStartOfDay(zoneId).toInstant().toEpochMilli() + 86_400_000L - 1L
+        val recommendations = buildRecommendations(decks, cards, history, nowMs = nowMs)
+
         return StudyAnalyticsDashboard(
             majorDecks = majorSummaries,
             subdecks = subdeckSummaries,
             dailyTrends = dailyTrends,
             performanceTrend = overallTrend,
             attentionDecks = attentionDecks,
-            strongDecks = strongDecks
+            strongDecks = strongDecks,
+            recommendations = recommendations
         )
     }
 
@@ -294,5 +309,96 @@ object AnalyticsEngine {
             recentAvgDifficulty = recentDiff,
             difficultyDelta = recentDiff - earlyDiff
         )
+    }
+
+    fun buildRecommendations(
+        decks: List<DeckEntity>,
+        cards: List<CardEntity>,
+        history: List<ReviewHistoryEntity>,
+        nowMs: Long = System.currentTimeMillis()
+    ): List<ReviewRecommendation> {
+        val studyableDecks = decks.filter { !it.isMainDeck }
+        val cardsByDeck = cards.groupBy { it.deckId }
+        val historyByDeck = history.groupBy { it.deckId }
+        val sevenDaysMs = 7L * 24L * 60L * 60L * 1000L
+
+        return studyableDecks.mapNotNull { deck ->
+            val deckCards = cardsByDeck[deck.id].orEmpty()
+            if (deckCards.isEmpty()) return@mapNotNull null
+
+            val deckHistory = historyByDeck[deck.id].orEmpty().sortedBy { it.reviewedAt }
+            val dueCards = deckCards.count { it.status == CardStatus.NEW || it.dueAt <= nowMs }
+            val overdueCards = deckCards.count { it.status != CardStatus.NEW && it.dueAt <= nowMs }
+            val totalReviews = deckHistory.size
+            val againCount = deckHistory.count { it.rating == ReviewRating.AGAIN }
+            val failRate = if (totalReviews > 0) againCount.toDouble() / totalReviews.toDouble() else 0.0
+            val accuracyPercent = if (totalReviews > 0) {
+                (((totalReviews - againCount).toDouble() / totalReviews.toDouble()) * 100.0).roundToInt()
+            } else 100
+
+            val reviewedCards = deckCards.filter { it.reviewCount > 0 }
+            val avgDifficulty = if (reviewedCards.isNotEmpty()) {
+                reviewedCards.map { it.difficulty }.average()
+            } else 5.0
+            val lowStabilityCount = reviewedCards.count { it.stability < 3.0 }
+
+            val trend = buildPerformanceTrend(deckHistory)
+            val decliningAccuracy = totalReviews >= 4 && trend.accuracyDeltaPercent <= -10
+            val lastReviewedAt = deckHistory.maxOfOrNull { it.reviewedAt } ?: deck.lastStudiedAt
+            val daysSinceReview = lastReviewedAt?.let { ((nowMs - it).coerceAtLeast(0L) / 86_400_000L).toInt() }
+            val isStale = lastReviewedAt != null && (nowMs - lastReviewedAt) >= sevenDaysMs
+
+            // Do not penalize high review count alone when accuracy is solid and difficulty is low
+            val isHighRepSolid = totalReviews >= 15 && accuracyPercent >= 80 && avgDifficulty < 5.5 && overdueCards == 0
+
+            var score = 0.0
+            val reasons = mutableListOf<String>()
+
+            if (overdueCards > 0) {
+                score += (overdueCards * 3.0).coerceAtMost(25.0)
+                reasons.add("$overdueCards overdue")
+            } else if (dueCards > 0) {
+                score += (dueCards * 1.2).coerceAtMost(10.0)
+                reasons.add("$dueCards due/new")
+            }
+
+            if (totalReviews > 0 && failRate >= 0.20) {
+                score += failRate * 35.0
+                reasons.add("${(failRate * 100).roundToInt()}% Again rate")
+            }
+
+            if (reviewedCards.isNotEmpty() && avgDifficulty >= 5.5 && failRate >= 0.10) {
+                score += (avgDifficulty - 4.5) * 4.0
+                reasons.add("FSRS Diff ${String.format("%.1f", avgDifficulty)}")
+            }
+
+            if (lowStabilityCount > 0 && !isHighRepSolid) {
+                score += (lowStabilityCount * 1.5).coerceAtMost(12.0)
+            }
+
+            if (decliningAccuracy) {
+                score += 10.0
+                reasons.add("accuracy ${trend.accuracyDeltaPercent}%")
+            }
+
+            if (isStale && daysSinceReview != null && (dueCards > 0 || avgDifficulty >= 5.2)) {
+                score += (daysSinceReview.toDouble() * 0.8).coerceAtMost(10.0)
+                reasons.add("${daysSinceReview}d since review")
+            }
+
+            if (score <= 0.5 || reasons.isEmpty()) return@mapNotNull null
+
+            ReviewRecommendation(
+                deck = deck,
+                pathLabel = DeckOrganizer.buildDeckPathLabel(deck.id, decks),
+                priorityScore = score,
+                reason = reasons.take(3).joinToString(" • "),
+                dueCount = dueCards,
+                avgFsrsDifficulty = avgDifficulty,
+                accuracyPercent = accuracyPercent
+            )
+        }
+            .sortedByDescending { it.priorityScore }
+            .take(5)
     }
 }

@@ -25,6 +25,7 @@ import com.rush.flashcards.data.importer.QuizletImporter
 fun QuizletWebViewDialog(
     url: String,
     setId: String,
+    isFolder: Boolean = false,
     onExtractedJson: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -90,7 +91,7 @@ fun QuizletWebViewDialog(
                                             autoAttempted = true
                                             view.postDelayed({
                                                 view.evaluateJavascript(
-                                                    QuizletImporter.buildWebViewExtractionJs(setId),
+                                                    if (isFolder) QuizletImporter.buildWebViewFolderExtractionJs() else QuizletImporter.buildWebViewExtractionJs(setId),
                                                     null
                                                 )
                                             }, 1200L)
@@ -112,7 +113,7 @@ fun QuizletWebViewDialog(
                     Button(
                         onClick = {
                             webViewRef?.evaluateJavascript(
-                                QuizletImporter.buildWebViewExtractionJs(setId),
+                                if (isFolder) QuizletImporter.buildWebViewFolderExtractionJs() else QuizletImporter.buildWebViewExtractionJs(setId),
                                 null
                             )
                         }

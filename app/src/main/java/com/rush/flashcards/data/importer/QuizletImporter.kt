@@ -29,6 +29,26 @@ sealed class ImportResult {
     data class Error(val message: String, val isAccessRestricted: Boolean = false) : ImportResult()
 }
 
+data class QuizletFolderSetPreview(
+    val url: String,
+    val setId: String,
+    val title: String,
+    val cardCount: Int? = null
+)
+
+sealed class QuizletFolderResult {
+    data class Success(
+        val folderTitle: String,
+        val folderUrl: String,
+        val sets: List<QuizletFolderSetPreview>
+    ) : QuizletFolderResult()
+    data class RequiresWebView(
+        val url: String,
+        val fallbackTitle: String
+    ) : QuizletFolderResult()
+    data class Error(val message: String, val isAccessRestricted: Boolean = false) : QuizletFolderResult()
+}
+
 class QuizletImporter(
     private val client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -43,6 +63,226 @@ class QuizletImporter(
         return (trimmed.startsWith("https://") || trimmed.startsWith("http://")) &&
             trimmed.contains("quizlet.com/") &&
             extractSetId(url) != null
+    }
+
+    fun isQuizletFolderUrl(url: String): Boolean {
+        val trimmed = url.trim().lowercase()
+        return (trimmed.startsWith("https://") || trimmed.startsWith("http://")) &&
+            trimmed.contains("quizlet.com/") &&
+            trimmed.contains("/folders/")
+    }
+
+    fun extractFolderFallbackTitle(url: String): String {
+        val match = Regex(
+            """quizlet\.com/.*/folders/([^/?#]+)""",
+            RegexOption.IGNORE_CASE
+        ).find(url.trim())
+        val rawSlug = match?.groupValues?.getOrNull(1) ?: return "Quizlet Folder"
+        val cleaned = rawSlug.replace("-", " ").trim()
+        if (cleaned.isBlank()) return "Quizlet Folder"
+        return cleaned.split(Regex("\\s+")).joinToString(" ") { word ->
+            word.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+        }
+    }
+
+    suspend fun fetchFolderSets(rawUrl: String): QuizletFolderResult = withContext(Dispatchers.IO) {
+        val url = rawUrl.trim()
+        if (!isQuizletFolderUrl(url)) {
+            return@withContext QuizletFolderResult.Error(
+                "Please enter a valid Quizlet folder URL (for example: https://quizlet.com/user/username/folders/folder-name)."
+            )
+        }
+        val fallbackTitle = extractFolderFallbackTitle(url)
+        try {
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", MOBILE_CHROME_UA)
+                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                .header("Accept-Language", "en-US,en;q=0.9")
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (resp.code == 403 || resp.code == 429) {
+                    return@withContext QuizletFolderResult.RequiresWebView(url, fallbackTitle)
+                }
+                if (resp.code == 404) {
+                    return@withContext QuizletFolderResult.Error("Quizlet folder not found (HTTP 404). Verify the folder link is public.")
+                }
+                if (resp.code !in 200..299) {
+                    return@withContext QuizletFolderResult.RequiresWebView(url, fallbackTitle)
+                }
+                val html = resp.body?.string().orEmpty()
+                if (html.isBlank() || looksLikeBotChallenge(html)) {
+                    return@withContext QuizletFolderResult.RequiresWebView(url, fallbackTitle)
+                }
+                val parsed = parseFolderHtml(html, url, fallbackTitle)
+                if (parsed is QuizletFolderResult.Success && parsed.sets.isNotEmpty()) {
+                    return@withContext parsed
+                }
+                return@withContext QuizletFolderResult.RequiresWebView(url, fallbackTitle)
+            }
+        } catch (_: Exception) {
+            return@withContext QuizletFolderResult.RequiresWebView(url, fallbackTitle)
+        }
+    }
+
+    fun parseFolderHtml(
+        html: String,
+        folderUrl: String,
+        fallbackTitle: String = "Quizlet Folder"
+    ): QuizletFolderResult {
+        if (looksLikeBotChallenge(html)) {
+            return QuizletFolderResult.RequiresWebView(folderUrl, fallbackTitle)
+        }
+        val folderTitle = extractTitle(html)
+            ?.removeSuffix("Folder | Quizlet")
+            ?.removeSuffix("| Quizlet")
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
+            ?: fallbackTitle
+
+        val sets = linkedMapOf<String, QuizletFolderSetPreview>()
+
+        val nextDataMatch = Regex("""<script[^>]*id="__NEXT_DATA__"[^>]*>(.*?)</script>""", RegexOption.DOT_MATCHES_ALL)
+            .find(html)
+        if (nextDataMatch != null) {
+            collectFolderSetsFromAnyJson(nextDataMatch.groupValues[1], sets)
+        }
+
+        // Also scan anchor tags pointing to study sets
+        val anchorRegex = Regex(
+            """<a[^>]*href="(https?://quizlet\.com/(?:[a-z]{2}(?:-[a-z]{2})?/)?\d+[^"]*|/(?:[a-z]{2}(?:-[a-z]{2})?/)?\d+[^"]*)"[^>]*>(.*?)</a>""",
+            setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)
+        )
+        anchorRegex.findAll(html).forEach { match ->
+            val rawHref = match.groupValues[1].trim()
+            val fullUrl = if (rawHref.startsWith("http")) rawHref else "https://quizlet.com$rawHref"
+            val setId = extractSetId(fullUrl) ?: return@forEach
+            val anchorText = cleanHtmlText(match.groupValues[2])
+            val title = anchorText.takeIf { it.isNotBlank() && !it.all { ch -> ch.isDigit() } }
+                ?: extractFallbackTitle(fullUrl)
+            if (!sets.containsKey(setId)) {
+                sets[setId] = QuizletFolderSetPreview(
+                    url = fullUrl.substringBefore("?"),
+                    setId = setId,
+                    title = title
+                )
+            }
+        }
+
+        return if (sets.isNotEmpty()) {
+            QuizletFolderResult.Success(
+                folderTitle = folderTitle,
+                folderUrl = folderUrl,
+                sets = sets.values.toList()
+            )
+        } else {
+            QuizletFolderResult.RequiresWebView(folderUrl, fallbackTitle)
+        }
+    }
+
+    fun parseFolderWebViewPayload(
+        payloadJson: String,
+        folderUrl: String,
+        fallbackTitle: String
+    ): QuizletFolderResult {
+        return try {
+            val root = json.parseToJsonElement(payloadJson).jsonObject
+            val rawTitle = root["title"]?.jsonPrimitive?.contentOrNull?.trim()
+                ?.removeSuffix("Folder | Quizlet")
+                ?.removeSuffix("| Quizlet")
+                ?.trim()
+                ?.takeIf { it.isNotBlank() && !it.contains("Just a moment", ignoreCase = true) }
+            val folderTitle = rawTitle ?: fallbackTitle
+
+            val sets = linkedMapOf<String, QuizletFolderSetPreview>()
+            val domSets = root["folderSets"] as? JsonArray
+            domSets?.forEach { elem ->
+                val obj = elem as? JsonObject ?: return@forEach
+                val url = obj["url"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                val setId = obj["setId"]?.jsonPrimitive?.contentOrNull?.trim()
+                    ?: extractSetId(url)
+                    ?: return@forEach
+                val title = obj["title"]?.jsonPrimitive?.contentOrNull?.trim()
+                    ?.takeIf { it.isNotBlank() }
+                    ?: extractFallbackTitle(url)
+                val count = obj["cardCount"]?.jsonPrimitive?.intOrNull
+                if (!sets.containsKey(setId)) {
+                    sets[setId] = QuizletFolderSetPreview(
+                        url = if (url.startsWith("http")) url else "https://quizlet.com/$setId/",
+                        setId = setId,
+                        title = title,
+                        cardCount = count
+                    )
+                }
+            }
+
+            if (sets.isEmpty()) {
+                val nextData = root["nextData"]?.jsonPrimitive?.contentOrNull
+                if (!nextData.isNullOrBlank()) {
+                    collectFolderSetsFromAnyJson(nextData, sets)
+                }
+            }
+
+            if (sets.isNotEmpty()) {
+                QuizletFolderResult.Success(
+                    folderTitle = folderTitle,
+                    folderUrl = folderUrl,
+                    sets = sets.values.toList()
+                )
+            } else {
+                val errorMsg = root["error"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                QuizletFolderResult.Error(
+                    errorMsg ?: "No study sets found in this folder yet. If Quizlet shows a security check or login prompt, complete it in the browser view and tap Extract again.",
+                    isAccessRestricted = true
+                )
+            }
+        } catch (e: Exception) {
+            QuizletFolderResult.Error("Failed to parse Quizlet folder: ${e.localizedMessage ?: "Unknown error"}")
+        }
+    }
+
+    private fun collectFolderSetsFromAnyJson(
+        jsonStr: String,
+        out: MutableMap<String, QuizletFolderSetPreview>
+    ) {
+        runCatching {
+            val root = json.parseToJsonElement(jsonStr)
+            collectFolderSets(root, out)
+        }
+    }
+
+    private fun collectFolderSets(
+        element: JsonElement,
+        out: MutableMap<String, QuizletFolderSetPreview>
+    ) {
+        when (element) {
+            is JsonObject -> {
+                val idVal = element["id"]?.jsonPrimitive?.contentOrNull
+                val webUrl = element["webUrl"]?.jsonPrimitive?.contentOrNull
+                    ?: element["_webUrl"]?.jsonPrimitive?.contentOrNull
+                    ?: element["url"]?.jsonPrimitive?.contentOrNull
+                val title = element["title"]?.jsonPrimitive?.contentOrNull?.trim()
+                val numTerms = element["numTerms"]?.jsonPrimitive?.intOrNull
+                if (idVal != null && idVal.all { it.isDigit() } && !title.isNullOrBlank()) {
+                    val candidateUrl = when {
+                        !webUrl.isNullOrBlank() && webUrl.startsWith("http") -> webUrl
+                        !webUrl.isNullOrBlank() -> "https://quizlet.com$webUrl"
+                        else -> "https://quizlet.com/$idVal/"
+                    }
+                    if (extractSetId(candidateUrl) != null && !out.containsKey(idVal)) {
+                        out[idVal] = QuizletFolderSetPreview(
+                            url = candidateUrl.substringBefore("?"),
+                            setId = idVal,
+                            title = title,
+                            cardCount = numTerms
+                        )
+                    }
+                }
+                element.values.forEach { collectFolderSets(it, out) }
+            }
+            is JsonArray -> element.forEach { collectFolderSets(it, out) }
+            else -> Unit
+        }
     }
 
     fun extractSetId(url: String): String? {
@@ -472,6 +712,55 @@ class QuizletImporter(
     companion object {
         const val MOBILE_CHROME_UA =
             "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+
+        fun buildWebViewFolderExtractionJs(): String {
+            return """
+                (function() {
+                    try {
+                        var h1 = document.querySelector('h1');
+                        var og = document.querySelector('meta[property="og:title"]');
+                        var title = (h1 && h1.innerText ? h1.innerText.trim() : '') ||
+                                    (og ? og.getAttribute('content') : '') ||
+                                    document.title || '';
+                        var seen = {};
+                        var folderSets = [];
+                        var links = document.querySelectorAll('a[href]');
+                        for (var i = 0; i < links.length; i++) {
+                            var a = links[i];
+                            var href = a.href || a.getAttribute('href') || '';
+                            var m = href.match(/quizlet\.com\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?(\d+)(?:\/|\?|$)/i);
+                            if (m && m[1]) {
+                                var sid = m[1];
+                                if (!seen[sid]) {
+                                    seen[sid] = true;
+                                    var cleanUrl = href.split('?')[0];
+                                    var label = (a.innerText || '').trim().split('\n')[0].trim();
+                                    folderSets.push({
+                                        url: cleanUrl,
+                                        setId: sid,
+                                        title: label
+                                    });
+                                }
+                            }
+                        }
+                        var nextEl = document.getElementById('__NEXT_DATA__');
+                        var nextData = nextEl ? nextEl.textContent : '';
+                        window.RushQuizletBridge.onExtracted(JSON.stringify({
+                            title: title,
+                            folderSets: folderSets,
+                            nextData: nextData
+                        }));
+                    } catch (e) {
+                        window.RushQuizletBridge.onExtracted(JSON.stringify({
+                            title: document.title || '',
+                            folderSets: [],
+                            nextData: '',
+                            error: String(e)
+                        }));
+                    }
+                })();
+            """.trimIndent()
+        }
 
         fun buildWebViewExtractionJs(setId: String): String {
             return """

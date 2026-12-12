@@ -45,7 +45,8 @@ fun LearningHistoryScreen(
     heatmapCounts: Map<LocalDate, Int>,
     totalCardsCount: Int,
     totalReviews: Int,
-    knownReviews: Int
+    knownReviews: Int,
+    onOpenDeck: (String) -> Unit = {}
 ) {
     val deckEntities = remember(allDecks) { allDecks.map { it.deck } }
     val dashboard = remember(deckEntities, allCards, allHistory) {
@@ -68,6 +69,67 @@ fun LearningHistoryScreen(
                 dailyCounts = heatmapCounts,
                 totalCardsInCollection = totalCardsCount
             )
+        }
+
+        // Personalized Review Recommendations
+        item {
+            ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Filled.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Column {
+                            Text("Recommended to Review", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Text(
+                                "Ranked by due cards, Again frequency, FSRS difficulty, and staleness",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    if (dashboard.recommendations.isEmpty()) {
+                        Text(
+                            "You're caught up — no decks need urgent review right now.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        dashboard.recommendations.forEach { rec ->
+                            Surface(
+                                tonalElevation = 1.dp,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.padding(10.dp)
+                                ) {
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            rec.pathLabel,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            rec.reason,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    FilledTonalButton(
+                                        onClick = { onOpenDeck(rec.deck.id) },
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                    ) {
+                                        Text("Open Deck")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         // C. Study Improvement & Performance

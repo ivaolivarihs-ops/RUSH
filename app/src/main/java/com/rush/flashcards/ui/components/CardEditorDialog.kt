@@ -2,6 +2,7 @@ package com.rush.flashcards.ui.components
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -9,6 +10,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.SwapVert
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -21,6 +24,7 @@ import com.rush.flashcards.data.local.dao.DeckWithStats
 import com.rush.flashcards.data.local.entity.CardEntity
 import com.rush.flashcards.data.local.entity.CardImageEntity
 import com.rush.flashcards.data.local.entity.CardSide
+import com.rush.flashcards.domain.ClozeParser
 import kotlinx.coroutines.delay
 import java.io.File
 
@@ -35,6 +39,7 @@ fun CardEditorDialog(
     onAutoSaveExisting: (card: CardEntity, front: String, back: String, notes: String, deckId: String, resetScheduling: Boolean) -> Unit,
     onAttachImageToExisting: (cardId: String, side: CardSide, uri: android.net.Uri) -> Unit,
     onRemoveExistingImage: (CardImageEntity) -> Unit,
+    onSwapExistingImages: (cardId: String) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     var front by remember(existingCard?.id) { mutableStateOf(existingCard?.front ?: "") }
@@ -47,6 +52,8 @@ fun CardEditorDialog(
     var pendingBackUris by remember { mutableStateOf<List<android.net.Uri>>(emptyList()) }
     var saveStatus by remember { mutableStateOf(if (existingCard != null) "Saved" else "") }
     var showDeckDropdown by remember { mutableStateOf(false) }
+    var showPreview by remember { mutableStateOf(false) }
+    var imagesSwapped by remember(existingCard?.id) { mutableStateOf(false) }
 
     val frontImagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {
@@ -68,7 +75,7 @@ fun CardEditorDialog(
         }
     }
 
-    // Debounced auto-save when editing an existing card
+    // Debounced auto-save when editing an existing card (does NOT reset FSRS scheduling)
     if (existingCard != null) {
         LaunchedEffect(front, back, notes, selectedDeckId) {
             val changed = front.trim() != existingCard.front ||
@@ -92,6 +99,16 @@ fun CardEditorDialog(
         }
     }
 
+    fun insertCloze() {
+        val nextIdx = ClozeParser.nextClozeIndex(front)
+        val snippet = "{{c$nextIdx::term}}"
+        front = if (front.isBlank()) snippet else "$front $snippet"
+        if (back.isBlank()) {
+            back = "Cloze deletion card"
+        }
+        activeField = CardSide.FRONT
+    }
+
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -107,7 +124,7 @@ fun CardEditorDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
                             if (existingCard == null) "New Card" else "Edit Card",
                             style = MaterialTheme.typography.titleLarge,
@@ -121,8 +138,16 @@ fun CardEditorDialog(
                             )
                         }
                     }
-                    IconButton(onClick = onDismiss) {
-                        Icon(Icons.Filled.Close, contentDescription = "Close")
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        FilterChip(
+                            selected = showPreview,
+                            onClick = { showPreview = !showPreview },
+                            leadingIcon = { Icon(Icons.Filled.Visibility, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            label = { Text("Preview") }
+                        )
+                        IconButton(onClick = onDismiss) {
+                            Icon(Icons.Filled.Close, contentDescription = "Close")
+                        }
                     }
                 }
 
@@ -135,29 +160,85 @@ fun CardEditorDialog(
                         .verticalScroll(rememberScrollState())
                         .padding(16.dp)
                 ) {
-                    // Formatting toolbar
+                    // Formatting + Cloze + Swap toolbar
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
                     ) {
-                        Text("Format:", style = MaterialTheme.typography.labelMedium)
                         AssistChip(onClick = { applyFormatting("**") }, label = { Text("B", fontWeight = FontWeight.Bold) })
                         AssistChip(onClick = { applyFormatting("*") }, label = { Text("I") })
                         AssistChip(onClick = { applyFormatting("__") }, label = { Text("U") })
                         AssistChip(onClick = { applyFormatting("`") }, label = { Text("Code") })
+                        AssistChip(onClick = { insertCloze() }, label = { Text("+ Cloze") })
                         AssistChip(
                             onClick = {
                                 if (activeField == CardSide.FRONT) front = "$front\n• " else back = "$back\n• "
                             },
                             label = { Text("• List") }
                         )
+                        FilledTonalButton(
+                            onClick = {
+                                val oldFront = front
+                                front = back
+                                back = oldFront
+                                val oldUris = pendingFrontUris
+                                pendingFrontUris = pendingBackUris
+                                pendingBackUris = oldUris
+                                if (existingCard != null) {
+                                    imagesSwapped = !imagesSwapped
+                                    onSwapExistingImages(existingCard.id)
+                                }
+                                showPreview = true
+                            },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Icon(Icons.Filled.SwapVert, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Swap Front/Back")
+                        }
+                    }
+
+                    if (showPreview) {
+                        val clozeIndices = remember(front) { ClozeParser.extractClozeIndices(front) }
+                        ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.padding(12.dp)
+                            ) {
+                                Text(
+                                    if (clozeIndices.isNotEmpty()) "Review Preview (Cloze c${clozeIndices.first()} of ${clozeIndices.size})" else "Review Preview",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                val previewFront = if (clozeIndices.isNotEmpty()) {
+                                    ClozeParser.renderPrompt(front, clozeIndices.first())
+                                } else {
+                                    front.ifBlank { "(Front empty)" }
+                                }
+                                Text("Question:", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                FormattedCardText(text = previewFront, style = MaterialTheme.typography.titleMedium)
+                                HorizontalDivider()
+                                Text("Answer:", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                if (clozeIndices.isNotEmpty()) {
+                                    FormattedCardText(
+                                        text = ClozeParser.renderRevealed(front, clozeIndices.first()),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                if (back.isNotBlank()) {
+                                    FormattedCardText(text = back, style = MaterialTheme.typography.bodyMedium)
+                                }
+                            }
+                        }
                     }
 
                     OutlinedTextField(
                         value = front,
                         onValueChange = { activeField = CardSide.FRONT; front = it },
-                        label = { Text("Front (Question)") },
+                        label = { Text("Front (Question or {{c1::cloze}})") },
                         minLines = 3,
                         maxLines = 12,
                         modifier = Modifier.fillMaxWidth()
@@ -177,7 +258,9 @@ fun CardEditorDialog(
                         }
                     }
 
-                    val existingFrontImgs = cardImages.filter { it.side == CardSide.FRONT }
+                    val existingFrontImgs = cardImages.filter {
+                        if (imagesSwapped) it.side == CardSide.BACK else it.side == CardSide.FRONT
+                    }
                     if (existingFrontImgs.isNotEmpty()) {
                         existingFrontImgs.forEach { img ->
                             Row(
@@ -223,7 +306,9 @@ fun CardEditorDialog(
                         }
                     }
 
-                    val existingBackImgs = cardImages.filter { it.side == CardSide.BACK }
+                    val existingBackImgs = cardImages.filter {
+                        if (imagesSwapped) it.side == CardSide.FRONT else it.side == CardSide.BACK
+                    }
                     if (existingBackImgs.isNotEmpty()) {
                         existingBackImgs.forEach { img ->
                             Row(

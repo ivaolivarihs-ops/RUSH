@@ -4,6 +4,8 @@ import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -23,7 +25,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import com.rush.flashcards.data.export.ExportFormat
 import com.rush.flashcards.data.local.dao.DeckWithStats
 import com.rush.flashcards.data.local.entity.CardEntity
@@ -70,7 +75,11 @@ fun DeckDetailScreen(
     onRenameDeck: (String, String) -> Unit,
     onAssignCategory: (String?) -> Unit,
     onExportDeckFormat: (ExportFormat, String) -> Unit,
-    onDeleteDeck: (String, Boolean) -> Unit
+    onDeleteDeck: (String, Boolean) -> Unit,
+    onReorderSubdecks: (List<String>) -> Unit = {},
+    onSwapCardImages: (String) -> Unit = {},
+    onBulkSwapCards: (List<String>) -> Unit = {},
+    onBulkSwapDeckTree: (String) -> Unit = {}
 ) {
     if (deck == null) {
         Box(modifier = Modifier.fillMaxSize().padding(24.dp)) { Text("Deck not found.") }
@@ -86,6 +95,13 @@ fun DeckDetailScreen(
     var showDeckMenu by remember { mutableStateOf(false) }
     var showExportMenu by remember { mutableStateOf(false) }
     var selectedStudyMode by remember { mutableStateOf<StudyMode?>(null) }
+    var isSelectionMode by remember { mutableStateOf(false) }
+    var selectedCardIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var pendingBulkSwapIds by remember { mutableStateOf<List<String>?>(null) }
+    var showTreeSwapConfirm by remember { mutableStateOf(false) }
+    var localSubdecks by remember(subdecks) { mutableStateOf(subdecks) }
+    var draggingSubdeckId by remember { mutableStateOf<String?>(null) }
+    var subdeckDragY by remember { mutableFloatStateOf(0f) }
 
     val allDeckEntities = remember(allDecks) { allDecks.map { it.deck } }
     val breadcrumbs = remember(deck.id, allDeckEntities) {
@@ -217,6 +233,14 @@ fun DeckDetailScreen(
                                         onClick = {
                                             showDeckMenu = false
                                             movingSubdeckId = deck.id
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Swap Front & Back (${modeStats.totalCards})") },
+                                        enabled = modeStats.totalCards > 0,
+                                        onClick = {
+                                            showDeckMenu = false
+                                            showTreeSwapConfirm = true
                                         }
                                     )
                                     DropdownMenuItem(
@@ -475,8 +499,8 @@ fun DeckDetailScreen(
                         }
                     }
                 }
-            } else if (subdecks.isNotEmpty()) {
-                items(subdecks, key = { it.deck.id }) { sub ->
+            } else if (localSubdecks.isNotEmpty()) {
+                items(localSubdecks, key = { it.deck.id }) { sub ->
                     val subStats = remember(sub.deck.id, allDeckEntities, allCards) {
                         DeckOrganizer.computeDeckModeStats(sub.deck.id, allDeckEntities, allCards)
                     }
@@ -484,15 +508,72 @@ fun DeckDetailScreen(
                         totalCards = subStats.totalCards,
                         subdeckCount = subStats.childDeckCount
                     )
-                    DeckCard(
-                        item = enrichedSub,
-                        onOpenDeck = { onOpenSubdeck(sub.deck.id) },
-                        onStudyDeck = { onStudySubdeck(sub.deck.id) },
-                        onToggleFavorite = { onToggleDeckFavorite(sub.deck.id, sub.deck.isFavorite) },
-                        onEditDeck = { renamingDeckTarget = sub.deck.id to sub.deck.title },
-                        onMoveDeck = { movingSubdeckId = sub.deck.id },
-                        onDeleteDeck = { deletingDeckTarget = Triple(sub.deck.id, sub.deck.title, subStats.childDeckCount > 0) }
-                    )
+                    val isDraggingSub = draggingSubdeckId == sub.deck.id
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .zIndex(if (isDraggingSub) 10f else 0f)
+                            .graphicsLayer {
+                                if (isDraggingSub) {
+                                    translationY = subdeckDragY
+                                    scaleX = 1.02f
+                                    scaleY = 1.02f
+                                }
+                            }
+                            .then(
+                                if (isDraggingSub) {
+                                    Modifier.border(2.dp, MaterialTheme.colorScheme.primary, MaterialTheme.shapes.medium)
+                                } else Modifier
+                            )
+                            .pointerInput(sub.deck.id, localSubdecks.size) {
+                                detectDragGesturesAfterLongPress(
+                                    onDragStart = {
+                                        draggingSubdeckId = sub.deck.id
+                                        subdeckDragY = 0f
+                                    },
+                                    onDrag = { change, dragAmount ->
+                                        change.consume()
+                                        subdeckDragY += dragAmount.y
+                                        val step = when {
+                                            subdeckDragY > 110f -> 1
+                                            subdeckDragY < -110f -> -1
+                                            else -> 0
+                                        }
+                                        val curIdx = localSubdecks.indexOfFirst { it.deck.id == sub.deck.id }
+                                        if (curIdx >= 0 && step != 0) {
+                                            val targetIdx = (curIdx + step).coerceIn(0, localSubdecks.lastIndex)
+                                            if (targetIdx != curIdx) {
+                                                val mutable = localSubdecks.toMutableList()
+                                                val moved = mutable.removeAt(curIdx)
+                                                mutable.add(targetIdx, moved)
+                                                localSubdecks = mutable
+                                                subdeckDragY = 0f
+                                            }
+                                        }
+                                    },
+                                    onDragEnd = {
+                                        draggingSubdeckId = null
+                                        subdeckDragY = 0f
+                                        onReorderSubdecks(localSubdecks.map { it.deck.id })
+                                    },
+                                    onDragCancel = {
+                                        draggingSubdeckId = null
+                                        subdeckDragY = 0f
+                                        localSubdecks = subdecks
+                                    }
+                                )
+                            }
+                    ) {
+                        DeckCard(
+                            item = enrichedSub,
+                            onOpenDeck = { onOpenSubdeck(sub.deck.id) },
+                            onStudyDeck = { onStudySubdeck(sub.deck.id) },
+                            onToggleFavorite = { onToggleDeckFavorite(sub.deck.id, sub.deck.isFavorite) },
+                            onEditDeck = { renamingDeckTarget = sub.deck.id to sub.deck.title },
+                            onMoveDeck = { movingSubdeckId = sub.deck.id },
+                            onDeleteDeck = { deletingDeckTarget = Triple(sub.deck.id, sub.deck.title, subStats.childDeckCount > 0) }
+                        )
+                    }
                 }
             }
 
@@ -509,10 +590,20 @@ fun DeckDetailScreen(
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
-                    TextButton(onClick = { showNewCardEditor = true }) {
-                        Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Add Card")
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (cards.isNotEmpty()) {
+                            TextButton(onClick = {
+                                isSelectionMode = !isSelectionMode
+                                if (!isSelectionMode) selectedCardIds = emptySet()
+                            }) {
+                                Text(if (isSelectionMode) "Done" else "Select")
+                            }
+                        }
+                        TextButton(onClick = { showNewCardEditor = true }) {
+                            Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Add Card")
+                        }
                     }
                 }
             }
@@ -535,15 +626,52 @@ fun DeckDetailScreen(
                     }
                 }
             } else {
+                if (isSelectionMode) {
+                    item {
+                        Surface(
+                            tonalElevation = 2.dp,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                val allSel = selectedCardIds.size == cards.size && cards.isNotEmpty()
+                                TextButton(onClick = {
+                                    selectedCardIds = if (allSel) emptySet() else cards.map { it.id }.toSet()
+                                }) {
+                                    Text(if (allSel) "Clear" else "Select All")
+                                }
+                                FilledTonalButton(
+                                    onClick = { pendingBulkSwapIds = selectedCardIds.toList() },
+                                    enabled = selectedCardIds.isNotEmpty()
+                                ) {
+                                    Icon(Icons.Filled.SwapHoriz, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Swap Front/Back (${selectedCardIds.size})")
+                                }
+                            }
+                        }
+                    }
+                }
                 items(cards, key = { it.id }) { card ->
                     val imgs = imagesByCard[card.id].orEmpty()
                     val frontFiles = imgs.filter { it.side == CardSide.FRONT }.mapNotNull { imageFileProvider(it.fileName) }
                     val backFiles = imgs.filter { it.side == CardSide.BACK }.mapNotNull { imageFileProvider(it.fileName) }
+                    val isSelected = card.id in selectedCardIds
 
                     Card(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { editingCard = card }
+                            .clickable {
+                                if (isSelectionMode) {
+                                    selectedCardIds = if (isSelected) selectedCardIds - card.id else selectedCardIds + card.id
+                                } else {
+                                    editingCard = card
+                                }
+                            }
                     ) {
                         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             DifficultyIndicatorBar(
@@ -673,6 +801,7 @@ fun DeckDetailScreen(
             onAutoSaveExisting = onAutoSaveCard,
             onAttachImageToExisting = onAttachImageToCard,
             onRemoveExistingImage = onRemoveCardImage,
+            onSwapExistingImages = { onSwapCardImages(liveCard.id) },
             onDismiss = { editingCard = null }
         )
     }
@@ -742,6 +871,57 @@ fun DeckDetailScreen(
             },
             confirmButton = {
                 TextButton(onClick = { movingSubdeckId = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    pendingBulkSwapIds?.let { targetIds ->
+        AlertDialog(
+            onDismissRequest = { pendingBulkSwapIds = null },
+            title = { Text("Swap Front & Back?") },
+            text = {
+                Text(
+                    "Swap front and back text (and attached images) for ${targetIds.size} selected flashcard(s)? " +
+                        "Card IDs, FSRS scheduling, Cram progress, and review history will be preserved."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onBulkSwapCards(targetIds)
+                        pendingBulkSwapIds = null
+                        selectedCardIds = emptySet()
+                        isSelectionMode = false
+                    }
+                ) { Text("Swap") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingBulkSwapIds = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showTreeSwapConfirm) {
+        val scopeLabel = if (deck.isMainDeck) "Main Deck '${deck.title}' and all its subdecks" else "Subdeck '${deck.title}'"
+        AlertDialog(
+            onDismissRequest = { showTreeSwapConfirm = false },
+            title = { Text("Swap All Front & Back?") },
+            text = {
+                Text(
+                    "Swap front and back text (and attached images) for all ${modeStats.totalCards} flashcard(s) in $scopeLabel? " +
+                        "Card IDs, FSRS scheduling, Cram progress, and review history will be preserved."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onBulkSwapDeckTree(deck.id)
+                        showTreeSwapConfirm = false
+                    }
+                ) { Text("Swap All") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showTreeSwapConfirm = false }) { Text("Cancel") }
             }
         )
     }

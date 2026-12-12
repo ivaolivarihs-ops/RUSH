@@ -12,8 +12,6 @@ enum class ExportFormat(
     val extension: String,
     val mimeType: String
 ) {
-    APKG("APKG (Anki)", "apkg", "application/octet-stream"),
-    APKJ("Backup (.apkj)", "apkj", "application/octet-stream"),
     CSV("CSV", "csv", "text/csv"),
     TSV("TSV", "tsv", "text/tab-separated-values"),
     TXT("TXT", "txt", "text/plain"),
@@ -102,7 +100,6 @@ class DeckExporter(
                 }
                 sb.append(json.encodeToString(list))
             }
-            ExportFormat.APKG, ExportFormat.APKJ -> Unit
         }
         return sb.toString()
     }

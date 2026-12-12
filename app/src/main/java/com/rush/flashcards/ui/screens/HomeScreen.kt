@@ -1,6 +1,8 @@
 package com.rush.flashcards.ui.screens
 
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
@@ -12,7 +14,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import com.rush.flashcards.data.local.dao.DeckWithStats
 import com.rush.flashcards.ui.components.MainDeckGridTile
 import com.rush.flashcards.ui.components.StudyHeatmap
@@ -34,12 +39,17 @@ fun HomeScreen(
     onStudyFavoriteCards: () -> Unit,
     onNavigateImport: () -> Unit,
     onNavigateCreate: () -> Unit,
-    onNavigateExport: () -> Unit
+    onNavigateExport: () -> Unit,
+    onReorderDecks: (List<String>) -> Unit = {}
 ) {
     var editingDeck by remember { mutableStateOf<DeckWithStats?>(null) }
     var deletingDeck by remember { mutableStateOf<DeckWithStats?>(null) }
 
-    val gridRows = remember(topLevelDecks) { topLevelDecks.chunked(2) }
+    var localOrderedDecks by remember(topLevelDecks) { mutableStateOf(topLevelDecks) }
+    var draggingDeckId by remember { mutableStateOf<String?>(null) }
+    var dragOffsetX by remember { mutableFloatStateOf(0f) }
+    var dragOffsetY by remember { mutableFloatStateOf(0f) }
+    val gridRows = remember(localOrderedDecks) { localOrderedDecks.chunked(2) }
 
     LazyColumn(
         contentPadding = PaddingValues(16.dp),
@@ -138,9 +148,22 @@ fun HomeScreen(
             }
         }
 
-        // 4. Main Decks Grid (2-column compact boxes, no individual cards or subdecks)
+        // 4. Main Decks Grid (2-column compact boxes, press-and-hold to reorder)
         item {
-            Text("Decks", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Decks", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                if (localOrderedDecks.size > 1) {
+                    Text(
+                        "Hold & drag to reorder",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
         }
 
         if (topLevelDecks.isEmpty()) {
@@ -149,7 +172,7 @@ fun HomeScreen(
                     Column(modifier = Modifier.padding(20.dp)) {
                         Text("No decks yet", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.height(4.dp))
-                        Text("Tap Create to make a Main Deck or Import an .apkg / Quizlet set.")
+                        Text("Tap Create to make a Main Deck or Import a Quizlet set or folder.")
                     }
                 }
             }
@@ -160,16 +183,86 @@ fun HomeScreen(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    rowItems.forEach { item ->
-                        MainDeckGridTile(
-                            item = item,
-                            onOpenDeck = { onOpenDeck(item.deck.id) },
-                            onStudyDeck = { onStudyDeck(item) },
-                            onToggleFavorite = { onToggleDeckFavorite(item.deck.id, item.deck.isFavorite) },
-                            onEditDeck = { editingDeck = item },
-                            onDeleteDeck = { deletingDeck = item },
-                            modifier = Modifier.weight(1f)
-                        )
+                    rowItems.forEachIndexed { colIdx, item ->
+                        val flatIdx = rowIdx * 2 + colIdx
+                        val isDragging = draggingDeckId == item.deck.id
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .zIndex(if (isDragging) 10f else 0f)
+                                .graphicsLayer {
+                                    if (isDragging) {
+                                        translationX = dragOffsetX
+                                        translationY = dragOffsetY
+                                        scaleX = 1.04f
+                                        scaleY = 1.04f
+                                    }
+                                }
+                                .then(
+                                    if (isDragging) {
+                                        Modifier.border(2.dp, MaterialTheme.colorScheme.primary, MaterialTheme.shapes.medium)
+                                    } else Modifier
+                                )
+                                .pointerInput(item.deck.id, localOrderedDecks.size) {
+                                    detectDragGesturesAfterLongPress(
+                                        onDragStart = {
+                                            draggingDeckId = item.deck.id
+                                            dragOffsetX = 0f
+                                            dragOffsetY = 0f
+                                        },
+                                        onDrag = { change, dragAmount ->
+                                            change.consume()
+                                            dragOffsetX += dragAmount.x
+                                            dragOffsetY += dragAmount.y
+                                            val colShift = when {
+                                                dragOffsetX > 140f -> 1
+                                                dragOffsetX < -140f -> -1
+                                                else -> 0
+                                            }
+                                            val rowShift = when {
+                                                dragOffsetY > 120f -> 1
+                                                dragOffsetY < -120f -> -1
+                                                else -> 0
+                                            }
+                                            val currentIdx = localOrderedDecks.indexOfFirst { it.deck.id == item.deck.id }
+                                            if (currentIdx >= 0 && (colShift != 0 || rowShift != 0)) {
+                                                val targetIdx = (currentIdx + colShift + rowShift * 2)
+                                                    .coerceIn(0, localOrderedDecks.lastIndex)
+                                                if (targetIdx != currentIdx) {
+                                                    val mutable = localOrderedDecks.toMutableList()
+                                                    val moved = mutable.removeAt(currentIdx)
+                                                    mutable.add(targetIdx, moved)
+                                                    localOrderedDecks = mutable
+                                                    dragOffsetX = 0f
+                                                    dragOffsetY = 0f
+                                                }
+                                            }
+                                        },
+                                        onDragEnd = {
+                                            draggingDeckId = null
+                                            dragOffsetX = 0f
+                                            dragOffsetY = 0f
+                                            onReorderDecks(localOrderedDecks.map { it.deck.id })
+                                        },
+                                        onDragCancel = {
+                                            draggingDeckId = null
+                                            dragOffsetX = 0f
+                                            dragOffsetY = 0f
+                                            localOrderedDecks = topLevelDecks
+                                        }
+                                    )
+                                }
+                        ) {
+                            MainDeckGridTile(
+                                item = item,
+                                onOpenDeck = { onOpenDeck(item.deck.id) },
+                                onStudyDeck = { onStudyDeck(item) },
+                                onToggleFavorite = { onToggleDeckFavorite(item.deck.id, item.deck.isFavorite) },
+                                onEditDeck = { editingDeck = item },
+                                onDeleteDeck = { deletingDeck = item },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
                     }
                     if (rowItems.size == 1) {
                         Spacer(modifier = Modifier.weight(1f))

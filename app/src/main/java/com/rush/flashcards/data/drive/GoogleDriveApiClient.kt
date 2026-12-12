@@ -92,7 +92,6 @@ class GoogleDriveApiClient(
             val lower = name.lowercase()
             val type = when {
                 lower.endsWith(".apkj") -> DriveBackupFileType.APKJ
-                lower.endsWith(".apkg") -> DriveBackupFileType.APKG
                 else -> return@mapNotNull null
             }
             val size = obj["size"]?.jsonPrimitive?.contentOrNull?.toLongOrNull() ?: 0L
@@ -159,7 +158,7 @@ class GoogleDriveApiClient(
         val modMs = modStr?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() }
             ?: System.currentTimeMillis()
         val md5 = obj["md5Checksum"]?.jsonPrimitive?.contentOrNull
-        val type = if (name.lowercase().endsWith(".apkg")) DriveBackupFileType.APKG else DriveBackupFileType.APKJ
+        val type = DriveBackupFileType.APKJ
         return DriveBackupFile(
             id = id,
             name = name,

@@ -21,7 +21,9 @@ import com.rush.flashcards.data.local.entity.CardImageEntity
 import com.rush.flashcards.data.local.entity.CardSide
 import com.rush.flashcards.data.local.entity.ReviewRating
 import com.rush.flashcards.data.local.entity.StudyMode
+import com.rush.flashcards.domain.ClozeParser
 import com.rush.flashcards.domain.SchedulingOutcome
+import com.rush.flashcards.domain.StudyCardPrompt
 import com.rush.flashcards.ui.components.FormattedCardText
 import com.rush.flashcards.ui.components.LocalCardImageRow
 import com.rush.flashcards.ui.components.RecallColorIndicatorBox
@@ -49,7 +51,7 @@ fun ReviewerScreen(
     onFinish: () -> Unit
 ) {
     val sessionId = remember { UUID.randomUUID().toString() }
-    var activeQueue by remember(cards) { mutableStateOf(cards) }
+    var activeQueue by remember(cards) { mutableStateOf(ClozeParser.expandCardsForStudy(cards)) }
     var index by remember(cards) { mutableIntStateOf(0) }
     var showAnswer by remember { mutableStateOf(false) }
 
@@ -146,7 +148,8 @@ fun ReviewerScreen(
         return
     }
 
-    val card = activeQueue[index]
+    val prompt: StudyCardPrompt = activeQueue[index]
+    val card = prompt.card
     val previews = remember(card.id, card.reviewCount, card.intervalDays, card.status) {
         previewProvider(card)
     }
@@ -215,7 +218,7 @@ fun ReviewerScreen(
             }
 
             StudyTimerBar(
-                cardKey = "${card.id}_$index",
+                cardKey = "${prompt.promptKey}_$index",
                 sessionKey = sessionId,
                 enabled = timerEnabled,
                 durationSec = timerDurationSec,
@@ -243,10 +246,37 @@ fun ReviewerScreen(
                     .padding(18.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                RecallColorIndicatorBox(difficulty = card.cramDifficulty)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    RecallColorIndicatorBox(difficulty = card.cramDifficulty)
+                    if (prompt.activeClozeIndex != null) {
+                        AssistChip(
+                            onClick = {},
+                            label = {
+                                Text(
+                                    "Cloze c${prompt.activeClozeIndex}" +
+                                        if (prompt.totalClozeCount > 1) " (${prompt.totalClozeCount})" else "",
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                            }
+                        )
+                    }
+                }
+
+                val questionText = if (prompt.activeClozeIndex != null) {
+                    if (showAnswer) {
+                        ClozeParser.renderRevealed(card.front, prompt.activeClozeIndex)
+                    } else {
+                        ClozeParser.renderPrompt(card.front, prompt.activeClozeIndex)
+                    }
+                } else {
+                    card.front
+                }
 
                 FormattedCardText(
-                    text = card.front,
+                    text = questionText,
                     style = MaterialTheme.typography.titleLarge
                 )
                 if (frontFiles.isNotEmpty()) {
@@ -254,11 +284,23 @@ fun ReviewerScreen(
                 }
                 if (showAnswer) {
                     HorizontalDivider()
-                    FormattedCardText(
-                        text = card.back,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.primary
-                    )
+                    if (prompt.activeClozeIndex != null) {
+                        val targetAns = ClozeParser.extractTargetAnswers(card.front, prompt.activeClozeIndex)
+                        if (targetAns.isNotBlank()) {
+                            FormattedCardText(
+                                text = targetAns,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                    if (card.back.isNotBlank() && (prompt.activeClozeIndex == null || card.back != "Cloze deletion card")) {
+                        FormattedCardText(
+                            text = card.back,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
                     if (backFiles.isNotEmpty()) {
                         LocalCardImageRow(files = backFiles)
                     }

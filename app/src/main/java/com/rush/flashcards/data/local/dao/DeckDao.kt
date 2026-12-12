@@ -61,7 +61,7 @@ interface DeckDao {
         LEFT JOIN categories cat ON cat.id = d.categoryId AND cat.deletedAt IS NULL
         WHERE d.deletedAt IS NULL AND d.isArchived = 0 AND d.parentDeckId IS NULL
         GROUP BY d.id
-        ORDER BY d.isMainDeck DESC, d.isPinned DESC, d.isFavorite DESC, d.updatedAt DESC
+        ORDER BY d.sortOrder ASC, d.isMainDeck DESC, d.isPinned DESC, d.isFavorite DESC, d.updatedAt DESC
     """)
     fun observeTopLevelWithStats(): Flow<List<DeckWithStats>>
 
@@ -77,7 +77,7 @@ interface DeckDao {
         LEFT JOIN categories cat ON cat.id = d.categoryId AND cat.deletedAt IS NULL
         WHERE d.deletedAt IS NULL AND d.isArchived = 0 AND d.parentDeckId = :parentDeckId
         GROUP BY d.id
-        ORDER BY d.isPinned DESC, d.isFavorite DESC, d.title ASC
+        ORDER BY d.sortOrder ASC, d.isPinned DESC, d.isFavorite DESC, d.title ASC
     """)
     fun observeSubdecksWithStats(parentDeckId: String): Flow<List<DeckWithStats>>
 
@@ -116,7 +116,7 @@ interface DeckDao {
         FROM decks d
         LEFT JOIN cards c ON c.deckId = d.id AND c.deletedAt IS NULL
         LEFT JOIN categories cat ON cat.id = d.categoryId AND cat.deletedAt IS NULL
-        WHERE d.deletedAt IS NULL AND d.lastStudiedAt IS NOT NULL
+        WHERE d.deletedAt IS NULL AND d.lastStudiedAt IS NOT NULL AND (d.activityClearedAt IS NULL OR d.lastStudiedAt > d.activityClearedAt)
         GROUP BY d.id
         ORDER BY d.lastStudiedAt DESC
         LIMIT 20
@@ -188,6 +188,12 @@ interface DeckDao {
 
     @Query("UPDATE decks SET parentDeckId = :parentDeckId, updatedAt = :updatedAt WHERE id = :id")
     suspend fun setParentDeck(id: String, parentDeckId: String?, updatedAt: Long = System.currentTimeMillis())
+
+    @Query("UPDATE decks SET sortOrder = :sortOrder, updatedAt = :updatedAt WHERE id = :id")
+    suspend fun updateSortOrder(id: String, sortOrder: Int, updatedAt: Long = System.currentTimeMillis())
+
+    @Query("UPDATE decks SET activityClearedAt = :clearedAt WHERE deletedAt IS NULL AND lastStudiedAt IS NOT NULL")
+    suspend fun clearStudyActivityDisplay(clearedAt: Long = System.currentTimeMillis())
 
     @Query("UPDATE decks SET isFavorite = :isFavorite, updatedAt = :updatedAt WHERE id = :id")
     suspend fun setFavorite(id: String, isFavorite: Boolean, updatedAt: Long = System.currentTimeMillis())

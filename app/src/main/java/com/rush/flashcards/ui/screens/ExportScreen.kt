@@ -20,7 +20,7 @@ fun ExportScreen(
     allDecks: List<DeckWithStats>,
     onTriggerExport: (format: ExportFormat, deckIds: Set<String>?, suggestedFileName: String) -> Unit
 ) {
-    var selectedFormat by remember { mutableStateOf(ExportFormat.APKG) }
+    var selectedFormat by remember { mutableStateOf(ExportFormat.CSV) }
     var exportAll by remember { mutableStateOf(true) }
     var selectedDeckIds by remember(allDecks) { mutableStateOf(allDecks.map { it.deck.id }.toSet()) }
 
@@ -48,10 +48,8 @@ fun ExportScreen(
                 }
                 Text(
                     when (selectedFormat) {
-                        ExportFormat.APKG -> "Primary Anki & AnkiDroid package (decks, formatting, images, scheduling)."
-                        ExportFormat.APKJ -> "Full RUSH backup (categories, FSRS state, images, review history, settings)."
                         ExportFormat.CSV -> "Comma-separated values for spreadsheets and flashcard apps."
-                        ExportFormat.TSV -> "Tab-separated values for Anki/Quizlet text import."
+                        ExportFormat.TSV -> "Tab-separated values for text import."
                         ExportFormat.TXT -> "Plain text (Front [Tab] Back)."
                         ExportFormat.JSON -> "Structured JSON card export."
                     },
