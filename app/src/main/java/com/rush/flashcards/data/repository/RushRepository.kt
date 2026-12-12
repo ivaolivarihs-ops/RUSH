@@ -3,6 +3,7 @@ package com.rush.flashcards.data.repository
 import android.net.Uri
 import androidx.room.withTransaction
 import com.rush.flashcards.data.backup.*
+import com.rush.flashcards.data.export.ApkgExportSummary
 import com.rush.flashcards.data.export.ApkgPackageManager
 import com.rush.flashcards.data.export.DeckExporter
 import com.rush.flashcards.data.export.DetectedPackageType
@@ -18,6 +19,7 @@ import com.rush.flashcards.data.local.entity.*
 import com.rush.flashcards.domain.*
 import kotlinx.coroutines.flow.Flow
 import java.io.File
+import java.io.FileOutputStream
 import java.io.InputStream
 import java.io.OutputStream
 import java.util.UUID
@@ -37,6 +39,13 @@ class RushRepository(
     private val cardImageDao = db.cardImageDao()
     private val historyDao = db.reviewHistoryDao()
     private val settingsDao = db.settingsDao()
+
+    @Volatile
+    var onDataMutated: (() -> Unit)? = null
+
+    private fun notifyMutated() {
+        onDataMutated?.invoke()
+    }
 
     fun observeAllDecks(): Flow<List<DeckWithStats>> = deckDao.observeAllWithStats()
     fun observeTopLevelDecks(): Flow<List<DeckWithStats>> = deckDao.observeTopLevelWithStats()
@@ -100,6 +109,7 @@ class RushRepository(
             updatedAt = now
         )
         deckDao.upsert(deck)
+        notifyMutated()
         return deck
     }
 
@@ -107,6 +117,7 @@ class RushRepository(
         val allDecks = deckDao.getAllOnce()
         if (DeckOrganizer.wouldCreateCycle(deckId, newParentDeckId, allDecks)) return false
         deckDao.setParentDeck(deckId, newParentDeckId)
+        notifyMutated()
         return true
     }
 
@@ -295,17 +306,33 @@ class RushRepository(
                 totalCards += cardEntities.size
             }
         }
+        notifyMutated()
         return totalDecks to totalCards
     }
 
     suspend fun renameDeck(deckId: String, newTitle: String) {
-        if (newTitle.isNotBlank()) deckDao.rename(deckId, newTitle.trim())
+        if (newTitle.isNotBlank()) {
+            deckDao.rename(deckId, newTitle.trim())
+            notifyMutated()
+        }
     }
 
-    suspend fun toggleDeckFavorite(deckId: String, isFavorite: Boolean) = deckDao.setFavorite(deckId, isFavorite)
-    suspend fun setDeckPinned(deckId: String, isPinned: Boolean) = deckDao.setPinned(deckId, isPinned)
-    suspend fun setDeckArchived(deckId: String, isArchived: Boolean) = deckDao.setArchived(deckId, isArchived)
-    suspend fun assignDeckCategory(deckId: String, categoryId: String?) = deckDao.assignCategory(deckId, categoryId)
+    suspend fun toggleDeckFavorite(deckId: String, isFavorite: Boolean) {
+        deckDao.setFavorite(deckId, isFavorite)
+        notifyMutated()
+    }
+    suspend fun setDeckPinned(deckId: String, isPinned: Boolean) {
+        deckDao.setPinned(deckId, isPinned)
+        notifyMutated()
+    }
+    suspend fun setDeckArchived(deckId: String, isArchived: Boolean) {
+        deckDao.setArchived(deckId, isArchived)
+        notifyMutated()
+    }
+    suspend fun assignDeckCategory(deckId: String, categoryId: String?) {
+        deckDao.assignCategory(deckId, categoryId)
+        notifyMutated()
+    }
 
     suspend fun softDeleteDeck(deckId: String): Long {
         val now = System.currentTimeMillis()
@@ -317,6 +344,7 @@ class RushRepository(
                 cardDao.setDeletedAtForDeck(id, now)
             }
         }
+        notifyMutated()
         return now
     }
 
@@ -338,7 +366,29 @@ class RushRepository(
         }
     }
 
-    suspend fun permanentlyDeleteDeck(deckId: String) = deckDao.deleteById(deckId)
+    suspend fun permanentlyDeleteDeck(deckId: String) {
+        deckDao.deleteById(deckId)
+        val referenced = cardImageDao.getAllOnce().map { it.fileName }.toSet()
+        imageStorage?.cleanupUnreferenced(referenced)
+        notifyMutated()
+    }
+
+    suspend fun emptyTrash(): EmptyTrashResult {
+        val result = db.withTransaction {
+            val cardsRemoved = cardDao.permanentlyDeleteAllTrashed()
+            val decksRemoved = deckDao.permanentlyDeleteAllTrashed()
+            val categoriesRemoved = categoryDao.permanentlyDeleteAllTrashed()
+            EmptyTrashResult(
+                decksDeleted = decksRemoved,
+                cardsDeleted = cardsRemoved,
+                categoriesDeleted = categoriesRemoved
+            )
+        }
+        val referenced = cardImageDao.getAllOnce().map { it.fileName }.toSet()
+        imageStorage?.cleanupUnreferenced(referenced)
+        notifyMutated()
+        return result
+    }
 
     suspend fun addCard(deckId: String, front: String, back: String, notes: String = ""): CardEntity {
         val now = System.currentTimeMillis()
@@ -354,6 +404,7 @@ class RushRepository(
             updatedAt = now
         )
         cardDao.upsert(card)
+        notifyMutated()
         return card
     }
 
@@ -395,6 +446,7 @@ class RushRepository(
             )
         }
         cardDao.upsert(updated)
+        notifyMutated()
     }
 
     suspend fun duplicateCard(card: CardEntity): CardEntity {
@@ -441,6 +493,7 @@ class RushRepository(
             sortOrder = existing.size
         )
         cardImageDao.upsert(entity)
+        notifyMutated()
         return entity
     }
 
@@ -450,13 +503,31 @@ class RushRepository(
         if (!stillReferenced) {
             imageStorage?.deleteFile(image.fileName)
         }
+        notifyMutated()
     }
 
-    suspend fun toggleCardFavorite(cardId: String, isFavorite: Boolean) = cardDao.setFavorite(cardId, isFavorite)
-    suspend fun recordCramPractice(cardId: String) = cardDao.recordCramPractice(cardId)
-    suspend fun softDeleteCard(cardId: String) = cardDao.setDeletedAt(cardId, System.currentTimeMillis())
-    suspend fun restoreCard(cardId: String) = cardDao.setDeletedAt(cardId, null)
-    suspend fun permanentlyDeleteCard(cardId: String) = cardDao.deleteById(cardId)
+    suspend fun toggleCardFavorite(cardId: String, isFavorite: Boolean) {
+        cardDao.setFavorite(cardId, isFavorite)
+        notifyMutated()
+    }
+    suspend fun recordCramPractice(cardId: String) {
+        cardDao.recordCramPractice(cardId)
+        notifyMutated()
+    }
+    suspend fun softDeleteCard(cardId: String) {
+        cardDao.setDeletedAt(cardId, System.currentTimeMillis())
+        notifyMutated()
+    }
+    suspend fun restoreCard(cardId: String) {
+        cardDao.setDeletedAt(cardId, null)
+        notifyMutated()
+    }
+    suspend fun permanentlyDeleteCard(cardId: String) {
+        cardDao.deleteById(cardId)
+        val referenced = cardImageDao.getAllOnce().map { it.fileName }.toSet()
+        imageStorage?.cleanupUnreferenced(referenced)
+        notifyMutated()
+    }
 
     suspend fun recordReview(
         card: CardEntity,
@@ -489,6 +560,7 @@ class RushRepository(
             historyDao.insert(historyEntry)
         }
         studyHook.onCardReviewed(outcome.updatedCard, rating)
+        notifyMutated()
         return UndoableAction.ReviewAction(
             previousCardState = card,
             updatedCardState = outcome.updatedCard,
@@ -512,6 +584,7 @@ class RushRepository(
                 is UndoableAction.SoftDeleteCard -> cardDao.setDeletedAt(action.cardId, null)
             }
         }
+        notifyMutated()
     }
 
     suspend fun applyRedo(action: UndoableAction) {
@@ -528,6 +601,7 @@ class RushRepository(
                 is UndoableAction.SoftDeleteCard -> cardDao.setDeletedAt(action.cardId, action.deletedAt)
             }
         }
+        notifyMutated()
     }
 
     suspend fun clearReviewHistory(retainScheduling: Boolean) {
@@ -566,6 +640,7 @@ class RushRepository(
             updatedAt = now
         )
         categoryDao.upsert(category)
+        notifyMutated()
         return category
     }
 
@@ -573,9 +648,18 @@ class RushRepository(
         if (newName.isNotBlank()) categoryDao.rename(categoryId, newName.trim())
     }
 
-    suspend fun softDeleteCategory(categoryId: String) = categoryDao.setDeletedAt(categoryId, System.currentTimeMillis())
-    suspend fun restoreCategory(categoryId: String) = categoryDao.setDeletedAt(categoryId, null)
-    suspend fun permanentlyDeleteCategory(categoryId: String) = categoryDao.permanentlyDelete(categoryId)
+    suspend fun softDeleteCategory(categoryId: String) {
+        categoryDao.setDeletedAt(categoryId, System.currentTimeMillis())
+        notifyMutated()
+    }
+    suspend fun restoreCategory(categoryId: String) {
+        categoryDao.setDeletedAt(categoryId, null)
+        notifyMutated()
+    }
+    suspend fun permanentlyDeleteCategory(categoryId: String) {
+        categoryDao.permanentlyDelete(categoryId)
+        notifyMutated()
+    }
 
     suspend fun searchAll(query: String): GlobalSearchResults {
         val q = query.trim()
@@ -721,8 +805,124 @@ class RushRepository(
         }
     }
 
-    suspend fun setSetting(key: String, value: String) = settingsDao.set(AppSettingsEntity(key, value))
+    suspend fun getSettingValue(key: String): String? = settingsDao.getValue(key)
+
+    suspend fun setSetting(key: String, value: String) {
+        settingsDao.set(AppSettingsEntity(key, value))
+        if (!key.startsWith("gdrive_")) {
+            notifyMutated()
+        }
+    }
+
+    suspend fun getLocalDataSummary(): LocalDataSummary {
+        val decks = deckDao.getAllOnce()
+        val cards = cardDao.getAllOnce()
+        val history = historyDao.getAllOnce()
+        val latestDeck = deckDao.getLatestUpdatedAt() ?: 0L
+        val latestCard = cardDao.getLatestUpdatedAt() ?: 0L
+        val latestReview = historyDao.getLatestReviewedAt() ?: 0L
+        return LocalDataSummary(
+            deckCount = decks.size,
+            cardCount = cards.size,
+            reviewCount = history.size,
+            latestActivityAt = maxOf(latestDeck, latestCard, latestReview)
+        )
+    }
+
+    suspend fun exportAllToApkjFile(targetFile: File): ApkjManifest {
+        val tempFile = File(targetFile.parentFile ?: cacheDir, "${targetFile.name}.tmp")
+        val payload = ApkjPayload(
+            categories = categoryDao.getAllOnce(),
+            decks = deckDao.getAllOnce(),
+            cards = cardDao.getAllOnce(),
+            cardImages = cardImageDao.getAllOnce(),
+            reviewHistory = historyDao.getAllOnce(),
+            settings = settingsDao.getAllOnce().filterNot { it.key.startsWith("gdrive_") }
+        )
+        val manifest = FileOutputStream(tempFile).use { fos ->
+            backupManager.writeArchive(payload, ExportScope.FULL, fos, imageStorage)
+        }
+        if (targetFile.exists()) targetFile.delete()
+        if (!tempFile.renameTo(targetFile)) {
+            tempFile.copyTo(targetFile, overwrite = true)
+            tempFile.delete()
+        }
+        return manifest
+    }
+
+    suspend fun exportAllToApkgFile(targetFile: File): ApkgExportSummary {
+        val dir = cacheDir ?: error("Cache directory unavailable")
+        val tempFile = File(targetFile.parentFile ?: dir, "${targetFile.name}.tmp")
+        val targetDecks = deckDao.getAllOnce()
+        val cards = cardDao.getAllOnce()
+        val cardsByDeck = cards.groupBy { it.deckId }
+        val cardIds = cards.map { it.id }
+        val images = if (cardIds.isEmpty()) emptyList() else cardImageDao.getByCardIdsOnce(cardIds)
+        val summary = FileOutputStream(tempFile).use { fos ->
+            apkgManager.exportToApkg(
+                decks = targetDecks,
+                cardsByDeck = cardsByDeck,
+                imagesByCard = images.groupBy { it.cardId },
+                imageStorage = imageStorage,
+                cacheDir = dir,
+                outputStream = fos
+            )
+        }
+        if (targetFile.exists()) targetFile.delete()
+        if (!tempFile.renameTo(targetFile)) {
+            tempFile.copyTo(targetFile, overwrite = true)
+            tempFile.delete()
+        }
+        return summary
+    }
+
+    suspend fun restoreFullBackup(
+        payload: ApkjPayload,
+        replaceExisting: Boolean = true
+    ): ApkjRestoreSummary {
+        return db.withTransaction {
+            if (replaceExisting) {
+                historyDao.deleteAll()
+                cardImageDao.deleteAll()
+                cardDao.deleteAll()
+                deckDao.deleteAll()
+                categoryDao.deleteAll()
+            }
+
+            categoryDao.upsertAll(payload.categories)
+            deckDao.upsertAll(payload.decks)
+            payload.cards.chunked(500).forEach { cardDao.upsertAll(it) }
+            payload.cardImages.chunked(500).forEach { cardImageDao.upsertAll(it) }
+            payload.reviewHistory.chunked(500).forEach { historyDao.upsertAll(it) }
+
+            val userSettings = payload.settings.filterNot { it.key.startsWith("gdrive_") }
+            if (userSettings.isNotEmpty()) {
+                settingsDao.upsertAll(userSettings)
+            }
+
+            ApkjRestoreSummary(
+                decksAdded = payload.decks.size,
+                decksSkippedDuplicate = 0,
+                cardsAdded = payload.cards.size,
+                historyEntriesRestored = payload.reviewHistory.size,
+                categoriesAdded = payload.categories.size
+            )
+        }
+    }
 }
+
+data class EmptyTrashResult(
+    val decksDeleted: Int,
+    val cardsDeleted: Int,
+    val categoriesDeleted: Int
+)
+
+data class LocalDataSummary(
+    val deckCount: Int,
+    val cardCount: Int,
+    val reviewCount: Int,
+    val latestActivityAt: Long
+)
 
 data class GlobalSearchResults(
     val decks: List<DeckWithStats> = emptyList(),

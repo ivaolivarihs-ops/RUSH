@@ -3,9 +3,13 @@ package com.rush.flashcards.ui.screens
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.rush.flashcards.data.local.entity.CardEntity
 import com.rush.flashcards.data.local.entity.CategoryEntity
@@ -21,42 +25,155 @@ fun TrashScreen(
     onRestoreCategory: (String) -> Unit,
     onPermanentDeleteDeck: (String) -> Unit,
     onPermanentDeleteCard: (String) -> Unit,
-    onPermanentDeleteCategory: (String) -> Unit
+    onPermanentDeleteCategory: (String) -> Unit,
+    onEmptyTrash: () -> Unit
 ) {
-    LazyColumn(
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-        modifier = Modifier.fillMaxSize()
-    ) {
-        if (deletedDecks.isEmpty() && deletedCards.isEmpty() && deletedCategories.isEmpty()) {
-            item { Text("Trash is empty.", style = MaterialTheme.typography.bodyMedium) }
-        }
-        items(deletedDecks, key = { "td_${it.id}" }) { deck ->
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Row(modifier = Modifier.padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(deck.title, modifier = Modifier.weight(1f))
-                    TextButton(onClick = { onRestoreDeck(deck.id) }) { Text("Restore") }
-                    TextButton(onClick = { onPermanentDeleteDeck(deck.id) }) { Text("Delete") }
+    var showDeleteAllDialog by remember { mutableStateOf(false) }
+    val hasItems = deletedDecks.isNotEmpty() || deletedCards.isNotEmpty() || deletedCategories.isNotEmpty()
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        if (hasItems) {
+            Surface(
+                tonalElevation = 2.dp,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                ) {
+                    val totalCount = deletedDecks.size + deletedCards.size + deletedCategories.size
+                    Text(
+                        text = "$totalCount item(s) in Trash",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Button(
+                        onClick = { showDeleteAllDialog = true },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError
+                        )
+                    ) {
+                        Icon(
+                            Icons.Filled.DeleteForever,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Delete All")
+                    }
                 }
             }
         }
-        items(deletedCards, key = { "tc_${it.id}" }) { card ->
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Row(modifier = Modifier.padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(card.front, maxLines = 1, modifier = Modifier.weight(1f))
-                    TextButton(onClick = { onRestoreCard(card.id) }) { Text("Restore") }
-                    TextButton(onClick = { onPermanentDeleteCard(card.id) }) { Text("Delete") }
+
+        LazyColumn(
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.weight(1f).fillMaxWidth()
+        ) {
+            if (!hasItems) {
+                item { Text("Trash is empty.", style = MaterialTheme.typography.bodyMedium) }
+            }
+            items(deletedDecks, key = { "td_${it.id}" }) { deck ->
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.padding(12.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(deck.title, fontWeight = FontWeight.Medium)
+                            Text("Deck", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        TextButton(onClick = { onRestoreDeck(deck.id) }) { Text("Restore") }
+                        TextButton(
+                            onClick = { onPermanentDeleteDeck(deck.id) },
+                            colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                        ) { Text("Delete") }
+                    }
+                }
+            }
+            items(deletedCards, key = { "tc_${it.id}" }) { card ->
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.padding(12.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(card.front, maxLines = 1, fontWeight = FontWeight.Medium)
+                            Text("Flashcard", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        TextButton(onClick = { onRestoreCard(card.id) }) { Text("Restore") }
+                        TextButton(
+                            onClick = { onPermanentDeleteCard(card.id) },
+                            colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                        ) { Text("Delete") }
+                    }
+                }
+            }
+            items(deletedCategories, key = { "tcat_${it.id}" }) { cat ->
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.padding(12.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(cat.name, fontWeight = FontWeight.Medium)
+                            Text("Category", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        TextButton(onClick = { onRestoreCategory(cat.id) }) { Text("Restore") }
+                        TextButton(
+                            onClick = { onPermanentDeleteCategory(cat.id) },
+                            colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                        ) { Text("Delete") }
+                    }
                 }
             }
         }
-        items(deletedCategories, key = { "tcat_${it.id}" }) { cat ->
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Row(modifier = Modifier.padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(cat.name, modifier = Modifier.weight(1f))
-                    TextButton(onClick = { onRestoreCategory(cat.id) }) { Text("Restore") }
-                    TextButton(onClick = { onPermanentDeleteCategory(cat.id) }) { Text("Delete") }
+    }
+
+    if (showDeleteAllDialog) {
+        AlertDialog(
+            onDismissRequest = { showDeleteAllDialog = false },
+            icon = {
+                Icon(
+                    Icons.Filled.DeleteForever,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error
+                )
+            },
+            title = { Text("Permanently Delete All?") },
+            text = {
+                Text(
+                    "This will permanently delete ${deletedDecks.size} deck(s), " +
+                        "${deletedCards.size} flashcard(s), and ${deletedCategories.size} category(ies) " +
+                        "currently in Trash. Deleted items cannot be recovered."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDeleteAllDialog = false
+                        onEmptyTrash()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    )
+                ) {
+                    Text("Delete Permanently")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteAllDialog = false }) {
+                    Text("Cancel")
                 }
             }
-        }
+        )
     }
 }

@@ -31,6 +31,7 @@ import com.rush.flashcards.data.local.entity.CardImageEntity
 import com.rush.flashcards.data.local.entity.CardSide
 import com.rush.flashcards.data.local.entity.CategoryEntity
 import com.rush.flashcards.data.local.entity.CramDifficulty
+import com.rush.flashcards.data.local.entity.StudyMode
 import com.rush.flashcards.data.local.entity.DeckEntity
 import com.rush.flashcards.domain.DeckOrganizer
 import com.rush.flashcards.ui.components.CardEditorDialog
@@ -84,7 +85,7 @@ fun DeckDetailScreen(
     var movingSubdeckId by remember { mutableStateOf<String?>(null) }
     var showDeckMenu by remember { mutableStateOf(false) }
     var showExportMenu by remember { mutableStateOf(false) }
-    var showCramCategories by remember { mutableStateOf(false) }
+    var selectedStudyMode by remember { mutableStateOf<StudyMode?>(null) }
 
     val allDeckEntities = remember(allDecks) { allDecks.map { it.deck } }
     val breadcrumbs = remember(deck.id, allDeckEntities) {
@@ -238,106 +239,118 @@ fun DeckDetailScreen(
                             Text(deck.description, style = MaterialTheme.typography.bodyMedium)
                         }
 
-                        // Study Modes: Horizontal Container divided into [ RECALL ] [ CRAM ]
-                        Text("Study Modes", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-                            modifier = Modifier.fillMaxWidth()
+                        // Study Modes: Minimal [ RECALL ] [ CRAM ] buttons; categories appear only when selected
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(6.dp),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                // RECALL Box
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = MaterialTheme.colorScheme.primaryContainer,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .clickable(enabled = modeStats.totalCards > 0) { onStudyRecall() }
-                                ) {
-                                    Column(
-                                        modifier = Modifier.padding(12.dp),
-                                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                        ) {
-                                            Icon(
-                                                Icons.Filled.Psychology,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                            Text(
-                                                "RECALL",
-                                                style = MaterialTheme.typography.titleSmall,
-                                                fontWeight = FontWeight.Bold,
-                                                color = MaterialTheme.colorScheme.onPrimaryContainer
-                                            )
-                                        }
-                                        Text(
-                                            "${modeStats.dueCards} due • ${modeStats.newCards} new",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
-                                        )
-                                    }
-                                }
+                            val recallSelected = selectedStudyMode == StudyMode.RECALL
+                            val cramSelected = selectedStudyMode == StudyMode.CRAM
 
-                                // CRAM Box
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = MaterialTheme.colorScheme.secondaryContainer,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .clickable(enabled = modeStats.totalCards > 0) {
-                                            showCramCategories = !showCramCategories
-                                        }
-                                ) {
-                                    Column(
-                                        modifier = Modifier.padding(12.dp),
-                                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                        ) {
-                                            Icon(
-                                                Icons.Filled.Bolt,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                            Text(
-                                                "CRAM",
-                                                style = MaterialTheme.typography.titleSmall,
-                                                fontWeight = FontWeight.Bold,
-                                                color = MaterialTheme.colorScheme.onSecondaryContainer
-                                            )
-                                        }
-                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            CramMiniBadge("E:${modeStats.easyCount}", CramColors.Easy)
-                                            CramMiniBadge("M:${modeStats.moderateCount}", CramColors.Moderate)
-                                            CramMiniBadge("D:${modeStats.difficultCount}", CramColors.Difficult)
-                                        }
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (recallSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.primaryContainer,
+                                border = if (recallSelected) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(52.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable(enabled = modeStats.totalCards > 0) {
+                                        selectedStudyMode = if (recallSelected) null else StudyMode.RECALL
                                     }
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center,
+                                    modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp)
+                                ) {
+                                    val tint = if (recallSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onPrimaryContainer
+                                    Icon(
+                                        Icons.Filled.Psychology,
+                                        contentDescription = null,
+                                        tint = tint,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        "RECALL",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = tint
+                                    )
+                                }
+                            }
+
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (cramSelected) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.secondaryContainer,
+                                border = if (cramSelected) BorderStroke(2.dp, MaterialTheme.colorScheme.secondary) else null,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(52.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable(enabled = modeStats.totalCards > 0) {
+                                        selectedStudyMode = if (cramSelected) null else StudyMode.CRAM
+                                    }
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center,
+                                    modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp)
+                                ) {
+                                    val tint = if (cramSelected) MaterialTheme.colorScheme.onSecondary else MaterialTheme.colorScheme.onSecondaryContainer
+                                    Icon(
+                                        Icons.Filled.Bolt,
+                                        contentDescription = null,
+                                        tint = tint,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        "CRAM",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = tint
+                                    )
                                 }
                             }
                         }
 
-                        if (showCramCategories && modeStats.totalCards > 0) {
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(
-                                    "Choose CRAM Category (Random Selection)",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        if (selectedStudyMode == StudyMode.RECALL && modeStats.totalCards > 0) {
+                            val scheduledLaterCount = (modeStats.totalCards - modeStats.dueCards - modeStats.newCards).coerceAtLeast(0)
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    StudyCategoryPill(
+                                        label = "Due (${modeStats.dueCards})",
+                                        color = CramColors.Difficult,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    StudyCategoryPill(
+                                        label = "New (${modeStats.newCards})",
+                                        color = Color(0xFF1E88E5),
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    StudyCategoryPill(
+                                        label = "Scheduled ($scheduledLaterCount)",
+                                        color = CramColors.Easy,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                Button(
+                                    onClick = onStudyRecall,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text("Start RECALL (${modeStats.dueCards + modeStats.newCards} due/new)")
+                                }
+                            }
+                        }
+
+                        if (selectedStudyMode == StudyMode.CRAM && modeStats.totalCards > 0) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                     CramCategoryButton(
                                         label = "Difficult (${modeStats.difficultCount})",
                                         color = CramColors.Difficult,
@@ -353,7 +366,7 @@ fun DeckDetailScreen(
                                         modifier = Modifier.weight(1f)
                                     )
                                 }
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                     CramCategoryButton(
                                         label = "Easy (${modeStats.easyCount})",
                                         color = CramColors.Easy,
@@ -685,14 +698,21 @@ fun DeckDetailScreen(
 }
 
 @Composable
-private fun CramMiniBadge(text: String, color: Color) {
+private fun StudyCategoryPill(label: String, color: Color, modifier: Modifier = Modifier) {
     Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(4.dp))
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .clip(RoundedCornerShape(8.dp))
             .background(color)
-            .padding(horizontal = 5.dp, vertical = 2.dp)
+            .padding(horizontal = 8.dp, vertical = 8.dp)
     ) {
-        Text(text, color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+        Text(
+            label,
+            color = Color.White,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1
+        )
     }
 }
 

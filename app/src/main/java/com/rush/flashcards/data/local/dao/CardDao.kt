@@ -30,6 +30,9 @@ interface CardDao {
     @Query("SELECT * FROM cards WHERE deletedAt IS NULL")
     suspend fun getAllOnce(): List<CardEntity>
 
+    @Query("SELECT MAX(updatedAt) FROM cards WHERE deletedAt IS NULL")
+    suspend fun getLatestUpdatedAt(): Long?
+
     @Query("""
         SELECT c.*, d.title AS deckTitle
         FROM cards c
@@ -85,4 +88,10 @@ interface CardDao {
 
     @Query("DELETE FROM cards WHERE id = :id")
     suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM cards WHERE deletedAt IS NOT NULL")
+    suspend fun permanentlyDeleteAllTrashed(): Int
+
+    @Query("DELETE FROM cards")
+    suspend fun deleteAll()
 }

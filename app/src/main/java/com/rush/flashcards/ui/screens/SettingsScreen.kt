@@ -1,21 +1,55 @@
 package com.rush.flashcards.ui.screens
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Restore
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.rush.flashcards.data.drive.DriveBackupFile
+import com.rush.flashcards.data.drive.DriveBackupFileType
+import com.rush.flashcards.data.drive.DriveBackupStatus
+import com.rush.flashcards.data.drive.GoogleDriveLinkParser
+import java.text.DateFormat
+import java.util.Date
 
 @Composable
 fun SettingsScreen(
     themeMode: String,
     onSetThemeMode: (String) -> Unit,
-    onExportAllBackup: () -> Unit
+    onExportAllBackup: () -> Unit,
+    driveStatus: DriveBackupStatus,
+    onConnectDriveFolder: (String) -> Unit,
+    onDisconnectDriveFolder: () -> Unit,
+    onBackupNow: () -> Unit,
+    onRefreshDriveBackups: () -> Unit,
+    onToggleAutoSync: (Boolean) -> Unit,
+    onToggleIncludeApkg: (Boolean) -> Unit,
+    onRestoreDriveFile: (DriveBackupFile) -> Unit,
+    onConfirmRestoreConflict: (Boolean) -> Unit,
+    onCancelRestoreConflict: () -> Unit
 ) {
+    var folderLinkInput by remember(driveStatus.folderUrl) {
+        mutableStateOf(driveStatus.folderUrl.orEmpty())
+    }
+
     Column(
         verticalArrangement = Arrangement.spacedBy(16.dp),
-        modifier = Modifier.fillMaxSize().padding(16.dp)
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp)
     ) {
         ElevatedCard(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -33,8 +67,242 @@ fun SettingsScreen(
         }
 
         ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val icon = when {
+                        driveStatus.isSyncing || driveStatus.isRestoring -> Icons.Filled.CloudSync
+                        !driveStatus.isOnline || !driveStatus.isConnected -> Icons.Filled.CloudOff
+                        else -> Icons.Filled.CloudDone
+                    }
+                    Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "Google Drive Backup & Sync",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = driveStatus.statusText,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (driveStatus.lastSyncError != null) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.primary
+                            }
+                        )
+                    }
+                }
+
+                Text(
+                    "Create a folder in Google Drive, copy its folder link, and paste it below. " +
+                        "RUSH automatically backs up decks, flashcards, images, FSRS/Cram scheduling, and study history.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                OutlinedTextField(
+                    value = folderLinkInput,
+                    onValueChange = { newText ->
+                        folderLinkInput = newText
+                        if (!driveStatus.isConnected &&
+                            !driveStatus.isConnecting &&
+                            newText.contains("drive.google.com", ignoreCase = true) &&
+                            GoogleDriveLinkParser.extractFolderId(newText) != null
+                        ) {
+                            onConnectDriveFolder(newText)
+                        }
+                    },
+                    label = { Text("Google Drive Folder Link") },
+                    placeholder = { Text("https://drive.google.com/drive/folders/...") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Button(
+                        onClick = { onConnectDriveFolder(folderLinkInput) },
+                        enabled = folderLinkInput.isNotBlank() && !driveStatus.isConnecting,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        if (driveStatus.isConnecting) {
+                            CircularProgressIndicator(
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(16.dp),
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                            Spacer(Modifier.width(8.dp))
+                        }
+                        Text(if (driveStatus.isConnected) "Reconnect Folder" else "Connect Folder")
+                    }
+
+                    if (driveStatus.isConnected) {
+                        OutlinedButton(onClick = onDisconnectDriveFolder) {
+                            Text("Disconnect")
+                        }
+                    }
+                }
+
+                if (driveStatus.lastSyncError != null) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = driveStatus.lastSyncError,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                }
+
+                if (driveStatus.isConnected) {
+                    HorizontalDivider()
+
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            "Connected Folder: ${driveStatus.folderName ?: driveStatus.folderId}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        if (!driveStatus.accountName.isNullOrBlank()) {
+                            Text(
+                                "Account: ${driveStatus.accountName}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Text(
+                            text = "Last successful backup: ${
+                                driveStatus.lastSuccessfulBackupAt?.let { formatTimestamp(it) } ?: "Never"
+                            }",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Auto-sync changes", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            Text(
+                                "Automatically syncs offline changes when internet returns",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = driveStatus.autoSyncEnabled,
+                            onCheckedChange = onToggleAutoSync
+                        )
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Include .apkg export", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            Text(
+                                "Also keep an Anki-compatible .apkg copy in the folder",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = driveStatus.includeApkgBackup,
+                            onCheckedChange = onToggleIncludeApkg
+                        )
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        Button(
+                            onClick = onBackupNow,
+                            enabled = !driveStatus.isSyncing && !driveStatus.isRestoring,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Filled.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (driveStatus.isSyncing) "Backing up..." else "Backup Now")
+                        }
+                        OutlinedButton(
+                            onClick = onRefreshDriveBackups,
+                            enabled = !driveStatus.isSyncing && !driveStatus.isRestoring
+                        ) {
+                            Icon(Icons.Filled.Refresh, contentDescription = "Refresh", modifier = Modifier.size(18.dp))
+                        }
+                    }
+
+                    HorizontalDivider()
+
+                    Text(
+                        "Available Backups in Folder (${driveStatus.availableBackups.size})",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+
+                    if (driveStatus.availableBackups.isEmpty()) {
+                        Text(
+                            "No backups detected in this folder yet. Tap Backup Now to create one.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            driveStatus.availableBackups.forEach { file ->
+                                Surface(
+                                    tonalElevation = 1.dp,
+                                    shape = MaterialTheme.shapes.small,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        modifier = Modifier.padding(10.dp)
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(file.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                            val kind = if (file.type == DriveBackupFileType.APKJ) {
+                                                "Full RUSH backup (with progress)"
+                                            } else {
+                                                "Anki .apkg collection"
+                                            }
+                                            Text(
+                                                "$kind • ${formatSize(file.sizeBytes)} • ${
+                                                    if (file.modifiedAtMs > 0L) formatTimestamp(file.modifiedAtMs) else "Unknown date"
+                                                }",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        TextButton(
+                                            onClick = { onRestoreDriveFile(file) },
+                                            enabled = !driveStatus.isRestoring && !driveStatus.isSyncing
+                                        ) {
+                                            Icon(Icons.Filled.Restore, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Restore")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        ElevatedCard(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Portable Backups (.apkj)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text("Local Portable Backups (.apkj)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 Text(
                     "Exports all decks, flashcards, favorites, categories, learning history, and settings into a RUSH .apkj archive.",
                     style = MaterialTheme.typography.bodySmall
@@ -44,5 +312,95 @@ fun SettingsScreen(
                 }
             }
         }
+    }
+
+    val conflict = driveStatus.pendingRestoreConflict
+    if (conflict != null) {
+        AlertDialog(
+            onDismissRequest = onCancelRestoreConflict,
+            icon = {
+                Icon(
+                    Icons.Filled.Warning,
+                    contentDescription = null,
+                    tint = if (conflict.isBackupOlderThanLocal) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                )
+            },
+            title = {
+                Text(
+                    if (conflict.isBackupOlderThanLocal) "Older Backup Warning" else "Confirm Restore Backup"
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (conflict.isBackupOlderThanLocal) {
+                        Text(
+                            "Your current device data has newer study activity than this backup. " +
+                                "Replacing local data will overwrite newer progress.",
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    Text(
+                        "Current device: ${conflict.localDeckCount} deck(s), ${conflict.localCardCount} card(s), " +
+                            "${conflict.localReviewCount} review(s)\n" +
+                            "Last activity: ${if (conflict.localLatestActivityAt > 0L) formatTimestamp(conflict.localLatestActivityAt) else "None"}",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    if (conflict.inspectedApkj != null) {
+                        Text(
+                            "Backup (${conflict.driveFile.name}): ${conflict.backupDeckCount} deck(s), " +
+                                "${conflict.backupCardCount} card(s), ${conflict.backupReviewCount} review(s)\n" +
+                                "Backup date: ${formatTimestamp(conflict.backupTimestampMs)}",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    } else {
+                        Text(
+                            "Backup (${conflict.driveFile.name})\nBackup date: ${formatTimestamp(conflict.backupTimestampMs)}",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = { onConfirmRestoreConflict(true) },
+                    colors = if (conflict.isBackupOlderThanLocal) {
+                        ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError
+                        )
+                    } else {
+                        ButtonDefaults.buttonColors()
+                    }
+                ) {
+                    Text("Restore & Replace")
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (conflict.inspectedApkj != null) {
+                        TextButton(onClick = { onConfirmRestoreConflict(false) }) {
+                            Text("Merge")
+                        }
+                    }
+                    TextButton(onClick = onCancelRestoreConflict) {
+                        Text("Cancel")
+                    }
+                }
+            }
+        )
+    }
+}
+
+private fun formatTimestamp(epochMs: Long): String {
+    return DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(epochMs))
+}
+
+private fun formatSize(bytes: Long): String {
+    return when {
+        bytes < 1024L -> "$bytes B"
+        bytes < 1024L * 1024L -> "${bytes / 1024L} KB"
+        else -> String.format("%.1f MB", bytes / (1024.0 * 1024.0))
     }
 }

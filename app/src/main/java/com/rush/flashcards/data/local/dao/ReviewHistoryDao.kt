@@ -29,11 +29,17 @@ interface ReviewHistoryDao {
     @Query("SELECT * FROM review_history WHERE deletedAt IS NULL")
     suspend fun getAllOnce(): List<ReviewHistoryEntity>
 
+    @Query("SELECT MAX(reviewedAt) FROM review_history WHERE deletedAt IS NULL")
+    suspend fun getLatestReviewedAt(): Long?
+
     @Query("SELECT * FROM review_history WHERE deckId IN (:deckIds) AND deletedAt IS NULL")
     suspend fun getByDeckIdsOnce(deckIds: List<String>): List<ReviewHistoryEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(entry: ReviewHistoryEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(entries: List<ReviewHistoryEntity>)
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertIgnore(entries: List<ReviewHistoryEntity>)
@@ -43,6 +49,9 @@ interface ReviewHistoryDao {
 
     @Query("UPDATE review_history SET deletedAt = :deletedAt WHERE deletedAt IS NULL")
     suspend fun softDeleteAll(deletedAt: Long = System.currentTimeMillis())
+
+    @Query("DELETE FROM review_history")
+    suspend fun deleteAll()
 
     @Query("SELECT COUNT(*) FROM review_history WHERE deletedAt IS NULL")
     fun observeTotalReviewsCount(): Flow<Int>

@@ -50,6 +50,16 @@ class CardImageStorage(private val context: Context) {
         runCatching { getFile(fileName).delete() }
     }
 
+    fun cleanupUnreferenced(referencedFileNames: Set<String>) {
+        runCatching {
+            imageDir.listFiles()?.forEach { file ->
+                if (file.isFile && file.name !in referencedFileNames) {
+                    file.delete()
+                }
+            }
+        }
+    }
+
     private fun scaleDownIfNeeded(bitmap: Bitmap, maxDimension: Int): Bitmap {
         val w = bitmap.width
         val h = bitmap.height

@@ -35,4 +35,7 @@ interface CardImageDao {
 
     @Query("DELETE FROM card_images WHERE cardId = :cardId")
     suspend fun deleteByCardId(cardId: String)
+
+    @Query("DELETE FROM card_images")
+    suspend fun deleteAll()
 }

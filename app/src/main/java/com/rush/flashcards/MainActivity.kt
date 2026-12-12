@@ -1,5 +1,7 @@
 package com.rush.flashcards
 
+import android.accounts.AccountManager
+import android.app.Activity
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -82,6 +84,41 @@ fun RushAppShell(vm: RushViewModel) {
     val bulkParseResult by vm.bulkParseResult.collectAsState()
     val canUndo by vm.canUndo.collectAsState()
     val canRedo by vm.canRedo.collectAsState()
+    val driveStatus by vm.driveBackupStatus.collectAsState()
+
+    val googleAccountLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val accountName = result.data?.getStringExtra(AccountManager.KEY_ACCOUNT_NAME)
+            if (!accountName.isNullOrBlank()) {
+                vm.onGoogleAccountSelected(accountName)
+            }
+        }
+    }
+
+    val googleConsentLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            vm.onGoogleConsentCompleted()
+        }
+    }
+
+    LaunchedEffect(driveStatus.needsAccountSelection) {
+        if (driveStatus.needsAccountSelection) {
+            vm.consumeGoogleAccountSelectionRequest()
+            googleAccountLauncher.launch(vm.createGoogleAccountChooserIntent())
+        }
+    }
+
+    LaunchedEffect(driveStatus.pendingConsentIntent) {
+        val intent = driveStatus.pendingConsentIntent
+        if (intent != null) {
+            vm.consumeGoogleConsentIntent()
+            googleConsentLauncher.launch(intent)
+        }
+    }
 
     var pendingExportFormat by remember { mutableStateOf(ExportFormat.APKG) }
     var pendingExportDeckIds by remember { mutableStateOf<Set<String>?>(null) }
@@ -364,7 +401,8 @@ fun RushAppShell(vm: RushViewModel) {
                         onRestoreCategory = vm::restoreCategory,
                         onPermanentDeleteDeck = vm::permanentlyDeleteDeck,
                         onPermanentDeleteCard = vm::permanentlyDeleteCard,
-                        onPermanentDeleteCategory = vm::permanentlyDeleteCategory
+                        onPermanentDeleteCategory = vm::permanentlyDeleteCategory,
+                        onEmptyTrash = vm::emptyTrash
                     )
                 }
                 composable(RushRoutes.SETTINGS) {
@@ -375,7 +413,17 @@ fun RushAppShell(vm: RushViewModel) {
                             pendingExportFormat = ExportFormat.APKJ
                             pendingExportDeckIds = null
                             exportDocumentLauncher.launch("rush-backup.apkj")
-                        }
+                        },
+                        driveStatus = driveStatus,
+                        onConnectDriveFolder = vm::connectGoogleDriveFolder,
+                        onDisconnectDriveFolder = vm::disconnectGoogleDriveFolder,
+                        onBackupNow = vm::backupToGoogleDriveNow,
+                        onRefreshDriveBackups = vm::refreshGoogleDriveBackups,
+                        onToggleAutoSync = vm::setGoogleDriveAutoSync,
+                        onToggleIncludeApkg = vm::setGoogleDriveIncludeApkg,
+                        onRestoreDriveFile = vm::prepareGoogleDriveRestore,
+                        onConfirmRestoreConflict = vm::confirmGoogleDriveRestore,
+                        onCancelRestoreConflict = vm::cancelGoogleDriveRestore
                     )
                 }
                 composable(RushRoutes.SEARCH) {

@@ -212,4 +212,16 @@ interface DeckDao {
 
     @Query("DELETE FROM decks WHERE id = :id")
     suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM decks WHERE deletedAt IS NOT NULL")
+    suspend fun permanentlyDeleteAllTrashed(): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(decks: List<DeckEntity>)
+
+    @Query("DELETE FROM decks")
+    suspend fun deleteAll()
+
+    @Query("SELECT MAX(updatedAt) FROM decks WHERE deletedAt IS NULL")
+    suspend fun getLatestUpdatedAt(): Long?
 }

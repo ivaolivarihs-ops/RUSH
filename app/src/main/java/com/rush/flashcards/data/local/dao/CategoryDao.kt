@@ -24,6 +24,9 @@ interface CategoryDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(category: CategoryEntity)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(categories: List<CategoryEntity>)
+
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertIgnore(categories: List<CategoryEntity>)
 
@@ -35,4 +38,10 @@ interface CategoryDao {
 
     @Query("DELETE FROM categories WHERE id = :id")
     suspend fun permanentlyDelete(id: String)
+
+    @Query("DELETE FROM categories WHERE deletedAt IS NOT NULL")
+    suspend fun permanentlyDeleteAllTrashed(): Int
+
+    @Query("DELETE FROM categories")
+    suspend fun deleteAll()
 }

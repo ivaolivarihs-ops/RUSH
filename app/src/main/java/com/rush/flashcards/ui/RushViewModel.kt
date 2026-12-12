@@ -8,6 +8,8 @@ import androidx.lifecycle.viewModelScope
 import com.rush.flashcards.RushApplication
 import com.rush.flashcards.data.backup.ApkjInspectResult
 import com.rush.flashcards.data.backup.ApkjPayload
+import com.rush.flashcards.data.drive.DriveBackupFile
+import com.rush.flashcards.data.drive.DriveBackupStatus
 import com.rush.flashcards.data.export.DetectedPackageType
 import com.rush.flashcards.data.export.ExportFormat
 import com.rush.flashcards.data.importer.*
@@ -26,6 +28,8 @@ import java.time.LocalDate
 
 class RushViewModel(application: Application) : AndroidViewModel(application) {
     private val repo = (application as RushApplication).repository
+    private val driveCoordinator = (application as RushApplication).driveBackupCoordinator
+    val driveBackupStatus: StateFlow<DriveBackupStatus> = driveCoordinator.status
     private val quizletImporter = QuizletImporter()
     private val bulkImporter = BulkImporter()
     private val undoRedoManager = UndoRedoManager()
@@ -80,6 +84,17 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
+
+    init {
+        viewModelScope.launch {
+            driveCoordinator.events.collect { msg ->
+                if (msg != null) {
+                    _statusMessage.value = msg
+                    driveCoordinator.clearEvent()
+                }
+            }
+        }
+    }
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
     private val _searchResults = MutableStateFlow(GlobalSearchResults())
@@ -318,6 +333,34 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     fun permanentlyDeleteDeck(deckId: String) { viewModelScope.launch { repo.permanentlyDeleteDeck(deckId) } }
     fun permanentlyDeleteCard(cardId: String) { viewModelScope.launch { repo.permanentlyDeleteCard(cardId) } }
     fun permanentlyDeleteCategory(categoryId: String) { viewModelScope.launch { repo.permanentlyDeleteCategory(categoryId) } }
+
+    fun emptyTrash() {
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) { repo.emptyTrash() }
+            val total = res.decksDeleted + res.cardsDeleted + res.categoriesDeleted
+            _statusMessage.value = if (total > 0) {
+                "Permanently deleted all items in Trash"
+            } else {
+                "Trash is already empty"
+            }
+        }
+    }
+
+    // --- Google Drive Backup & Sync ---
+    fun connectGoogleDriveFolder(linkOrId: String) = driveCoordinator.connectFolder(linkOrId)
+    fun disconnectGoogleDriveFolder() = driveCoordinator.disconnectFolder()
+    fun backupToGoogleDriveNow() = driveCoordinator.backupNow()
+    fun refreshGoogleDriveBackups() = driveCoordinator.refreshAvailableBackups()
+    fun setGoogleDriveAutoSync(enabled: Boolean) = driveCoordinator.setAutoSyncEnabled(enabled)
+    fun setGoogleDriveIncludeApkg(enabled: Boolean) = driveCoordinator.setIncludeApkgBackup(enabled)
+    fun prepareGoogleDriveRestore(file: DriveBackupFile) = driveCoordinator.prepareRestoreFromDrive(file)
+    fun confirmGoogleDriveRestore(replaceExisting: Boolean) = driveCoordinator.confirmRestoreConflict(replaceExisting)
+    fun cancelGoogleDriveRestore() = driveCoordinator.cancelRestoreConflict()
+    fun createGoogleAccountChooserIntent() = driveCoordinator.createChooseAccountIntent()
+    fun onGoogleAccountSelected(accountName: String) = driveCoordinator.onAccountSelected(accountName)
+    fun onGoogleConsentCompleted() = driveCoordinator.onConsentCompleted()
+    fun consumeGoogleConsentIntent() = driveCoordinator.consumeConsentIntent()
+    fun consumeGoogleAccountSelectionRequest() = driveCoordinator.consumeAccountSelectionRequest()
     fun clearHistory(retainScheduling: Boolean) { viewModelScope.launch { repo.clearReviewHistory(retainScheduling) } }
 
     fun createCategory(name: String) {
