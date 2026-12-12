@@ -5,7 +5,9 @@ import com.rush.flashcards.data.local.entity.CardStatus
 import com.rush.flashcards.data.local.entity.CramDifficulty
 import com.rush.flashcards.data.local.entity.ReviewRating
 import kotlinx.serialization.Serializable
-import kotlin.math.*
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
 
 enum class ReviewOrder {
     DUE_FIRST,
@@ -15,10 +17,16 @@ enum class ReviewOrder {
 
 @Serializable
 data class SchedulingSettings(
-    val fsrsEnabled: Boolean = true,
+    val fsrsEnabled: Boolean = false,
     val desiredRetention: Double = 0.90,
     val learningStepsMinutes: List<Int> = listOf(1, 10),
     val relearningStepsMinutes: List<Int> = listOf(10),
+    val graduatingIntervalDays: Int = 1,
+    val easyIntervalDays: Int = 4,
+    val startingEase: Double = 2.50,
+    val easyBonus: Double = 1.30,
+    val hardIntervalMultiplier: Double = 1.20,
+    val lapseNewIntervalMultiplier: Double = 0.50,
     val maxIntervalDays: Int = 36500,
     val reviewOrder: ReviewOrder = ReviewOrder.DUE_FIRST,
     val newCardsPerDay: Int = 20,
@@ -33,27 +41,21 @@ data class SchedulingOutcome(
 )
 
 /**
- * Anki-inspired FSRS (Free Spaced Repetition Scheduler) implementation.
- * Computes adaptive difficulty, memory stability, retrievability, learning/relearning steps,
- * graduating intervals, overdue adjustments, and review-ahead behavior.
+ * Anki SM-2 (V2/V3) spaced repetition scheduler.
+ *
+ * Implements Anki's standard learning steps, graduating interval (1d), easy interval (4d),
+ * per-card ease factor (starting 250%, minimum 130%), overdue delay bonus,
+ * hard multiplier (1.2x), easy bonus (1.3x), and relearning lapses.
  */
 object FsrsScheduler {
-    // Default FSRS-4.5 weights (17 parameters)
-    private val W = doubleArrayOf(
-        0.4072, 1.1829, 3.1262, 15.4722, // w0..w3: initial stability for Again, Hard, Good, Easy
-        7.2102, 0.5316, 1.0651, 0.0234,  // w4..w7: difficulty & mean reversion
-        1.616, 0.1544, 1.0824,           // w8..w10: stability after recall
-        1.9813, 0.0953, 0.2975, 2.2042,  // w11..w14: stability after lapse
-        0.2407, 2.9466                   // w15..w16: hard penalty & easy bonus
-    )
-
     private const val DAY_MS = 86_400_000L
     private const val MIN_MS = 60_000L
-
+    private const val MIN_EASE = 1.30
+    private const val MAX_EASE = 3.50
 
     /**
      * Automatically classifies a card into EASY, MODERATE, DIFFICULT, or NONE
-     * strictly from its RECALL FSRS performance and review history.
+     * strictly from its RECALL performance and review history.
      */
     fun classifyRecallDifficulty(card: CardEntity): CramDifficulty {
         if (card.reviewCount <= 0) return CramDifficulty.NONE
@@ -91,131 +93,232 @@ object FsrsScheduler {
             max(0.0, (nowMs - card.lastReviewedAt).toDouble() / DAY_MS.toDouble())
         } else 0.0
 
-        val isLearning = card.status == CardStatus.NEW ||
-            card.status == CardStatus.LEARNING ||
-            card.status == CardStatus.RELEARNING
+        val currentEase = difficultyToEase(card.difficulty, settings.startingEase)
+        val isNewOrLearning = card.status == CardStatus.NEW || card.status == CardStatus.LEARNING
+        val isRelearning = card.status == CardStatus.RELEARNING
 
-        val steps = if (card.status == CardStatus.RELEARNING) {
-            settings.relearningStepsMinutes
-        } else {
-            settings.learningStepsMinutes
-        }
+        // 1. NEW / LEARNING queue (Anki default steps: 1m, 10m; graduate 1d; easy 4d)
+        if (isNewOrLearning) {
+            val steps = settings.learningStepsMinutes.ifEmpty { listOf(1, 10) }
+            val stepIdx = card.learningStepIndex.coerceIn(0, steps.lastIndex)
 
-        // Update FSRS Difficulty & Stability
-        val (newDifficulty, newStability) = if (card.reviewCount == 0 || card.stability <= 0.0) {
-            initialDifficulty(rating) to initialStability(rating)
-        } else {
-            val r = retrievability(elapsedDays, card.stability)
-            val dNext = nextDifficulty(card.difficulty, rating)
-            val sNext = if (rating == ReviewRating.AGAIN) {
-                stabilityAfterForget(dNext, card.stability, r)
-            } else {
-                stabilityAfterRecall(dNext, card.stability, r, rating)
-            }
-            dNext to sNext
-        }
-
-        // Learning / Relearning step handling
-        if (isLearning && steps.isNotEmpty()) {
             when (rating) {
                 ReviewRating.AGAIN -> {
                     val mins = steps.first().coerceAtLeast(1)
-                    val due = nowMs + mins * MIN_MS
                     return buildOutcome(
                         card = card,
                         rating = rating,
-                        status = if (card.status == CardStatus.NEW) CardStatus.LEARNING else card.status,
+                        status = CardStatus.LEARNING,
                         stepIndex = 0,
-                        difficulty = newDifficulty,
-                        stability = newStability,
+                        difficulty = easeToDifficulty(currentEase),
+                        stability = card.stability,
                         intervalDays = mins / 1440.0,
-                        dueAt = due,
+                        dueAt = nowMs + mins * MIN_MS,
                         nowMs = nowMs
                     )
                 }
                 ReviewRating.HARD -> {
-                    val currentStep = steps[card.learningStepIndex.coerceIn(0, steps.lastIndex)]
-                    val mins = max(1, (currentStep * 1.5).roundToInt())
-                    val due = nowMs + mins * MIN_MS
+                    val mins = if (stepIdx == 0 && steps.size >= 2) {
+                        max(1, ((steps[0] + steps[1]) / 2.0).roundToInt()) // Anki: avg(1, 10) = 6m
+                    } else {
+                        max(1, (steps[stepIdx] * 1.5).roundToInt())
+                    }
                     return buildOutcome(
                         card = card,
                         rating = rating,
-                        status = if (card.status == CardStatus.NEW) CardStatus.LEARNING else card.status,
-                        stepIndex = card.learningStepIndex,
-                        difficulty = newDifficulty,
-                        stability = newStability,
+                        status = CardStatus.LEARNING,
+                        stepIndex = stepIdx,
+                        difficulty = easeToDifficulty(currentEase),
+                        stability = card.stability,
                         intervalDays = mins / 1440.0,
-                        dueAt = due,
+                        dueAt = nowMs + mins * MIN_MS,
                         nowMs = nowMs
                     )
                 }
                 ReviewRating.GOOD -> {
-                    val nextStepIdx = card.learningStepIndex + 1
-                    if (nextStepIdx < steps.size) {
-                        val mins = steps[nextStepIdx].coerceAtLeast(1)
-                        val due = nowMs + mins * MIN_MS
+                    val nextStep = stepIdx + 1
+                    if (nextStep < steps.size) {
+                        val mins = steps[nextStep].coerceAtLeast(1)
                         return buildOutcome(
                             card = card,
                             rating = rating,
-                            status = if (card.status == CardStatus.NEW) CardStatus.LEARNING else card.status,
-                            stepIndex = nextStepIdx,
-                            difficulty = newDifficulty,
-                            stability = newStability,
+                            status = CardStatus.LEARNING,
+                            stepIndex = nextStep,
+                            difficulty = easeToDifficulty(currentEase),
+                            stability = card.stability,
                             intervalDays = mins / 1440.0,
-                            dueAt = due,
+                            dueAt = nowMs + mins * MIN_MS,
                             nowMs = nowMs
                         )
                     }
-                    // Graduate to REVIEW
+                    // Graduate to REVIEW at graduatingIntervalDays (1d)
+                    val gradDays = settings.graduatingIntervalDays.coerceIn(1, settings.maxIntervalDays)
+                    return buildOutcome(
+                        card = card,
+                        rating = rating,
+                        status = CardStatus.REVIEW,
+                        stepIndex = 0,
+                        difficulty = easeToDifficulty(currentEase),
+                        stability = gradDays.toDouble(),
+                        intervalDays = gradDays.toDouble(),
+                        dueAt = nowMs + gradDays * DAY_MS,
+                        nowMs = nowMs
+                    )
                 }
                 ReviewRating.EASY -> {
-                    // Graduate immediately with Easy interval
+                    // Graduate immediately at easyIntervalDays (4d) and boost ease (+0.15)
+                    val easyDays = settings.easyIntervalDays.coerceIn(1, settings.maxIntervalDays)
+                    val newEase = (currentEase + 0.15).coerceIn(MIN_EASE, MAX_EASE)
+                    return buildOutcome(
+                        card = card,
+                        rating = rating,
+                        status = CardStatus.REVIEW,
+                        stepIndex = 0,
+                        difficulty = easeToDifficulty(newEase),
+                        stability = easyDays.toDouble(),
+                        intervalDays = easyDays.toDouble(),
+                        dueAt = nowMs + easyDays * DAY_MS,
+                        nowMs = nowMs
+                    )
                 }
             }
         }
 
-        // Graduated / Review interval calculation
+        // 2. RELEARNING queue (Anki default step: 10m)
+        if (isRelearning) {
+            val steps = settings.relearningStepsMinutes.ifEmpty { listOf(10) }
+            val stepIdx = card.learningStepIndex.coerceIn(0, steps.lastIndex)
+            val baseResumeDays = max(1, (max(1.0, card.previousIntervalDays) * settings.lapseNewIntervalMultiplier).roundToInt())
+
+            when (rating) {
+                ReviewRating.AGAIN -> {
+                    val mins = steps.first().coerceAtLeast(1)
+                    return buildOutcome(
+                        card = card,
+                        rating = rating,
+                        status = CardStatus.RELEARNING,
+                        stepIndex = 0,
+                        difficulty = easeToDifficulty(currentEase),
+                        stability = card.stability,
+                        intervalDays = mins / 1440.0,
+                        dueAt = nowMs + mins * MIN_MS,
+                        nowMs = nowMs
+                    )
+                }
+                ReviewRating.HARD -> {
+                    val mins = max(1, (steps[stepIdx] * 1.5).roundToInt())
+                    return buildOutcome(
+                        card = card,
+                        rating = rating,
+                        status = CardStatus.RELEARNING,
+                        stepIndex = stepIdx,
+                        difficulty = easeToDifficulty(currentEase),
+                        stability = card.stability,
+                        intervalDays = mins / 1440.0,
+                        dueAt = nowMs + mins * MIN_MS,
+                        nowMs = nowMs
+                    )
+                }
+                ReviewRating.GOOD -> {
+                    val nextStep = stepIdx + 1
+                    if (nextStep < steps.size) {
+                        val mins = steps[nextStep].coerceAtLeast(1)
+                        return buildOutcome(
+                            card = card,
+                            rating = rating,
+                            status = CardStatus.RELEARNING,
+                            stepIndex = nextStep,
+                            difficulty = easeToDifficulty(currentEase),
+                            stability = card.stability,
+                            intervalDays = mins / 1440.0,
+                            dueAt = nowMs + mins * MIN_MS,
+                            nowMs = nowMs
+                        )
+                    }
+                    val days = baseResumeDays.coerceAtMost(settings.maxIntervalDays)
+                    return buildOutcome(
+                        card = card,
+                        rating = rating,
+                        status = CardStatus.REVIEW,
+                        stepIndex = 0,
+                        difficulty = easeToDifficulty(currentEase),
+                        stability = days.toDouble(),
+                        intervalDays = days.toDouble(),
+                        dueAt = nowMs + days * DAY_MS,
+                        nowMs = nowMs
+                    )
+                }
+                ReviewRating.EASY -> {
+                    val days = max(settings.easyIntervalDays, (baseResumeDays * settings.easyBonus).roundToInt())
+                        .coerceAtMost(settings.maxIntervalDays)
+                    val newEase = (currentEase + 0.15).coerceIn(MIN_EASE, MAX_EASE)
+                    return buildOutcome(
+                        card = card,
+                        rating = rating,
+                        status = CardStatus.REVIEW,
+                        stepIndex = 0,
+                        difficulty = easeToDifficulty(newEase),
+                        stability = days.toDouble(),
+                        intervalDays = days.toDouble(),
+                        dueAt = nowMs + days * DAY_MS,
+                        nowMs = nowMs
+                    )
+                }
+            }
+        }
+
+        // 3. REVIEW queue (Anki SM-2 V2/V3)
+        val currentInterval = max(1.0, card.intervalDays)
+        val overdueDelay = max(0.0, elapsedDays - currentInterval)
+
         if (rating == ReviewRating.AGAIN) {
-            val relearnMins = settings.relearningStepsMinutes.firstOrNull() ?: 10
-            val due = nowMs + relearnMins * MIN_MS
+            val relearnMins = settings.relearningStepsMinutes.firstOrNull()?.coerceAtLeast(1) ?: 10
+            val newEase = (currentEase - 0.20).coerceIn(MIN_EASE, MAX_EASE)
             return buildOutcome(
                 card = card,
                 rating = rating,
                 status = CardStatus.RELEARNING,
                 stepIndex = 0,
-                difficulty = newDifficulty,
-                stability = newStability,
+                difficulty = easeToDifficulty(newEase),
+                stability = max(1.0, currentInterval * settings.lapseNewIntervalMultiplier),
                 intervalDays = relearnMins / 1440.0,
-                dueAt = due,
+                dueAt = nowMs + relearnMins * MIN_MS,
                 nowMs = nowMs
             )
         }
 
-        val rawIntervalDays = if (settings.fsrsEnabled) {
-            intervalFromStability(newStability, settings.desiredRetention)
-        } else {
-            fallbackSm2Interval(card.intervalDays, rating)
+        val hardInterval = max(
+            currentInterval + 1.0,
+            (currentInterval + overdueDelay * 0.25) * settings.hardIntervalMultiplier
+        ).roundToInt().toDouble()
+
+        val goodInterval = max(
+            hardInterval + 1.0,
+            (currentInterval + overdueDelay * 0.50) * currentEase
+        ).roundToInt().toDouble()
+
+        val easyInterval = max(
+            goodInterval + 1.0,
+            (currentInterval + overdueDelay) * currentEase * settings.easyBonus
+        ).roundToInt().toDouble()
+
+        val (newEase, chosenDays) = when (rating) {
+            ReviewRating.HARD -> (currentEase - 0.15).coerceIn(MIN_EASE, MAX_EASE) to hardInterval
+            ReviewRating.GOOD -> currentEase to goodInterval
+            ReviewRating.EASY -> (currentEase + 0.15).coerceIn(MIN_EASE, MAX_EASE) to easyInterval
+            ReviewRating.AGAIN -> currentEase to 1.0
         }
 
-        val adjustedDays = when (rating) {
-            ReviewRating.HARD -> max(1.0, min(rawIntervalDays, max(1.0, card.intervalDays * 1.2)))
-            ReviewRating.GOOD -> max(1.0, rawIntervalDays)
-            ReviewRating.EASY -> max(2.0, rawIntervalDays * 1.3)
-            ReviewRating.AGAIN -> 1.0
-        }.coerceAtMost(settings.maxIntervalDays.toDouble())
-
-        val roundedDays = max(1, adjustedDays.roundToInt())
-        val due = nowMs + roundedDays * DAY_MS
-
+        val clampedDays = chosenDays.roundToInt().coerceIn(1, settings.maxIntervalDays)
         return buildOutcome(
             card = card,
             rating = rating,
             status = CardStatus.REVIEW,
             stepIndex = 0,
-            difficulty = newDifficulty,
-            stability = newStability,
-            intervalDays = roundedDays.toDouble(),
-            dueAt = due,
+            difficulty = easeToDifficulty(newEase),
+            stability = clampedDays.toDouble(),
+            intervalDays = clampedDays.toDouble(),
+            dueAt = nowMs + clampedDays * DAY_MS,
             nowMs = nowMs
         )
     }
@@ -263,55 +366,17 @@ object FsrsScheduler {
             seconds < 60 -> "${max(10, seconds)}s"
             minutes < 60 -> "${minutes}m"
             days < 1.0 -> "${max(1, (days * 24.0).roundToInt())}h"
-            days < 7.0 -> "${max(1, days.roundToInt())}d"
-            days < 30.0 -> "${max(1, (days / 7.0).roundToInt())}w"
+            days < 30.0 -> "${max(1, days.roundToInt())}d"
             days < 365.0 -> "${String.format("%.1f", days / 30.0)}mo"
             else -> "${String.format("%.1f", days / 365.0)}y"
         }
     }
 
-    private fun initialStability(rating: ReviewRating): Double = W[rating.code - 1].coerceAtLeast(0.1)
-
-    private fun initialDifficulty(rating: ReviewRating): Double {
-        return (W[4] - exp(W[5] * (rating.code - 1)) + 1.0).coerceIn(1.0, 10.0)
+    private fun difficultyToEase(difficulty: Double, startingEase: Double): Double {
+        return (startingEase + (5.0 - difficulty) * 0.25).coerceIn(MIN_EASE, MAX_EASE)
     }
 
-    private fun retrievability(elapsedDays: Double, stability: Double): Double {
-        if (stability <= 0.0) return 0.9
-        return (1.0 + elapsedDays / (9.0 * stability)).pow(-1.0)
-    }
-
-    private fun nextDifficulty(d: Double, rating: ReviewRating): Double {
-        val delta = -W[6] * (rating.code - 3)
-        val dPrime = d + delta * ((10.0 - d) / 9.0)
-        val d0Easy = initialDifficulty(ReviewRating.GOOD)
-        return (W[7] * d0Easy + (1.0 - W[7]) * dPrime).coerceIn(1.0, 10.0)
-    }
-
-    private fun stabilityAfterRecall(d: Double, s: Double, r: Double, rating: ReviewRating): Double {
-        val hardPenalty = if (rating == ReviewRating.HARD) W[15] else 1.0
-        val easyBonus = if (rating == ReviewRating.EASY) W[16] else 1.0
-        val factor = 1.0 + exp(W[8]) * (11.0 - d) * s.pow(-W[9]) * (exp(W[10] * (1.0 - r)) - 1.0) * hardPenalty * easyBonus
-        return (s * factor).coerceAtLeast(0.1)
-    }
-
-    private fun stabilityAfterForget(d: Double, s: Double, r: Double): Double {
-        val next = W[11] * d.pow(-W[12]) * ((s + 1.0).pow(W[13]) - 1.0) * exp(W[14] * (1.0 - r))
-        return min(s, next).coerceAtLeast(0.1)
-    }
-
-    private fun intervalFromStability(stability: Double, desiredRetention: Double): Double {
-        val r = desiredRetention.coerceIn(0.70, 0.99)
-        return 9.0 * stability * (1.0 / r - 1.0)
-    }
-
-    private fun fallbackSm2Interval(currentDays: Double, rating: ReviewRating): Double {
-        val base = max(1.0, currentDays)
-        return when (rating) {
-            ReviewRating.AGAIN -> 1.0
-            ReviewRating.HARD -> base * 1.2
-            ReviewRating.GOOD -> base * 2.5
-            ReviewRating.EASY -> base * 3.2
-        }
+    private fun easeToDifficulty(ease: Double): Double {
+        return (5.0 - (ease - 2.50) / 0.25).coerceIn(1.0, 10.0)
     }
 }

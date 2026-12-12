@@ -1,5 +1,6 @@
 package com.rush.flashcards.ui.components
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -9,6 +10,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -20,9 +22,45 @@ import androidx.compose.ui.unit.sp
 import com.rush.flashcards.data.local.entity.CramDifficulty
 
 object CramColors {
+    val Unclassified = Color.White
     val Easy = Color(0xFF16834B)
     val Moderate = Color(0xFFC99A19)
     val Difficult = Color(0xFFC43E43)
+
+    fun colorFor(difficulty: CramDifficulty): Color = when (difficulty) {
+        CramDifficulty.NONE -> Unclassified
+        CramDifficulty.EASY -> Easy
+        CramDifficulty.MODERATE -> Moderate
+        CramDifficulty.DIFFICULT -> Difficult
+    }
+}
+
+/**
+ * Minimal color-only difficulty indicator for RECALL & CRAM flashcards.
+ * Displays WHITE when unclassified and the exact CRAM difficulty color when classified,
+ * with zero text labels.
+ */
+@Composable
+fun RecallColorIndicatorBox(
+    difficulty: CramDifficulty,
+    modifier: Modifier = Modifier
+) {
+    val targetColor = CramColors.colorFor(difficulty)
+    val animatedColor by animateColorAsState(targetValue = targetColor, label = "difficultyColor")
+    val borderColor = if (difficulty == CramDifficulty.NONE) {
+        MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)
+    } else {
+        targetColor.copy(alpha = 0.85f)
+    }
+    val shape = RoundedCornerShape(6.dp)
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(12.dp)
+            .clip(shape)
+            .background(animatedColor)
+            .border(BorderStroke(1.dp, borderColor), shape)
+    )
 }
 
 @Composable

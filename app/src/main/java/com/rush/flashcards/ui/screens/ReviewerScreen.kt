@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.StarOutline
@@ -20,9 +21,9 @@ import com.rush.flashcards.data.local.entity.CardSide
 import com.rush.flashcards.data.local.entity.ReviewRating
 import com.rush.flashcards.data.local.entity.StudyMode
 import com.rush.flashcards.domain.SchedulingOutcome
-import com.rush.flashcards.ui.components.DifficultyIndicatorBar
 import com.rush.flashcards.ui.components.FormattedCardText
 import com.rush.flashcards.ui.components.LocalCardImageRow
+import com.rush.flashcards.ui.components.RecallColorIndicatorBox
 import com.rush.flashcards.ui.components.StudyTimerBar
 import java.io.File
 import java.util.UUID
@@ -49,30 +50,42 @@ fun ReviewerScreen(
     var showAnswer by remember { mutableStateOf(false) }
 
     if (activeQueue.isEmpty() || index >= activeQueue.size) {
-        Column(
-            verticalArrangement = Arrangement.Center,
-            horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier.fillMaxSize().padding(24.dp)
-        ) {
-            Text(
-                if (activeQueue.isEmpty()) "No cards to study." else "Session Complete!",
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold
-            )
-            Spacer(Modifier.height(6.dp))
-            Text(
-                if (mode == StudyMode.RECALL) "RECALL spaced repetition" else "CRAM exam preparation",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Spacer(Modifier.height(14.dp))
-            Button(onClick = onFinish) { Text("Done") }
+        Box(modifier = Modifier.fillMaxSize().padding(16.dp)) {
+            TextButton(
+                onClick = onFinish,
+                modifier = Modifier.align(Alignment.TopStart)
+            ) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                Spacer(Modifier.width(4.dp))
+                Text("BACK", fontWeight = FontWeight.SemiBold)
+            }
+            Column(
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.align(Alignment.Center).padding(24.dp)
+            ) {
+                Text(
+                    if (activeQueue.isEmpty()) "No cards to study." else "Session Complete!",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    if (mode == StudyMode.RECALL) "RECALL spaced repetition" else "CRAM exam preparation",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(14.dp))
+                Button(onClick = onFinish) { Text("Done") }
+            }
         }
         return
     }
 
     val card = activeQueue[index]
-    val previews = remember(card.id, card.reviewCount) { previewProvider(card) }
+    val previews = remember(card.id, card.reviewCount, card.intervalDays, card.status) {
+        previewProvider(card)
+    }
     val cardImgs = imagesByCard[card.id].orEmpty()
     val frontFiles = cardImgs.filter { it.side == CardSide.FRONT }.mapNotNull { imageFileProvider(it.fileName) }
     val backFiles = cardImgs.filter { it.side == CardSide.BACK }.mapNotNull { imageFileProvider(it.fileName) }
@@ -89,8 +102,20 @@ fun ReviewerScreen(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    TextButton(
+                        onClick = onFinish,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Back",
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text("BACK", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                    }
                     AssistChip(
                         onClick = {},
                         label = {
@@ -154,11 +179,8 @@ fun ReviewerScreen(
                     .padding(18.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                // Read-only RECALL-derived difficulty indicator in both RECALL and CRAM
-                DifficultyIndicatorBar(
-                    difficulty = card.cramDifficulty,
-                    interactive = false
-                )
+                // Color-only difficulty indicator (WHITE when unclassified, matching CRAM color when classified)
+                RecallColorIndicatorBox(difficulty = card.cramDifficulty)
 
                 FormattedCardText(
                     text = card.front,
@@ -207,7 +229,7 @@ fun ReviewerScreen(
                         )
                         RatingTile(
                             label = "Hard",
-                            interval = previews[ReviewRating.HARD]?.previewLabel ?: "10m",
+                            interval = previews[ReviewRating.HARD]?.previewLabel ?: "6m",
                             onClick = { onRecordReview(card, ReviewRating.HARD, sessionId); showAnswer = false; index++ },
                             modifier = Modifier.weight(1f)
                         )
@@ -215,7 +237,7 @@ fun ReviewerScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         RatingTile(
                             label = "Good",
-                            interval = previews[ReviewRating.GOOD]?.previewLabel ?: "1d",
+                            interval = previews[ReviewRating.GOOD]?.previewLabel ?: "10m",
                             onClick = { onRecordReview(card, ReviewRating.GOOD, sessionId); showAnswer = false; index++ },
                             modifier = Modifier.weight(1f)
                         )
