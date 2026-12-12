@@ -60,7 +60,7 @@ class DeckOrganizerTest {
     }
 
     @Test
-    fun `nested deck hierarchy collects all descendants, breadcrumbs, and prevents cycles`() {
+    fun `nested deck hierarchy collects descendants breadcrumbs and prevents cycles`() {
         val nursing = DeckEntity(id = "d1", title = "NURSING", isMainDeck = true)
         val cardio = DeckEntity(id = "d2", title = "Cardiovascular", parentDeckId = "d1")
         val diseases = DeckEntity(id = "d3", title = "Diseases", parentDeckId = "d2")
