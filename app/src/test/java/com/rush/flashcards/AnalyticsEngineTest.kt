@@ -5,12 +5,12 @@ import com.rush.flashcards.data.local.entity.CardStatus
 import com.rush.flashcards.data.local.entity.DeckEntity
 import com.rush.flashcards.data.local.entity.ReviewHistoryEntity
 import com.rush.flashcards.data.local.entity.ReviewRating
-import com.rush.flashcards.data.local.entity.StudyMode
 import com.rush.flashcards.domain.AnalyticsEngine
 import com.rush.flashcards.domain.DeckPerformanceCategory
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.LocalDate
 import java.time.ZoneId
 
 class AnalyticsEngineTest {
@@ -31,7 +31,7 @@ class AnalyticsEngineTest {
         val now = 1_700_000_000_000L
         val dayMs = 86_400_000L
         val history = mutableListOf<ReviewHistoryEntity>()
-        // s1: 8 high-accuracy GOOD/EASY reviews
+        // s1: 8 high-accuracy GOOD reviews
         repeat(8) { idx ->
             history.add(
                 ReviewHistoryEntity(
@@ -39,9 +39,13 @@ class AnalyticsEngineTest {
                     cardId = "c1",
                     deckId = "s1",
                     rating = ReviewRating.GOOD,
-                    studyMode = StudyMode.RECALL,
+                    previousIntervalDays = 1.0,
+                    newIntervalDays = 3.0,
+                    dueAt = now + 3 * dayMs,
+                    difficultyAfter = 3.2,
+                    stabilityAfter = 4.5,
                     reviewedAt = now - (7 - idx) * dayMs,
-                    difficultyAfter = 3.2
+                    sessionId = "sess1"
                 )
             )
         }
@@ -53,33 +57,37 @@ class AnalyticsEngineTest {
                     cardId = "c2",
                     deckId = "s2",
                     rating = if (idx < 4) ReviewRating.AGAIN else ReviewRating.HARD,
-                    studyMode = StudyMode.RECALL,
+                    previousIntervalDays = 1.0,
+                    newIntervalDays = 0.01,
+                    dueAt = now + 60_000L,
+                    difficultyAfter = 8.4,
+                    stabilityAfter = 0.8,
                     reviewedAt = now - (5 - idx) * dayMs,
-                    difficultyAfter = 8.4
+                    sessionId = "sess2"
                 )
             )
         }
 
         val dashboard = AnalyticsEngine.buildDashboard(
-            allDecks = decks,
-            allCards = cards,
-            allHistory = history,
-            nowMs = now,
+            decks = decks,
+            cards = cards,
+            history = history,
+            today = LocalDate.of(2023, 11, 14),
             zoneId = ZoneId.of("UTC")
         )
 
-        assertEquals(2, dashboard.mostRepeatedMajorDecks.size)
-        assertEquals("m1", dashboard.mostRepeatedMajorDecks.first().deckId)
-        assertEquals(8, dashboard.mostRepeatedMajorDecks.first().totalReviews)
+        assertEquals(2, dashboard.majorDecks.size)
+        assertEquals("m1", dashboard.majorDecks.first().deck.id)
+        assertEquals(8, dashboard.majorDecks.first().totalReviews)
 
-        assertEquals(2, dashboard.mostRepeatedSubdecks.size)
-        assertEquals("s1", dashboard.mostRepeatedSubdecks.first().deckId)
+        assertEquals(2, dashboard.subdecks.size)
+        assertEquals("s1", dashboard.subdecks.first().deck.id)
 
-        val s1Summary = dashboard.mostRepeatedSubdecks.first { it.deckId == "s1" }
-        val s2Summary = dashboard.mostRepeatedSubdecks.first { it.deckId == "s2" }
-        assertEquals(DeckPerformanceCategory.HIGH_REP_STRONG, s1Summary.category)
+        val s1Summary = dashboard.subdecks.first { it.deck.id == "s1" }
+        val s2Summary = dashboard.subdecks.first { it.deck.id == "s2" }
+        assertEquals(DeckPerformanceCategory.HIGH_REP_SOLID, s1Summary.category)
         assertEquals(DeckPerformanceCategory.NEEDS_ATTENTION, s2Summary.category)
-        assertTrue(dashboard.needsAttentionDecks.any { it.deckId == "s2" })
-        assertTrue(dashboard.performingWellDecks.any { it.deckId == "s1" })
+        assertTrue(dashboard.attentionDecks.any { it.deck.id == "s2" })
+        assertTrue(dashboard.strongDecks.any { it.deck.id == "s1" })
     }
 }
