@@ -78,3 +78,16 @@ class AnalyticsEngineTest {
 
         assertEquals(2, dashboard.majorDecks.size)
         assertEquals("m1", dashboard.majorDecks.first().deck.id)
+        assertEquals(16, dashboard.majorDecks.first().totalReviews)
+
+        assertEquals(2, dashboard.subdecks.size)
+        assertEquals("s1", dashboard.subdecks.first().deck.id)
+
+        val s1Summary = dashboard.subdecks.first { it.deck.id == "s1" }
+        val s2Summary = dashboard.subdecks.first { it.deck.id == "s2" }
+        assertEquals(DeckPerformanceCategory.HIGH_REP_SOLID, s1Summary.category)
+        assertEquals(DeckPerformanceCategory.NEEDS_ATTENTION, s2Summary.category)
+        assertTrue(dashboard.attentionDecks.any { it.deck.id == "s2" })
+        assertTrue(dashboard.strongDecks.any { it.deck.id == "s1" })
+    }
+}
