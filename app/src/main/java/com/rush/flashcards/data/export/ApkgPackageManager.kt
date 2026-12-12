@@ -59,6 +59,7 @@ class ApkgPackageManager(
         val modelId = 1700000000001L
         val mediaEntries = mutableListOf<Pair<String, File>>() // fileName -> File
         val mediaNameSeen = mutableSetOf<String>()
+        var totalCards = 0
 
         try {
             val db = SQLiteDatabase.openOrCreateDatabase(tempDbFile, null)
@@ -91,7 +92,6 @@ class ApkgPackageManager(
                 )
 
                 var noteSeq = 0L
-                var totalCards = 0
                 db.beginTransaction()
                 try {
                     decks.forEachIndexed { deckIdx, deck ->
