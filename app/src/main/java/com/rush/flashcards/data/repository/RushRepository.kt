@@ -423,13 +423,13 @@ class RushRepository(
                                     cardId = cardId,
                                     deckId = deck.id,
                                     rating = rl.rating,
-                                    previousStatus = c.status,
-                                    newStatus = c.status,
                                     previousIntervalDays = rl.previousIntervalDays,
                                     newIntervalDays = rl.newIntervalDays,
+                                    dueAt = c.dueAt ?: (rl.reviewedAtMs + (rl.newIntervalDays * 86_400_000.0).toLong()),
                                     difficultyAfter = rl.difficultyAfter,
                                     stabilityAfter = rl.stabilityAfter,
-                                    reviewedAt = rl.reviewedAtMs
+                                    reviewedAt = rl.reviewedAtMs,
+                                    sessionId = "apkg_import_${deck.id}"
                                 )
                             )
                             reviewsImported++
@@ -441,7 +441,7 @@ class RushRepository(
                     imageEntities.chunked(500).forEach { cardImageDao.upsertAll(it) }
                 }
                 if (historyEntities.isNotEmpty()) {
-                    historyEntities.chunked(500).forEach { historyDao.insertAll(it) }
+                    historyEntities.chunked(500).forEach { historyDao.upsertAll(it) }
                 }
                 totalCards += cardEntities.size
             }

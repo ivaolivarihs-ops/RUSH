@@ -78,7 +78,7 @@ fun RecentlyStudiedScreen(
                     items(activityLogs, key = { "log_${it.id}" }) { log ->
                         ActivityLogCard(
                             log = log,
-                            formattedTime = dateFormatter.format(Date(log.createdAt)),
+                            formattedTime = dateFormatter.format(Date(log.timestamp)),
                             onOpenDeck = log.deckId?.let { id -> { onOpenDeck(id) } }
                         )
                     }
@@ -198,7 +198,7 @@ private fun ActivityLogCard(
                     )
                 }
                 Text(
-                    text = log.title,
+                    text = log.itemName,
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
