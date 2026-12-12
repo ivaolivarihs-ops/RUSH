@@ -210,7 +210,7 @@ class ApkgPackageManager(
 
                             ords.forEachIndexed { ordOffset, ordVal ->
                                 val cardRowId = cid + ordOffset
-                                val (ankiType, ankiQueue, due, ivl, factor, reps, lapses) = if (includeProgress) {
+                                val sched = if (includeProgress) {
                                     val tq = when (card.status) {
                                         CardStatus.NEW -> 0 to 0
                                         CardStatus.LEARNING, CardStatus.RELEARNING -> 1 to 1
@@ -218,7 +218,7 @@ class ApkgPackageManager(
                                     }
                                     val ivlVal = card.intervalDays.toInt().coerceAtLeast(0)
                                     val dueVal = when (tq.first) {
-                                        0 -> noteSeq
+                                        0 -> noteSeq.toLong()
                                         1 -> (card.dueAt ?: nowMs) / 1000L
                                         else -> {
                                             val daysDelta = (((card.dueAt ?: nowMs) - nowMs) / 86_400_000L).coerceAtLeast(0L)
@@ -226,10 +226,17 @@ class ApkgPackageManager(
                                         }
                                     }
                                     val factorVal = ((3.5 - (card.difficulty.coerceIn(1.0, 10.0) / 5.0)) * 1000.0).toInt().coerceIn(1300, 3000)
-                                    listOf(tq.first, tq.second, dueVal, ivlVal, factorVal, card.reviewCount, card.lapses)
+                                    ApkgCardSched(tq.first, tq.second, dueVal, ivlVal, factorVal, card.reviewCount, card.lapses)
                                 } else {
-                                    listOf(0, 0, noteSeq, 0, 2500, 0, 0)
+                                    ApkgCardSched(0, 0, noteSeq.toLong(), 0, 2500, 0, 0)
                                 }
+                                val ankiType = sched.type
+                                val ankiQueue = sched.queue
+                                val due = sched.due
+                                val ivl = sched.ivl
+                                val factor = sched.factor
+                                val reps = sched.reps
+                                val lapses = sched.lapses
 
                                 db.execSQL(
                                     "INSERT INTO cards (id, nid, did, ord, mod, usn, type, queue, due, ivl, factor, reps, lapses, left, odue, odid, flags, data) VALUES (?, ?, ?, ?, ?, -1, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, '')",
@@ -248,7 +255,7 @@ class ApkgPackageManager(
                                         }
                                         val newIvlInt = h.newIntervalDays.toInt().coerceAtLeast(0)
                                         val prevIvlInt = h.previousIntervalDays.toInt().coerceAtLeast(0)
-                                        val revType = if (h.previousStatus == CardStatus.NEW || h.previousStatus == CardStatus.LEARNING) 0 else 1
+                                        val revType = if (h.previousIntervalDays < 1.0) 0 else 1
                                         db.execSQL(
                                             "INSERT OR IGNORE INTO revlog (id, cid, usn, ease, ivl, lastIvl, factor, time, type) VALUES (?, ?, -1, ?, ?, ?, 2500, 5000, ?)",
                                             arrayOf<Any>(revId, cardRowId, ease, newIvlInt, prevIvlInt, revType)
@@ -808,3 +815,13 @@ class ApkgPackageManager(
         return hex8.toLong(16)
     }
 }
+
+private data class ApkgCardSched(
+    val type: Int,
+    val queue: Int,
+    val due: Long,
+    val ivl: Int,
+    val factor: Int,
+    val reps: Int,
+    val lapses: Int
+)
