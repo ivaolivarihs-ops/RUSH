@@ -119,6 +119,8 @@ fun DeckCard(
             ) {
                 val statsLabel = if (item.deck.isMainDeck) {
                     "${item.subdeckCount} subdecks • ${item.totalCards} cards"
+                } else if (item.subdeckCount > 0) {
+                    "${item.subdeckCount} subdecks • ${item.totalCards} cards • ${item.knownCards} known ($progress%)"
                 } else {
                     "${item.totalCards} cards • ${item.knownCards} known ($progress%)"
                 }
@@ -130,7 +132,7 @@ fun DeckCard(
                 FilledTonalButton(onClick = onStudyDeck, enabled = item.totalCards > 0) {
                     Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Study")
+                    Text(if (item.deck.isMainDeck) "Open" else "Study")
                 }
             }
         }
@@ -142,6 +144,7 @@ fun MainDeckGridTile(
     item: DeckWithStats,
     onOpenDeck: () -> Unit,
     onStudyDeck: () -> Unit,
+    onToggleFavorite: () -> Unit,
     onEditDeck: () -> Unit,
     onDeleteDeck: () -> Unit,
     modifier: Modifier = Modifier
@@ -168,22 +171,35 @@ fun MainDeckGridTile(
                     tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(22.dp)
                 )
-                Box {
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(
-                        onClick = { menuExpanded = true },
+                        onClick = onToggleFavorite,
                         modifier = Modifier.size(28.dp)
                     ) {
-                        Icon(Icons.Filled.MoreVert, contentDescription = "Deck Options", modifier = Modifier.size(18.dp))
+                        Icon(
+                            imageVector = if (item.deck.isFavorite) Icons.Filled.Star else Icons.Outlined.StarOutline,
+                            contentDescription = "Favorite Deck",
+                            tint = if (item.deck.isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
                     }
-                    DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
-                        DropdownMenuItem(
-                            text = { Text("Edit") },
-                            onClick = { menuExpanded = false; onEditDeck() }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
-                            onClick = { menuExpanded = false; onDeleteDeck() }
-                        )
+                    Box {
+                        IconButton(
+                            onClick = { menuExpanded = true },
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Icon(Icons.Filled.MoreVert, contentDescription = "Deck Options", modifier = Modifier.size(18.dp))
+                        }
+                        DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                            DropdownMenuItem(
+                                text = { Text("Edit") },
+                                onClick = { menuExpanded = false; onEditDeck() }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
+                                onClick = { menuExpanded = false; onDeleteDeck() }
+                            )
+                        }
                     }
                 }
             }
@@ -210,14 +226,18 @@ fun MainDeckGridTile(
             }
 
             FilledTonalButton(
-                onClick = onStudyDeck,
-                enabled = item.totalCards > 0,
+                onClick = if (item.deck.isMainDeck) onOpenDeck else onStudyDeck,
+                enabled = item.deck.isMainDeck || item.totalCards > 0,
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                 modifier = Modifier.fillMaxWidth().height(34.dp)
             ) {
-                Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                Icon(
+                    if (item.deck.isMainDeck) Icons.Filled.Folder else Icons.Filled.PlayArrow,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp)
+                )
                 Spacer(Modifier.width(4.dp))
-                Text("Study", style = MaterialTheme.typography.labelMedium)
+                Text(if (item.deck.isMainDeck) "Subdecks" else "Study", style = MaterialTheme.typography.labelMedium)
             }
         }
     }

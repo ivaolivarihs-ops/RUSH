@@ -71,7 +71,7 @@ interface DeckDao {
                COALESCE(SUM(CASE WHEN c.status = 'REVIEW' THEN 1 ELSE 0 END), 0) AS knownCards,
                COALESCE(SUM(CASE WHEN c.status = 'RELEARNING' OR c.status = 'LEARNING' THEN 1 ELSE 0 END), 0) AS difficultCards,
                cat.name AS categoryName,
-               0 AS subdeckCount
+               (SELECT COUNT(*) FROM decks sd WHERE sd.parentDeckId = d.id AND sd.deletedAt IS NULL) AS subdeckCount
         FROM decks d
         LEFT JOIN cards c ON c.deckId = d.id AND c.deletedAt IS NULL
         LEFT JOIN categories cat ON cat.id = d.categoryId AND cat.deletedAt IS NULL

@@ -245,10 +245,12 @@ fun RushAppShell(vm: RushViewModel) {
                         favoriteDecks = favoriteDecks,
                         favoriteCardsCount = favoriteCardHits.size,
                         heatmapCounts = heatmapCounts,
+                        totalCardsCount = allCards.size,
                         onOpenDeck = { navController.navigate(RushRoutes.deckDetail(it)) },
                         onStudyDeck = { item ->
                             navController.navigate(RushRoutes.reviewMainDeck(item.deck.id))
                         },
+                        onToggleDeckFavorite = vm::toggleDeckFavorite,
                         onRenameDeck = vm::renameDeck,
                         onDeleteDeck = vm::deleteDeck,
                         onNavigateFavorites = { navController.navigate(RushRoutes.FAVORITES) },
@@ -328,6 +330,7 @@ fun RushAppShell(vm: RushViewModel) {
                     LearningHistoryScreen(
                         history = history,
                         heatmapCounts = heatmapCounts,
+                        totalCardsCount = allCards.size,
                         totalReviews = totalReviews,
                         knownReviews = knownReviews
                     )

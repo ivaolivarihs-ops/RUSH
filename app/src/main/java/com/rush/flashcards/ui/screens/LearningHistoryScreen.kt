@@ -19,6 +19,7 @@ import java.util.*
 fun LearningHistoryScreen(
     history: List<ReviewHistoryItem>,
     heatmapCounts: Map<LocalDate, Int>,
+    totalCardsCount: Int,
     totalReviews: Int,
     knownReviews: Int
 ) {
@@ -31,7 +32,10 @@ fun LearningHistoryScreen(
         modifier = Modifier.fillMaxSize()
     ) {
         item {
-            StudyHeatmap(dailyCounts = heatmapCounts, weeksToShow = 18)
+            StudyHeatmap(
+                dailyCounts = heatmapCounts,
+                totalCardsInCollection = totalCardsCount
+            )
         }
         item {
             ElevatedCard(modifier = Modifier.fillMaxWidth()) {

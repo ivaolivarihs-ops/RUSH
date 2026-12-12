@@ -35,7 +35,7 @@ fun CreateScreen(
 
     val allDeckEntities = remember(allDecks) { allDecks.map { it.deck } }
     val mainDecks = allDecks
-    val cardDecks = allDecks
+    val cardDecks = remember(allDecks) { allDecks.filterNot { it.deck.isMainDeck } }
 
     var quickDeckId by remember(cardDecks) { mutableStateOf(cardDecks.firstOrNull()?.deck?.id) }
     var cardFront by remember { mutableStateOf("") }

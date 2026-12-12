@@ -10,6 +10,14 @@ import java.time.LocalDate
 import java.time.ZoneId
 import kotlin.random.Random
 
+data class YearlyHeatmapStats(
+    val year: Int,
+    val totalCardsInCollection: Int,
+    val activeStudyDays: Int,
+    val currentStreak: Int,
+    val cardsStudiedInYear: Int
+)
+
 data class DeckModeStats(
     val childDeckCount: Int = 0,
     val totalDescendantDecks: Int = 0,
@@ -180,10 +188,13 @@ object DeckOrganizer {
         return if (filterDifficulty != null) {
             unique.filter { it.cramDifficulty == filterDifficulty }.shuffled(random)
         } else {
-            val difficult = unique.filter { it.cramDifficulty == CramDifficulty.DIFFICULT }.shuffled(random)
-            val moderate = unique.filter { it.cramDifficulty == CramDifficulty.MODERATE }.shuffled(random)
+            val difficult = unique.filter { it.cramDifficulty == CramDifficulty.DIFFICULT }
+                .sortedByDescending { it.difficulty }
+            val moderate = unique.filter { it.cramDifficulty == CramDifficulty.MODERATE }
+                .sortedByDescending { it.difficulty }
             val unassigned = unique.filter { it.cramDifficulty == CramDifficulty.NONE }.shuffled(random)
-            val easy = unique.filter { it.cramDifficulty == CramDifficulty.EASY }.shuffled(random)
+            val easy = unique.filter { it.cramDifficulty == CramDifficulty.EASY }
+                .sortedByDescending { it.difficulty }
             difficult + moderate + unassigned + easy
         }
     }
@@ -248,6 +259,37 @@ object DeckOrganizer {
             counts[date] = (counts[date] ?: 0) + 1
         }
         return counts
+    }
+
+    fun computeYearlyHeatmapStats(
+        dailyCounts: Map<LocalDate, Int>,
+        selectedYear: Int,
+        totalCardsInCollection: Int,
+        today: LocalDate = LocalDate.now()
+    ): YearlyHeatmapStats {
+        var activeDays = 0
+        var totalStudiedInYear = 0
+        for ((date, count) in dailyCounts) {
+            if (date.year == selectedYear && count > 0) {
+                activeDays++
+                totalStudiedInYear += count
+            }
+        }
+
+        var streak = 0
+        var cursor = if ((dailyCounts[today] ?: 0) > 0) today else today.minusDays(1)
+        while ((dailyCounts[cursor] ?: 0) > 0) {
+            streak++
+            cursor = cursor.minusDays(1)
+        }
+
+        return YearlyHeatmapStats(
+            year = selectedYear,
+            totalCardsInCollection = totalCardsInCollection,
+            activeStudyDays = activeDays,
+            currentStreak = streak,
+            cardsStudiedInYear = totalStudiedInYear
+        )
     }
 
     fun completionPercent(totalCards: Int, knownCards: Int): Int {

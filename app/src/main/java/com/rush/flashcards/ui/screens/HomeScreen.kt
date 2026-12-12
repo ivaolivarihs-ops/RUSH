@@ -1,6 +1,5 @@
 package com.rush.flashcards.ui.screens
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -25,8 +24,10 @@ fun HomeScreen(
     favoriteDecks: List<DeckWithStats>,
     favoriteCardsCount: Int,
     heatmapCounts: Map<LocalDate, Int>,
+    totalCardsCount: Int,
     onOpenDeck: (String) -> Unit,
     onStudyDeck: (DeckWithStats) -> Unit,
+    onToggleDeckFavorite: (String, Boolean) -> Unit,
     onRenameDeck: (String, String) -> Unit,
     onDeleteDeck: (String) -> Unit,
     onNavigateFavorites: () -> Unit,
@@ -45,7 +46,15 @@ fun HomeScreen(
         verticalArrangement = Arrangement.spacedBy(16.dp),
         modifier = Modifier.fillMaxSize()
     ) {
-        // 1. Favorites at the top of Home
+        // 1. Yearly Study Heatmap at the top
+        item {
+            StudyHeatmap(
+                dailyCounts = heatmapCounts,
+                totalCardsInCollection = totalCardsCount
+            )
+        }
+
+        // 2. Favorites directly below the Heatmap
         item {
             ElevatedCard(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -83,17 +92,32 @@ fun HomeScreen(
                             favoriteDecks.forEach { fav ->
                                 ElevatedSuggestionChip(
                                     onClick = { onOpenDeck(fav.deck.id) },
-                                    icon = { Icon(Icons.Filled.Star, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                                    label = { Text("${fav.deck.title} (${fav.totalCards})") }
+                                    icon = {
+                                        Icon(
+                                            if (fav.deck.isMainDeck) Icons.Filled.Folder else Icons.Filled.Star,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    },
+                                    label = {
+                                        val suffix = if (fav.deck.isMainDeck) "${fav.subdeckCount} subdecks" else "${fav.totalCards} cards"
+                                        Text("${fav.deck.title} ($suffix)")
+                                    }
                                 )
                             }
                         }
+                    } else {
+                        Text(
+                            "Tap the star on any main deck or subdeck to pin it here.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
             }
         }
 
-        // 2. Compact Action Bar (Import / Create / Export)
+        // 3. Compact Action Bar (Import / Create / Export)
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 Button(onClick = onNavigateImport, modifier = Modifier.weight(1f)) {
@@ -112,11 +136,6 @@ fun HomeScreen(
                     Text("Export")
                 }
             }
-        }
-
-        // 3. Compact Study Heatmap
-        item {
-            StudyHeatmap(dailyCounts = heatmapCounts, weeksToShow = 14)
         }
 
         // 4. Main Decks Grid (2-column compact boxes, no individual cards or subdecks)
@@ -146,6 +165,7 @@ fun HomeScreen(
                             item = item,
                             onOpenDeck = { onOpenDeck(item.deck.id) },
                             onStudyDeck = { onStudyDeck(item) },
+                            onToggleFavorite = { onToggleDeckFavorite(item.deck.id, item.deck.isFavorite) },
                             onEditDeck = { editingDeck = item },
                             onDeleteDeck = { deletingDeck = item },
                             modifier = Modifier.weight(1f)

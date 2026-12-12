@@ -97,8 +97,14 @@ fun DeckDetailScreen(
 
     Scaffold(
         floatingActionButton = {
-            FloatingActionButton(onClick = { showNewCardEditor = true }) {
-                Icon(Icons.Filled.Add, contentDescription = "Add Flashcard")
+            if (deck.isMainDeck) {
+                FloatingActionButton(onClick = { showNewSubdeckDialog = true }) {
+                    Icon(Icons.Filled.CreateNewFolder, contentDescription = "New Subdeck")
+                }
+            } else {
+                FloatingActionButton(onClick = { showNewCardEditor = true }) {
+                    Icon(Icons.Filled.Add, contentDescription = "Add Flashcard")
+                }
             }
         }
     ) { padding ->
@@ -173,19 +179,27 @@ fun DeckDetailScreen(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        "${modeStats.childDeckCount} child decks • ${modeStats.totalCards} flashcards",
+                                        "${modeStats.childDeckCount} subdecks • ${modeStats.totalCards} flashcards",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
                             }
-                            Box {
-                                IconButton(onClick = { showDeckMenu = true }) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(onClick = { onToggleDeckFavorite(deck.id, deck.isFavorite) }) {
+                                    Icon(
+                                        imageVector = if (deck.isFavorite) Icons.Filled.Star else Icons.Outlined.StarOutline,
+                                        contentDescription = "Favorite Deck",
+                                        tint = if (deck.isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Box {
+                                    IconButton(onClick = { showDeckMenu = true }) {
                                     Icon(Icons.Filled.MoreVert, contentDescription = "Deck Menu")
                                 }
                                 DropdownMenu(expanded = showDeckMenu, onDismissRequest = { showDeckMenu = false }) {
                                     DropdownMenuItem(
-                                        text = { Text("Add Child Deck") },
+                                        text = { Text("Add Subdeck") },
                                         onClick = {
                                             showDeckMenu = false
                                             showNewSubdeckDialog = true
@@ -232,6 +246,7 @@ fun DeckDetailScreen(
                                         )
                                     }
                                 }
+                                }
                             }
                         }
 
@@ -239,6 +254,21 @@ fun DeckDetailScreen(
                             Text(deck.description, style = MaterialTheme.typography.bodyMedium)
                         }
 
+                        // Main Decks function exclusively as folders/organizers; users open a subdeck to study flashcards
+                        if (deck.isMainDeck) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    "Main Deck folder • Open a subdeck below to view and study its flashcards.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(10.dp)
+                                )
+                            }
+                        } else {
                         // Study Modes: Minimal [ RECALL ] [ CRAM ] buttons; categories appear only when selected
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -383,6 +413,7 @@ fun DeckDetailScreen(
                                 }
                             }
                         }
+                        } // end !deck.isMainDeck
 
                         if (categories.isNotEmpty()) {
                             Row(
@@ -407,7 +438,7 @@ fun DeckDetailScreen(
                 }
             }
 
-            // Child Decks Section (unlimited nesting)
+            // Subdecks Section (unlimited nesting)
             item {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -415,19 +446,36 @@ fun DeckDetailScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        "Child Decks (${subdecks.size})",
+                        "Subdecks (${subdecks.size})",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
                     TextButton(onClick = { showNewSubdeckDialog = true }) {
                         Icon(Icons.Filled.CreateNewFolder, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("New Child Deck")
+                        Text("New Subdeck")
                     }
                 }
             }
 
-            if (subdecks.isNotEmpty()) {
+            if (subdecks.isEmpty() && deck.isMainDeck) {
+                item {
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(16.dp)) {
+                            Text(
+                                "No subdecks in ${deck.title} yet",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                "Tap New Subdeck to create a subdeck. Flashcards are organized and studied inside subdecks.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            } else if (subdecks.isNotEmpty()) {
                 items(subdecks, key = { it.deck.id }) { sub ->
                     val subStats = remember(sub.deck.id, allDeckEntities, allCards) {
                         DeckOrganizer.computeDeckModeStats(sub.deck.id, allDeckEntities, allCards)
@@ -448,7 +496,8 @@ fun DeckDetailScreen(
                 }
             }
 
-            // Flashcards directly inside this deck level
+            // Flashcards directly inside this deck level (only for Subdecks / standard decks, never Main Decks)
+            if (!deck.isMainDeck) {
             item {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -478,7 +527,7 @@ fun DeckDetailScreen(
                                 fontWeight = FontWeight.Medium
                             )
                             Text(
-                                "Tap + to add flashcards here, or organize them inside child decks.",
+                                "Tap + to add flashcards here, or organize them inside subdecks.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -556,6 +605,7 @@ fun DeckDetailScreen(
                     }
                 }
             }
+            } // end if (!deck.isMainDeck)
         }
     }
 
@@ -579,7 +629,7 @@ fun DeckDetailScreen(
         var subDesc by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { showNewSubdeckDialog = false },
-            title = { Text("New Child Deck") },
+            title = { Text("New Subdeck") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
@@ -645,7 +695,7 @@ fun DeckDetailScreen(
 
     deletingDeckTarget?.let { (targetId, targetTitle, hasChildren) ->
         val message = if (hasChildren) {
-            "Deleting '$targetTitle' will also move all nested child decks and their flashcards to Trash."
+            "Deleting '$targetTitle' will also move all nested subdecks and their flashcards to Trash."
         } else {
             "Move '$targetTitle' and its flashcards to Trash?"
         }

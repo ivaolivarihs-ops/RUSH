@@ -187,7 +187,7 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     fun moveSubdeck(deckId: String, newParentDeckId: String?) {
         viewModelScope.launch {
             val moved = repo.moveSubdeck(deckId, newParentDeckId)
-            _statusMessage.value = if (moved) "Moved deck" else "Cannot move a deck into itself or its child"
+            _statusMessage.value = if (moved) "Moved deck" else "Cannot move a deck into itself or its subdeck"
         }
     }
 
