@@ -89,4 +89,62 @@ class DeckOrganizerTest {
         val queue = DeckOrganizer.buildCombinedRecursiveQueue(
             rootDeckId = "d1",
             allDecks = allDecks,
-            cardsByDeck = mapOf("d1" to listOf(
+            cardsByDeck = mapOf("d1" to listOf(c1), "d2" to listOf(c2), "d3" to listOf(c3)),
+            random = Random(7)
+        )
+        assertEquals(3, queue.size)
+        assertEquals(setOf("c1", "c2", "c3"), queue.map { it.id }.toSet())
+
+        val stats = DeckOrganizer.computeDeckModeStats("d1", allDecks, listOf(c1, c2, c3))
+        assertEquals(1, stats.childDeckCount)
+        assertEquals(2, stats.totalDescendantDecks)
+        assertEquals(3, stats.totalCards)
+        assertEquals(1, stats.easyCount)
+        assertEquals(1, stats.moderateCount)
+        assertEquals(1, stats.difficultCount)
+    }
+
+    @Test
+    fun `cram difficulty is automatically derived from RECALL FSRS performance and unclassified for new cards`() {
+        val newCard = CardEntity(id = "0", deckId = "d", front = "New", back = "Card")
+        assertEquals(CramDifficulty.NONE, FsrsScheduler.classifyRecallDifficulty(newCard))
+
+        val settings = SchedulingSettings()
+        val againCard = FsrsScheduler.schedule(newCard.copy(id = "1"), ReviewRating.AGAIN, settings, nowMs = 1_000_000L).updatedCard
+        assertEquals(CramDifficulty.DIFFICULT, againCard.cramDifficulty)
+
+        val goodOnce = FsrsScheduler.schedule(newCard.copy(id = "2"), ReviewRating.GOOD, settings, nowMs = 1_000_000L).updatedCard
+        assertEquals(CramDifficulty.MODERATE, goodOnce.cramDifficulty)
+
+        val easyCard = FsrsScheduler.schedule(newCard.copy(id = "3"), ReviewRating.EASY, settings, nowMs = 1_000_000L).updatedCard
+        assertEquals(CramDifficulty.EASY, easyCard.cramDifficulty)
+
+        val onlyDiff = DeckOrganizer.buildCramQueue(listOf(easyCard, againCard, goodOnce), CramDifficulty.DIFFICULT, Random(1))
+        assertEquals(listOf("1"), onlyDiff.map { it.id })
+        assertTrue(easyCard.intervalDays > againCard.intervalDays)
+    }
+
+    @Test
+    fun `formatInterval formats seconds, minutes, days, and weeks`() {
+        assertEquals("30s", FsrsScheduler.formatInterval(30.0 / 86400.0))
+        assertEquals("10m", FsrsScheduler.formatInterval(10.0 / 1440.0))
+        assertEquals("3d", FsrsScheduler.formatInterval(3.0))
+        assertEquals("2w", FsrsScheduler.formatInterval(14.0))
+    }
+
+    @Test
+    fun `buildHeatmapCounts aggregates review timestamps by local date`() {
+        val zone = ZoneId.of("UTC")
+        val day1Morning = LocalDate.of(2026, 3, 10).atTime(8, 0).atZone(zone).toInstant().toEpochMilli()
+        val day1Evening = LocalDate.of(2026, 3, 10).atTime(20, 30).atZone(zone).toInstant().toEpochMilli()
+        val day2Noon = LocalDate.of(2026, 3, 11).atTime(12, 0).atZone(zone).toInstant().toEpochMilli()
+
+        val counts = DeckOrganizer.buildHeatmapCounts(
+            timestamps = listOf(day1Morning, day1Evening, day2Noon),
+            zoneId = zone
+        )
+
+        assertEquals(2, counts[LocalDate.of(2026, 3, 10)])
+        assertEquals(1, counts[LocalDate.of(2026, 3, 11)])
+    }
+}
