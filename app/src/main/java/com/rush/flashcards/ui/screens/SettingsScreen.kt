@@ -180,12 +180,9 @@ fun SettingsScreen(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                "1. Open Google Cloud Console → Enable 'Google Drive API'.
-" +
-                                    "2. Configure OAuth Consent Screen (External → add your email as Test User).
-" +
-                                    "3. Create Credentials → OAuth Client ID → Android.
-" +
+                                "1. Open Google Cloud Console → Enable 'Google Drive API'.\n" +
+                                    "2. Configure OAuth Consent Screen (External → add your email as Test User).\n" +
+                                    "3. Create Credentials → OAuth Client ID → Android.\n" +
                                     "4. Enter this Package Name and SHA-1:",
                                 style = MaterialTheme.typography.bodySmall
                             )
