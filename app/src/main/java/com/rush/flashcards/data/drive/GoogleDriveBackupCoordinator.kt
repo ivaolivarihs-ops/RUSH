@@ -576,7 +576,7 @@ class GoogleDriveBackupCoordinator(
         }
     }
 
-    private fun <T> withDriveToken(accountName: String?, block: (String) -> T): T {
+    private suspend fun <T> withDriveToken(accountName: String?, block: suspend (String) -> T): T {
         val res = authHelper.acquireToken(accountName)
         val token = when (res) {
             is TokenResult.Success -> res.token
