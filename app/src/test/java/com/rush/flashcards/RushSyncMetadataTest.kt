@@ -6,10 +6,10 @@ import com.rush.flashcards.data.local.entity.ActivityLogEntity
 import com.rush.flashcards.data.local.entity.ActivityType
 import com.rush.flashcards.data.local.entity.AppSettingsEntity
 import com.rush.flashcards.data.local.entity.CardEntity
-import com.rush.flashcards.data.local.entity.CardType
+import com.rush.flashcards.data.local.entity.CardStatus
 import com.rush.flashcards.data.local.entity.CategoryEntity
+import com.rush.flashcards.data.local.entity.CramDifficulty
 import com.rush.flashcards.data.local.entity.DeckEntity
-import com.rush.flashcards.data.local.entity.LearningStatus
 import com.rush.flashcards.data.local.entity.ReviewHistoryEntity
 import com.rush.flashcards.data.local.entity.ReviewRating
 import org.junit.Assert.assertEquals
@@ -37,9 +37,9 @@ class RushSyncMetadataTest {
             decks = listOf(
                 DeckEntity(
                     id = "deck-1",
+                    title = "Upper Limb",
                     categoryId = "cat-1",
                     parentDeckId = null,
-                    title = "Upper Limb",
                     isFavorite = true
                 )
             ),
@@ -47,19 +47,18 @@ class RushSyncMetadataTest {
                 CardEntity(
                     id = "card-1",
                     deckId = "deck-1",
-                    cardType = CardType.CLOZE,
                     front = "{{c1::Brachial plexus}} innervates the upper limb",
                     back = "C5-T1 roots",
-                    status = LearningStatus.REVIEW,
-                    stability = 14.5,
+                    isFavorite = true,
+                    cramDifficulty = CramDifficulty.MODERATE,
+                    cramReviewCount = 2,
+                    status = CardStatus.REVIEW,
                     difficulty = 4.2,
-                    intervalDays = 12,
-                    reps = 5,
+                    stability = 14.5,
+                    intervalDays = 12.0,
+                    reviewCount = 5,
                     lapses = 1,
-                    dueAt = 1798000000000L,
-                    cramCorrectCount = 2,
-                    cramNeedsReview = false,
-                    isFavorite = true
+                    dueAt = 1798000000000L
                 )
             ),
             reviewHistory = listOf(
@@ -67,23 +66,25 @@ class RushSyncMetadataTest {
                     id = "rev-1",
                     cardId = "card-1",
                     deckId = "deck-1",
-                    sessionId = "sess-1",
                     rating = ReviewRating.GOOD,
-                    previousStatus = LearningStatus.LEARNING,
-                    newStatus = LearningStatus.REVIEW,
-                    intervalDays = 12,
+                    previousIntervalDays = 6.0,
+                    newIntervalDays = 12.0,
                     dueAt = 1798000000000L,
+                    difficultyAfter = 4.2,
+                    stabilityAfter = 14.5,
                     reviewedAt = 1797000000000L,
+                    sessionId = "sess-1",
                     durationMs = 3400L
                 )
             ),
-            settings = listOf(AppSettingsEntity(id = 1, dailyReviewGoal = 60, currentStreak = 7)),
+            settings = listOf(AppSettingsEntity(key = "daily_goal", value = "60")),
             activityLogs = listOf(
                 ActivityLogEntity(
                     id = "log-1",
                     type = ActivityType.BACKUP_SYNCED,
-                    title = "Synced APKG backup",
-                    createdAt = 1797000100000L
+                    itemName = "rush_sync_latest.apkg",
+                    details = "Synced APKG backup",
+                    timestamp = 1797000100000L
                 )
             )
         )
@@ -105,9 +106,11 @@ class RushSyncMetadataTest {
         assertEquals(1, decoded.historyCount)
         assertEquals(14.5, decoded.payload.cards.first().stability, 0.0001)
         assertEquals(4.2, decoded.payload.cards.first().difficulty, 0.0001)
+        assertEquals(12.0, decoded.payload.cards.first().intervalDays, 0.0001)
         assertEquals(1798000000000L, decoded.payload.cards.first().dueAt)
+        assertEquals(CramDifficulty.MODERATE, decoded.payload.cards.first().cramDifficulty)
         assertEquals(ReviewRating.GOOD, decoded.payload.reviewHistory.first().rating)
-        assertEquals(7, decoded.payload.settings.first().currentStreak)
+        assertEquals("60", decoded.payload.settings.first().value)
         assertEquals(ActivityType.BACKUP_SYNCED, decoded.payload.activityLogs.first().type)
     }
 
