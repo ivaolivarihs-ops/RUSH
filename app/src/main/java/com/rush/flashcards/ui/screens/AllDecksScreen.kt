@@ -51,11 +51,9 @@ fun AllDecksScreen(
                             Text(
                                 when (mode) {
                                     DeckOrganizer.DeckSortMode.PINNED_AND_FAVORITES -> "Pinned"
-                                    DeckOrganizer.DeckSortMode.TITLE_ASC -> "A-Z"
+                                    DeckOrganizer.DeckSortMode.ALPHABETICAL -> "A-Z"
                                     DeckOrganizer.DeckSortMode.RECENTLY_STUDIED -> "Recent"
-                                    DeckOrganizer.DeckSortMode.CREATED_DESC -> "Created"
-                                    DeckOrganizer.DeckSortMode.CARD_COUNT_DESC -> "Cards"
-                                    DeckOrganizer.DeckSortMode.DUE_COUNT_DESC -> "Due"
+                                    DeckOrganizer.DeckSortMode.COMPLETION_DESC -> "Progress"
                                 }
                             )
                         }
