@@ -98,7 +98,7 @@ class AnalyticsEngineTest {
         val deck = DeckEntity(id = "d1", title = "Med-Surg", categoryId = "cat1")
         val learnedCard = CardEntity(
             id = "c_learned", deckId = "d1", front = "Q1", back = "A1",
-            status = CardStatus.REVIEW, intervalDays = 10.0, reviewCount = 3, lapses = 0, difficulty = 3.0
+            status = CardStatus.REVIEW, intervalDays = 10.0, stability = 10.0, reviewCount = 3, lapses = 0, difficulty = 3.0
         )
         val difficultCard = CardEntity(
             id = "c_diff", deckId = "d1", front = "Q2", back = "A2",
