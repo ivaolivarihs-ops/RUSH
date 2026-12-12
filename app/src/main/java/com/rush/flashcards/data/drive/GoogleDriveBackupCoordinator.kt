@@ -135,6 +135,8 @@ class GoogleDriveBackupCoordinator(
                 isOnline = isOnline,
                 hasPendingChanges = hasPending,
                 lastSuccessfulBackupAt = lastBackupAt,
+                appPackageName = authHelper.getPackageName(),
+                appSha1 = authHelper.getSigningSha1(),
                 statusText = computeStatusText(isConnected, isOnline, false, hasPending, null, lastBackupAt)
             )
         }
@@ -181,8 +183,11 @@ class GoogleDriveBackupCoordinator(
                         it.copy(
                             isConnecting = false,
                             needsAccountSelection = tokenResult.needsAccountSelection,
+                            needsApiConsoleSetup = tokenResult.isUnregisteredApiConsole,
+                            appPackageName = authHelper.getPackageName(),
+                            appSha1 = authHelper.getSigningSha1(),
                             lastSyncError = tokenResult.message,
-                            statusText = "Account sign-in needed"
+                            statusText = if (tokenResult.isUnregisteredApiConsole) "Google Cloud OAuth setup needed" else "Account sign-in needed"
                         )
                     }
                     return@launch
@@ -212,6 +217,7 @@ class GoogleDriveBackupCoordinator(
                                 accountName = tokenResult.accountName,
                                 isConnected = true,
                                 isConnecting = false,
+                                needsApiConsoleSetup = false,
                                 lastSyncError = null,
                                 availableBackups = files,
                                 statusText = computeStatusText(true, st.isOnline, false, st.hasPendingChanges, null, st.lastSuccessfulBackupAt)
@@ -585,7 +591,14 @@ class GoogleDriveBackupCoordinator(
                 throw DriveApiException.Unauthorized("Please grant Google Drive permission.")
             }
             is TokenResult.Error -> {
-                if (res.needsAccountSelection) _status.update { it.copy(needsAccountSelection = true) }
+                _status.update {
+                    it.copy(
+                        needsAccountSelection = res.needsAccountSelection,
+                        needsApiConsoleSetup = res.isUnregisteredApiConsole,
+                        appPackageName = authHelper.getPackageName(),
+                        appSha1 = authHelper.getSigningSha1()
+                    )
+                }
                 throw DriveApiException.Unauthorized(res.message)
             }
         }

@@ -10,11 +10,14 @@ import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Restore
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.rush.flashcards.data.drive.DriveBackupFile
@@ -40,6 +43,7 @@ fun SettingsScreen(
     onConfirmRestoreConflict: (Boolean) -> Unit,
     onCancelRestoreConflict: () -> Unit
 ) {
+    val clipboard = LocalClipboardManager.current
     var folderLinkInput by remember(driveStatus.folderUrl) {
         mutableStateOf(driveStatus.folderUrl.orEmpty())
     }
@@ -157,6 +161,60 @@ fun SettingsScreen(
                             style = MaterialTheme.typography.bodySmall,
                             modifier = Modifier.padding(10.dp)
                         )
+                    }
+                }
+
+                if (driveStatus.needsApiConsoleSetup) {
+                    Surface(
+                        tonalElevation = 2.dp,
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.padding(12.dp)
+                        ) {
+                            Text(
+                                "One-Time Google Cloud Setup",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                "1. Open Google Cloud Console → Enable 'Google Drive API'.
+" +
+                                    "2. Configure OAuth Consent Screen (External → add your email as Test User).
+" +
+                                    "3. Create Credentials → OAuth Client ID → Android.
+" +
+                                    "4. Enter this Package Name and SHA-1:",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                            Text(
+                                "Package: ${driveStatus.appPackageName}",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            if (!driveStatus.appSha1.isNullOrBlank()) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        "SHA-1: ${driveStatus.appSha1}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    TextButton(
+                                        onClick = { clipboard.setText(AnnotatedString(driveStatus.appSha1)) }
+                                    ) {
+                                        Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Copy")
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 

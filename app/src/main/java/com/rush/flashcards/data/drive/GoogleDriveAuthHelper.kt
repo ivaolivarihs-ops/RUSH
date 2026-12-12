@@ -4,12 +4,18 @@ import android.accounts.Account
 import android.accounts.AccountManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
+import java.security.MessageDigest
 
 sealed class TokenResult {
     data class Success(val token: String, val accountName: String) : TokenResult()
     data class NeedsUserConsent(val intent: Intent, val accountName: String) : TokenResult()
-    data class Error(val message: String, val needsAccountSelection: Boolean = false) : TokenResult()
+    data class Error(
+        val message: String,
+        val needsAccountSelection: Boolean = false,
+        val isUnregisteredApiConsole: Boolean = false
+    ) : TokenResult()
 }
 
 class GoogleDriveAuthHelper(private val context: Context) {
@@ -17,6 +23,28 @@ class GoogleDriveAuthHelper(private val context: Context) {
     companion object {
         const val DRIVE_AUTH_TOKEN_TYPE = "oauth2:https://www.googleapis.com/auth/drive"
         const val GOOGLE_ACCOUNT_TYPE = "com.google"
+    }
+
+    fun getPackageName(): String = context.packageName
+
+    fun getSigningSha1(): String? {
+        return runCatching {
+            val pm = context.packageManager
+            val certBytes: ByteArray? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val info = pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+                val signers = info.signingInfo?.apkContentsSigners
+                signers?.firstOrNull()?.toByteArray()
+            } else {
+                @Suppress("DEPRECATION")
+                val info = pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNATURES)
+                @Suppress("DEPRECATION")
+                info.signatures?.firstOrNull()?.toByteArray()
+            }
+            certBytes?.let { bytes ->
+                val digest = MessageDigest.getInstance("SHA-1").digest(bytes)
+                digest.joinToString(":") { "%02X".format(it) }
+            }
+        }.getOrNull()
     }
 
     fun createChooseAccountIntent(): Intent {
@@ -83,9 +111,19 @@ class GoogleDriveAuthHelper(private val context: Context) {
                 }
             }
         } catch (e: Exception) {
+            val raw = e.localizedMessage.orEmpty()
+            val isUnregistered = raw.contains("unregistered", ignoreCase = true) ||
+                raw.contains("APIconsole", ignoreCase = true) ||
+                raw.contains("API_CONSOLE", ignoreCase = true)
+            val friendly = if (isUnregistered) {
+                "Google Cloud OAuth setup required for this APK (UNREGISTERED_ON_API_CONSOLE). See setup details below."
+            } else {
+                raw.ifBlank { "Google account authentication failed." }
+            }
             TokenResult.Error(
-                message = e.localizedMessage ?: "Google account authentication failed.",
-                needsAccountSelection = false
+                message = friendly,
+                needsAccountSelection = false,
+                isUnregisteredApiConsole = isUnregistered
             )
         }
     }

@@ -56,7 +56,10 @@ data class DriveBackupStatus(
     val availableBackups: List<DriveBackupFile> = emptyList(),
     val pendingRestoreConflict: RestoreConflictInfo? = null,
     val pendingConsentIntent: Intent? = null,
-    val needsAccountSelection: Boolean = false
+    val needsAccountSelection: Boolean = false,
+    val needsApiConsoleSetup: Boolean = false,
+    val appPackageName: String = "com.rush.flashcards",
+    val appSha1: String? = null
 )
 
 sealed class DriveApiException(message: String, cause: Throwable? = null) : Exception(message, cause) {
