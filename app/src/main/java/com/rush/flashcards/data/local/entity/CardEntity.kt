@@ -34,6 +34,8 @@ data class CardEntity(
     val notes: String = "",
     val isFavorite: Boolean = false,
     val cramDifficulty: CramDifficulty = CramDifficulty.NONE,
+    val cramReviewCount: Int = 0,
+    val lastCramStudiedAt: Long? = null,
     val status: CardStatus = CardStatus.NEW,
     val difficulty: Double = 5.0,
     val stability: Double = 0.0,

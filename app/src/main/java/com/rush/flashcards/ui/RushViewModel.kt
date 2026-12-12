@@ -262,9 +262,9 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun updateCardCramDifficulty(cardId: String, difficulty: CramDifficulty) {
+    fun recordCramPractice(cardId: String) {
         viewModelScope.launch {
-            repo.updateCardCramDifficulty(cardId, difficulty)
+            repo.recordCramPractice(cardId)
         }
     }
 

@@ -81,7 +81,7 @@ fun DifficultyIndicatorBar(
         }
         if (difficulty == CramDifficulty.NONE) {
             Text(
-                text = if (interactive) "Unassigned — tap a difficulty to classify" else "Unassigned",
+                text = "Unclassified — study in RECALL to classify",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,

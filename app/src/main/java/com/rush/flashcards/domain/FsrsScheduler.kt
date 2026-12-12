@@ -2,6 +2,7 @@ package com.rush.flashcards.domain
 
 import com.rush.flashcards.data.local.entity.CardEntity
 import com.rush.flashcards.data.local.entity.CardStatus
+import com.rush.flashcards.data.local.entity.CramDifficulty
 import com.rush.flashcards.data.local.entity.ReviewRating
 import kotlinx.serialization.Serializable
 import kotlin.math.*
@@ -48,6 +49,27 @@ object FsrsScheduler {
 
     private const val DAY_MS = 86_400_000L
     private const val MIN_MS = 60_000L
+
+
+    /**
+     * Automatically classifies a card into EASY, MODERATE, DIFFICULT, or NONE
+     * strictly from its RECALL FSRS performance and review history.
+     */
+    fun classifyRecallDifficulty(card: CardEntity): CramDifficulty {
+        if (card.reviewCount <= 0) return CramDifficulty.NONE
+        val accuracy = card.correctCount.toDouble() / card.reviewCount.toDouble()
+        return when {
+            card.status == CardStatus.RELEARNING ||
+                card.lapses >= 2 ||
+                card.difficulty >= 6.4 ||
+                accuracy < 0.60 -> CramDifficulty.DIFFICULT
+            card.lapses == 0 &&
+                card.difficulty <= 4.6 &&
+                accuracy >= 0.85 &&
+                (card.status == CardStatus.REVIEW || card.difficulty <= 3.8) -> CramDifficulty.EASY
+            else -> CramDifficulty.MODERATE
+        }
+    }
 
     fun previewAll(
         card: CardEntity,
@@ -209,7 +231,7 @@ object FsrsScheduler {
         dueAt: Long,
         nowMs: Long
     ): SchedulingOutcome {
-        val updated = card.copy(
+        val preliminary = card.copy(
             status = status,
             difficulty = difficulty,
             stability = stability,
@@ -222,6 +244,9 @@ object FsrsScheduler {
             lastReviewedAt = nowMs,
             dueAt = dueAt,
             updatedAt = nowMs
+        )
+        val updated = preliminary.copy(
+            cramDifficulty = classifyRecallDifficulty(preliminary)
         )
         return SchedulingOutcome(
             updatedCard = updated,

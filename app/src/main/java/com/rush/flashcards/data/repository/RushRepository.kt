@@ -453,7 +453,7 @@ class RushRepository(
     }
 
     suspend fun toggleCardFavorite(cardId: String, isFavorite: Boolean) = cardDao.setFavorite(cardId, isFavorite)
-    suspend fun updateCardCramDifficulty(cardId: String, difficulty: CramDifficulty) = cardDao.setCramDifficulty(cardId, difficulty)
+    suspend fun recordCramPractice(cardId: String) = cardDao.recordCramPractice(cardId)
     suspend fun softDeleteCard(cardId: String) = cardDao.setDeletedAt(cardId, System.currentTimeMillis())
     suspend fun restoreCard(cardId: String) = cardDao.setDeletedAt(cardId, null)
     suspend fun permanentlyDeleteCard(cardId: String) = cardDao.deleteById(cardId)
@@ -537,6 +537,7 @@ class RushRepository(
                 val allCards = cardDao.getAllOnce()
                 val reset = allCards.map {
                     it.copy(
+                        cramDifficulty = CramDifficulty.NONE,
                         status = CardStatus.NEW,
                         difficulty = 5.0,
                         stability = 0.0,

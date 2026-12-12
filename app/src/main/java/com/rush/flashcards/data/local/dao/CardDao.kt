@@ -71,6 +71,9 @@ interface CardDao {
     @Query("UPDATE cards SET cramDifficulty = :cramDifficulty, updatedAt = :updatedAt WHERE id = :id")
     suspend fun setCramDifficulty(id: String, cramDifficulty: CramDifficulty, updatedAt: Long = System.currentTimeMillis())
 
+    @Query("UPDATE cards SET cramReviewCount = cramReviewCount + 1, lastCramStudiedAt = :studiedAt WHERE id = :id")
+    suspend fun recordCramPractice(id: String, studiedAt: Long = System.currentTimeMillis())
+
     @Query("UPDATE cards SET deckId = :newDeckId, updatedAt = :updatedAt WHERE id = :id")
     suspend fun moveToDeck(id: String, newDeckId: String, updatedAt: Long = System.currentTimeMillis())
 

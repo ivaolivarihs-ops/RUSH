@@ -1,5 +1,7 @@
 package com.rush.flashcards.ui.components
 
+import android.media.AudioManager
+import android.media.ToneGenerator
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -40,7 +42,11 @@ fun StudyTimerBar(
             delay(1000L)
             remainingSec -= 1
         }
-        // Intentionally stops at 0 without flipping, advancing, or modifying any card data.
+        // Subtle audio notification on expiration; never auto-flips, skips, or rates the card.
+        runCatching {
+            val tone = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 55)
+            tone.startTone(ToneGenerator.TONE_PROP_BEEP, 160)
+        }
     }
 
     Row(

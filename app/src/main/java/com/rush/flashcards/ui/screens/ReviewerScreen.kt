@@ -12,17 +12,14 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.rush.flashcards.data.local.entity.CardEntity
 import com.rush.flashcards.data.local.entity.CardImageEntity
 import com.rush.flashcards.data.local.entity.CardSide
-import com.rush.flashcards.data.local.entity.CramDifficulty
 import com.rush.flashcards.data.local.entity.ReviewRating
 import com.rush.flashcards.data.local.entity.StudyMode
 import com.rush.flashcards.domain.SchedulingOutcome
-import com.rush.flashcards.ui.components.CramColors
 import com.rush.flashcards.ui.components.DifficultyIndicatorBar
 import com.rush.flashcards.ui.components.FormattedCardText
 import com.rush.flashcards.ui.components.LocalCardImageRow
@@ -42,7 +39,7 @@ fun ReviewerScreen(
     onToggleTimer: (Boolean) -> Unit = {},
     onSelectTimerDuration: (Int) -> Unit = {},
     onRecordReview: (CardEntity, ReviewRating, String) -> Unit,
-    onUpdateCramDifficulty: (CardEntity, CramDifficulty) -> Unit = { _, _ -> },
+    onRecordCramPractice: (CardEntity) -> Unit = {},
     onToggleFavorite: (String, Boolean) -> Unit,
     onFinish: () -> Unit
 ) {
@@ -50,13 +47,6 @@ fun ReviewerScreen(
     var activeQueue by remember(cards) { mutableStateOf(cards) }
     var index by remember(cards) { mutableIntStateOf(0) }
     var showAnswer by remember { mutableStateOf(false) }
-
-    // Keep immediate local UI reflection for CRAM difficulty changes during the session
-    val localDifficulties = remember(cards) {
-        mutableStateMapOf<String, CramDifficulty>().apply {
-            cards.forEach { put(it.id, it.cramDifficulty) }
-        }
-    }
 
     if (activeQueue.isEmpty() || index >= activeQueue.size) {
         Column(
@@ -71,7 +61,7 @@ fun ReviewerScreen(
             )
             Spacer(Modifier.height(6.dp))
             Text(
-                if (mode == StudyMode.RECALL) "RECALL spaced repetition" else "CRAM study session",
+                if (mode == StudyMode.RECALL) "RECALL spaced repetition" else "CRAM exam preparation",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -82,7 +72,6 @@ fun ReviewerScreen(
     }
 
     val card = activeQueue[index]
-    val currentDifficulty = localDifficulties[card.id] ?: card.cramDifficulty
     val previews = remember(card.id, card.reviewCount) { previewProvider(card) }
     val cardImgs = imagesByCard[card.id].orEmpty()
     val frontFiles = cardImgs.filter { it.side == CardSide.FRONT }.mapNotNull { imageFileProvider(it.fileName) }
@@ -165,14 +154,10 @@ fun ReviewerScreen(
                     .padding(18.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                // Compact Difficulty Indicator near top of every flashcard in both RECALL and CRAM
+                // Read-only RECALL-derived difficulty indicator in both RECALL and CRAM
                 DifficultyIndicatorBar(
-                    difficulty = currentDifficulty,
-                    interactive = (mode == StudyMode.CRAM),
-                    onSelectDifficulty = { newDiff ->
-                        localDifficulties[card.id] = newDiff
-                        onUpdateCramDifficulty(card, newDiff)
-                    }
+                    difficulty = card.cramDifficulty,
+                    interactive = false
                 )
 
                 FormattedCardText(
@@ -251,42 +236,19 @@ fun ReviewerScreen(
                 }
             }
         } else {
-            // CRAM Mode Controls — completely independent of RECALL scheduling
+            // CRAM Mode: independent practice without altering RECALL scheduling or classification
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    CramActionButton(
-                        label = "Easy",
-                        color = CramColors.Easy,
-                        selected = currentDifficulty == CramDifficulty.EASY,
-                        onClick = {
-                            localDifficulties[card.id] = CramDifficulty.EASY
-                            onUpdateCramDifficulty(card, CramDifficulty.EASY)
-                        },
-                        modifier = Modifier.weight(1f)
-                    )
-                    CramActionButton(
-                        label = "Moderate",
-                        color = CramColors.Moderate,
-                        selected = currentDifficulty == CramDifficulty.MODERATE,
-                        onClick = {
-                            localDifficulties[card.id] = CramDifficulty.MODERATE
-                            onUpdateCramDifficulty(card, CramDifficulty.MODERATE)
-                        },
-                        modifier = Modifier.weight(1f)
-                    )
-                    CramActionButton(
-                        label = "Difficult",
-                        color = CramColors.Difficult,
-                        selected = currentDifficulty == CramDifficulty.DIFFICULT,
-                        onClick = {
-                            localDifficulties[card.id] = CramDifficulty.DIFFICULT
-                            onUpdateCramDifficulty(card, CramDifficulty.DIFFICULT)
-                        },
-                        modifier = Modifier.weight(1f)
-                    )
+                if (!showAnswer) {
+                    OutlinedButton(
+                        onClick = { showAnswer = true },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Show Answer")
+                    }
                 }
                 Button(
                     onClick = {
+                        onRecordCramPractice(card)
                         showAnswer = false
                         index++
                     },
@@ -311,26 +273,5 @@ private fun RatingTile(
             Text(label, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
             Text(interval, style = MaterialTheme.typography.labelSmall)
         }
-    }
-}
-
-@Composable
-private fun CramActionButton(
-    label: String,
-    color: Color,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Button(
-        onClick = onClick,
-        colors = ButtonDefaults.buttonColors(
-            containerColor = if (selected) color else color.copy(alpha = 0.20f),
-            contentColor = if (selected) Color.White else color
-        ),
-        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-        modifier = modifier
-    ) {
-        Text(label, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
     }
 }

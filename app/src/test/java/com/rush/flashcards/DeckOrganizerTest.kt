@@ -105,22 +105,23 @@ class DeckOrganizerTest {
     }
 
     @Test
-    fun `cram queue filters by category and FSRS recall scheduling preserves cramDifficulty`() {
-        val cEasy = CardEntity(id = "1", deckId = "d", front = "F1", back = "B1", cramDifficulty = CramDifficulty.EASY)
-        val cDiff = CardEntity(id = "2", deckId = "d", front = "F2", back = "B2", cramDifficulty = CramDifficulty.DIFFICULT)
-        val cMod = CardEntity(id = "3", deckId = "d", front = "F3", back = "B3", cramDifficulty = CramDifficulty.MODERATE)
-
-        val onlyDiff = DeckOrganizer.buildCramQueue(listOf(cEasy, cDiff, cMod), CramDifficulty.DIFFICULT, Random(1))
-        assertEquals(listOf("2"), onlyDiff.map { it.id })
+    fun `cram difficulty is automatically derived from RECALL FSRS performance and unclassified for new cards`() {
+        val newCard = CardEntity(id = "0", deckId = "d", front = "New", back = "Card")
+        assertEquals(CramDifficulty.NONE, FsrsScheduler.classifyRecallDifficulty(newCard))
 
         val settings = SchedulingSettings()
-        val againOutcome = FsrsScheduler.schedule(cDiff, ReviewRating.AGAIN, settings, nowMs = 1_000_000L)
-        val easyOutcome = FsrsScheduler.schedule(cDiff, ReviewRating.EASY, settings, nowMs = 1_000_000L)
+        val againCard = FsrsScheduler.schedule(newCard, ReviewRating.AGAIN, settings, nowMs = 1_000_000L).updatedCard
+        assertEquals(CramDifficulty.DIFFICULT, againCard.cramDifficulty)
 
-        // RECALL FSRS must never overwrite manual CRAM difficulty
-        assertEquals(CramDifficulty.DIFFICULT, againOutcome.updatedCard.cramDifficulty)
-        assertEquals(CramDifficulty.DIFFICULT, easyOutcome.updatedCard.cramDifficulty)
-        assertTrue(easyOutcome.intervalDays > againOutcome.intervalDays)
+        val goodOnce = FsrsScheduler.schedule(newCard, ReviewRating.GOOD, settings, nowMs = 1_000_000L).updatedCard
+        assertEquals(CramDifficulty.MODERATE, goodOnce.cramDifficulty)
+
+        val easyCard = FsrsScheduler.schedule(newCard, ReviewRating.EASY, settings, nowMs = 1_000_000L).updatedCard
+        assertEquals(CramDifficulty.EASY, easyCard.cramDifficulty)
+
+        val onlyDiff = DeckOrganizer.buildCramQueue(listOf(easyCard, againCard, goodOnce), CramDifficulty.DIFFICULT, Random(1))
+        assertEquals(listOf("0"), onlyDiff.map { it.id })
+        assertTrue(easyCard.intervalDays > againCard.intervalDays)
     }
 
     @Test

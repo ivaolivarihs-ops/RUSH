@@ -459,7 +459,7 @@ fun RushAppShell(vm: RushViewModel) {
                         onToggleTimer = vm::setTimerEnabled,
                         onSelectTimerDuration = vm::setTimerDurationSec,
                         onRecordReview = vm::recordReview,
-                        onUpdateCramDifficulty = { c, d -> vm.updateCardCramDifficulty(c.id, d) },
+                        onRecordCramPractice = { c -> vm.recordCramPractice(c.id) },
                         onToggleFavorite = vm::toggleCardFavorite,
                         onFinish = { navController.popBackStack() }
                     )
@@ -485,7 +485,7 @@ fun RushAppShell(vm: RushViewModel) {
                             onToggleTimer = vm::setTimerEnabled,
                             onSelectTimerDuration = vm::setTimerDurationSec,
                             onRecordReview = vm::recordReview,
-                            onUpdateCramDifficulty = { c, d -> vm.updateCardCramDifficulty(c.id, d) },
+                            onRecordCramPractice = { c -> vm.recordCramPractice(c.id) },
                             onToggleFavorite = vm::toggleCardFavorite,
                             onFinish = { navController.popBackStack() }
                         )
@@ -514,7 +514,7 @@ fun RushAppShell(vm: RushViewModel) {
                             onToggleTimer = vm::setTimerEnabled,
                             onSelectTimerDuration = vm::setTimerDurationSec,
                             onRecordReview = vm::recordReview,
-                            onUpdateCramDifficulty = { c, d -> vm.updateCardCramDifficulty(c.id, d) },
+                            onRecordCramPractice = { c -> vm.recordCramPractice(c.id) },
                             onToggleFavorite = vm::toggleCardFavorite,
                             onFinish = { navController.popBackStack() }
                         )
@@ -534,7 +534,7 @@ fun RushAppShell(vm: RushViewModel) {
                         onToggleTimer = vm::setTimerEnabled,
                         onSelectTimerDuration = vm::setTimerDurationSec,
                         onRecordReview = vm::recordReview,
-                        onUpdateCramDifficulty = { c, d -> vm.updateCardCramDifficulty(c.id, d) },
+                        onRecordCramPractice = { c -> vm.recordCramPractice(c.id) },
                         onToggleFavorite = vm::toggleCardFavorite,
                         onFinish = { navController.popBackStack() }
                     )
