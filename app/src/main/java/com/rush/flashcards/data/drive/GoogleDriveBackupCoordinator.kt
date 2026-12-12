@@ -868,7 +868,7 @@ class GoogleDriveBackupCoordinator(
                 }
 
                 if (filesImported > 0 && _status.value.autoSyncEnabled && _status.value.isConnected && _status.value.isOnline) {
-                    notifyLocalDataChanged()
+                    notifyDataChanged()
                 }
             }
         }
