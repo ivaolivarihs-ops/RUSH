@@ -327,8 +327,8 @@ object AnalyticsEngine {
             if (deckCards.isEmpty()) return@mapNotNull null
 
             val deckHistory = historyByDeck[deck.id].orEmpty().sortedBy { it.reviewedAt }
-            val dueCards = deckCards.count { it.status == CardStatus.NEW || it.dueAt <= nowMs }
-            val overdueCards = deckCards.count { it.status != CardStatus.NEW && it.dueAt <= nowMs }
+            val dueCards = deckCards.count { it.status == CardStatus.NEW || (it.dueAt != null && it.dueAt <= nowMs) }
+            val overdueCards = deckCards.count { it.status != CardStatus.NEW && it.dueAt != null && it.dueAt <= nowMs }
             val totalReviews = deckHistory.size
             val againCount = deckHistory.count { it.rating == ReviewRating.AGAIN }
             val failRate = if (totalReviews > 0) againCount.toDouble() / totalReviews.toDouble() else 0.0

@@ -53,7 +53,6 @@ class MainActivity : ComponentActivity() {
         setContent {
             val vm: RushViewModel = viewModel()
             val themeMode by vm.themeMode.collectAsState()
-    val textScale by vm.textScale.collectAsState()
             val textScale by vm.textScale.collectAsState()
             RushTheme(themeMode = themeMode, textScale = textScale) { RushAppShell(vm) }
         }

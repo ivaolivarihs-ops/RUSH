@@ -899,7 +899,7 @@ class RushRepository(
     }
 
     suspend fun swapCardImagesSide(cardId: String) {
-        val imgs = cardImageDao.getByCard(cardId)
+        val imgs = cardImageDao.getByCardOnce(cardId)
         if (imgs.isEmpty()) return
         db.withTransaction {
             imgs.forEach { img ->
