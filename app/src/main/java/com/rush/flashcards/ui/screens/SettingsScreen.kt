@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.HelpOutline
@@ -58,6 +59,7 @@ fun SettingsScreen(
     onRefreshDriveBackups: () -> Unit,
     onToggleAutoSync: (Boolean) -> Unit,
     onRestoreDriveFile: (DriveBackupFile) -> Unit,
+    onMassImportDriveFiles: (List<DriveBackupFile>) -> Unit = {},
     onConfirmRestoreConflict: (Boolean) -> Unit,
     onCancelRestoreConflict: () -> Unit
 ) {
@@ -486,8 +488,42 @@ fun SettingsScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     } else {
+                        var selectedIds by remember(driveStatus.availableBackups) {
+                            mutableStateOf(
+                                driveStatus.availableBackups
+                                    .filter { !it.name.startsWith("RUSH_Backup_") && it.name != "rush_sync_latest.apkg" }
+                                    .map { it.id }
+                                    .toSet()
+                            )
+                        }
+                        val selectedFiles = driveStatus.availableBackups.filter { it.id in selectedIds }
+
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        val targets = if (selectedFiles.isNotEmpty()) selectedFiles else driveStatus.availableBackups
+                                        onMassImportDriveFiles(targets)
+                                    },
+                                    enabled = !driveStatus.isRestoring && !driveStatus.isSyncing && driveStatus.availableBackups.isNotEmpty()
+                                ) {
+                                    Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        if (selectedFiles.isNotEmpty()) {
+                                            "Mass Import (${selectedFiles.size})"
+                                        } else {
+                                            "Mass Import All (${driveStatus.availableBackups.size})"
+                                        }
+                                    )
+                                }
+                            }
                             driveStatus.availableBackups.forEach { file ->
+                                val isChecked = file.id in selectedIds
                                 Surface(
                                     tonalElevation = 1.dp,
                                     shape = MaterialTheme.shapes.small,
@@ -496,8 +532,15 @@ fun SettingsScreen(
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.SpaceBetween,
-                                        modifier = Modifier.padding(10.dp)
+                                        modifier = Modifier.padding(6.dp)
                                     ) {
+                                        Checkbox(
+                                            checked = isChecked,
+                                            onCheckedChange = { checked ->
+                                                selectedIds = if (checked) selectedIds + file.id else selectedIds - file.id
+                                            },
+                                            enabled = !driveStatus.isRestoring && !driveStatus.isSyncing
+                                        )
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(file.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                                             val kind = if (file.name.startsWith("RUSH_Backup_")) {
@@ -505,7 +548,7 @@ fun SettingsScreen(
                                             } else if (file.name == "rush_sync_latest.apkg") {
                                                 "Auto-sync snapshot"
                                             } else {
-                                                "APKG backup"
+                                                "APKG package"
                                             }
                                             Text(
                                                 "$kind • ${formatSize(file.sizeBytes)} • ${

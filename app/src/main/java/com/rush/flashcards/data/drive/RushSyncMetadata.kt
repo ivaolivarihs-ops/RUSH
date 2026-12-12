@@ -10,6 +10,8 @@ import com.rush.flashcards.data.local.entity.ReviewHistoryEntity
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.io.File
+import java.io.FileInputStream
 import java.security.MessageDigest
 
 @Serializable
@@ -58,6 +60,19 @@ data class RushSyncMetadata(
         fun sha256Hex(bytes: ByteArray): String {
             val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
             return digest.joinToString("") { "%02x".format(it) }
+        }
+
+        fun sha256Hex(file: File): String {
+            val md = MessageDigest.getInstance("SHA-256")
+            val buffer = ByteArray(65_536)
+            FileInputStream(file).use { fis ->
+                while (true) {
+                    val read = fis.read(buffer)
+                    if (read <= 0) break
+                    md.update(buffer, 0, read)
+                }
+            }
+            return md.digest().joinToString("") { "%02x".format(it) }
         }
 
         fun encode(meta: RushSyncMetadata): String = json.encodeToString(meta)

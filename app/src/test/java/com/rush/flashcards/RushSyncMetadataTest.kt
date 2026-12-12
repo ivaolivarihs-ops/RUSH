@@ -15,6 +15,7 @@ import com.rush.flashcards.data.local.entity.ReviewRating
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Test
+import java.io.File
 
 class RushSyncMetadataTest {
 
@@ -126,6 +127,18 @@ class RushSyncMetadataTest {
         val encoded = RushSyncMetadata.encode(meta)
         assertThrows(IllegalArgumentException::class.java) {
             RushSyncMetadata.decode(encoded)
+        }
+    }
+
+    @Test
+    fun `streaming sha256Hex on file matches in-memory bytes across multiple chunks`() {
+        val data = ByteArray(150_000) { idx -> (idx % 251).toByte() }
+        val tmp = File.createTempFile("rush_sha_test", ".apkg")
+        try {
+            tmp.writeBytes(data)
+            assertEquals(RushSyncMetadata.sha256Hex(data), RushSyncMetadata.sha256Hex(tmp))
+        } finally {
+            tmp.delete()
         }
     }
 }

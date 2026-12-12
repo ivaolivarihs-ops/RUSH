@@ -499,6 +499,7 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     fun refreshGoogleDriveBackups() = driveCoordinator.refreshAvailableBackups()
     fun setGoogleDriveAutoSync(enabled: Boolean) = driveCoordinator.setAutoSyncEnabled(enabled)
     fun prepareGoogleDriveRestore(file: DriveBackupFile) = driveCoordinator.prepareRestoreFromDrive(file)
+    fun massImportFromGoogleDrive(files: List<DriveBackupFile>) = driveCoordinator.massImportApkgFiles(files)
     fun confirmGoogleDriveRestore(replaceExisting: Boolean) = driveCoordinator.confirmRestoreConflict(replaceExisting)
     fun cancelGoogleDriveRestore() = driveCoordinator.cancelRestoreConflict()
     fun createGoogleAccountChooserIntent() = driveCoordinator.createChooseAccountIntent()

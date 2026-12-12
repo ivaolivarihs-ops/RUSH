@@ -1,6 +1,7 @@
 package com.rush.flashcards.data.drive
 
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -9,24 +10,29 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
+import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import okio.BufferedSink
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.RandomAccessFile
 import java.net.URLEncoder
 import java.time.Instant
 import java.util.concurrent.TimeUnit
+import kotlin.math.min
 
 class GoogleDriveApiClient(
     private val client: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
-        .writeTimeout(120, TimeUnit.SECONDS)
+        .connectTimeout(25, TimeUnit.SECONDS)
+        .readTimeout(180, TimeUnit.SECONDS)
+        .writeTimeout(180, TimeUnit.SECONDS)
         .build(),
     private val json: Json = Json { ignoreUnknownKeys = true }
 ) {
@@ -34,6 +40,8 @@ class GoogleDriveApiClient(
         private const val DRIVE_API_BASE = "https://www.googleapis.com/drive/v3"
         private const val DRIVE_UPLOAD_BASE = "https://www.googleapis.com/upload/drive/v3"
         private const val FOLDER_MIME = "application/vnd.google-apps.folder"
+        private const val RESUMABLE_THRESHOLD_BYTES = 4L * 1024L * 1024L
+        private const val RESUMABLE_CHUNK_BYTES = 8 * 1024 * 1024 // 8 MiB (multiple of 256 KiB)
         private val JSON_MEDIA_TYPE = "application/json; charset=UTF-8".toMediaType()
         private val OCTET_MEDIA_TYPE = "application/octet-stream".toMediaType()
     }
@@ -67,26 +75,38 @@ class GoogleDriveApiClient(
 
     fun listBackupFiles(folderId: String, accessToken: String): List<DriveBackupFile> {
         val query = "'$folderId' in parents and trashed = false"
-        val url = "$DRIVE_API_BASE/files" +
-            "?q=${encode(query)}" +
-            "&fields=${encode("files(id,name,mimeType,size,modifiedTime,md5Checksum)")}" +
-            "&orderBy=${encode("modifiedTime desc")}" +
-            "&pageSize=100" +
-            "&supportsAllDrives=true&includeItemsFromAllDrives=true"
+        val allObjects = mutableListOf<JsonObject>()
+        var pageToken: String? = null
 
-        val request = Request.Builder()
-            .url(url)
-            .header("Authorization", "Bearer $accessToken")
-            .get()
-            .build()
+        do {
+            val urlBuilder = StringBuilder("$DRIVE_API_BASE/files")
+                .append("?q=").append(encode(query))
+                .append("&fields=").append(encode("nextPageToken,files(id,name,mimeType,size,modifiedTime,md5Checksum)"))
+                .append("&orderBy=").append(encode("modifiedTime desc"))
+                .append("&pageSize=200")
+                .append("&supportsAllDrives=true&includeItemsFromAllDrives=true")
+            if (!pageToken.isNullOrBlank()) {
+                urlBuilder.append("&pageToken=").append(encode(pageToken))
+            }
 
-        val body = executeForString(request)
-        val root = json.parseToJsonElement(body).jsonObject
-        val filesArr = root["files"]?.jsonArray ?: return emptyList()
+            val request = Request.Builder()
+                .url(urlBuilder.toString())
+                .header("Authorization", "Bearer $accessToken")
+                .get()
+                .build()
+
+            val body = executeForString(request)
+            val root = json.parseToJsonElement(body).jsonObject
+            root["files"]?.jsonArray?.forEach { el ->
+                allObjects.add(el.jsonObject)
+            }
+            pageToken = root["nextPageToken"]?.jsonPrimitive?.contentOrNull
+        } while (!pageToken.isNullOrBlank())
+
+        if (allObjects.isEmpty()) return emptyList()
 
         val metaFileIdsByName = mutableMapOf<String, String>()
-        filesArr.forEach { el ->
-            val obj = el.jsonObject
+        allObjects.forEach { obj ->
             val id = obj["id"]?.jsonPrimitive?.contentOrNull ?: return@forEach
             val name = obj["name"]?.jsonPrimitive?.contentOrNull ?: return@forEach
             if (name.lowercase().endsWith(RushSyncMetadata.COMPANION_SUFFIX)) {
@@ -94,8 +114,7 @@ class GoogleDriveApiClient(
             }
         }
 
-        return filesArr.mapNotNull { el ->
-            val obj = el.jsonObject
+        return allObjects.mapNotNull { obj ->
             val id = obj["id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
             val name = obj["name"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
             if (!name.lowercase().endsWith(".apkg")) return@mapNotNull null
@@ -119,28 +138,34 @@ class GoogleDriveApiClient(
 
     fun listCompanionMetaFiles(folderId: String, accessToken: String): Map<String, String> {
         val query = "'$folderId' in parents and trashed = false"
-        val url = "$DRIVE_API_BASE/files" +
-            "?q=${encode(query)}" +
-            "&fields=${encode("files(id,name)")}" +
-            "&pageSize=100" +
-            "&supportsAllDrives=true&includeItemsFromAllDrives=true"
-        val request = Request.Builder()
-            .url(url)
-            .header("Authorization", "Bearer $accessToken")
-            .get()
-            .build()
-        val body = executeForString(request)
-        val root = json.parseToJsonElement(body).jsonObject
-        val filesArr = root["files"]?.jsonArray ?: return emptyMap()
         val map = mutableMapOf<String, String>()
-        filesArr.forEach { el ->
-            val obj = el.jsonObject
-            val id = obj["id"]?.jsonPrimitive?.contentOrNull ?: return@forEach
-            val name = obj["name"]?.jsonPrimitive?.contentOrNull ?: return@forEach
-            if (name.lowercase().endsWith(RushSyncMetadata.COMPANION_SUFFIX)) {
-                map[name] = id
+        var pageToken: String? = null
+        do {
+            val urlBuilder = StringBuilder("$DRIVE_API_BASE/files")
+                .append("?q=").append(encode(query))
+                .append("&fields=").append(encode("nextPageToken,files(id,name)"))
+                .append("&pageSize=200")
+                .append("&supportsAllDrives=true&includeItemsFromAllDrives=true")
+            if (!pageToken.isNullOrBlank()) {
+                urlBuilder.append("&pageToken=").append(encode(pageToken))
             }
-        }
+            val request = Request.Builder()
+                .url(urlBuilder.toString())
+                .header("Authorization", "Bearer $accessToken")
+                .get()
+                .build()
+            val body = executeForString(request)
+            val root = json.parseToJsonElement(body).jsonObject
+            root["files"]?.jsonArray?.forEach { el ->
+                val obj = el.jsonObject
+                val id = obj["id"]?.jsonPrimitive?.contentOrNull ?: return@forEach
+                val name = obj["name"]?.jsonPrimitive?.contentOrNull ?: return@forEach
+                if (name.lowercase().endsWith(RushSyncMetadata.COMPANION_SUFFIX)) {
+                    map[name] = id
+                }
+            }
+            pageToken = root["nextPageToken"]?.jsonPrimitive?.contentOrNull
+        } while (!pageToken.isNullOrBlank())
         return map
     }
 
@@ -164,33 +189,46 @@ class GoogleDriveApiClient(
         }
 
         val bodyMediaType = if (mediaType.contains("json")) JSON_MEDIA_TYPE else OCTET_MEDIA_TYPE
-        val multipart = MultipartBody.Builder()
-            .setType("multipart/related".toMediaType())
-            .addPart(metadataJson.toRequestBody(JSON_MEDIA_TYPE))
-            .addPart(localFile.asRequestBody(bodyMediaType))
-            .build()
+        val fileLength = localFile.length()
 
-        val fields = encode("id,name,size,modifiedTime,md5Checksum")
-        val reqBuilder = Request.Builder()
-            .header("Authorization", "Bearer $accessToken")
-
-        val request = if (existingFileId == null) {
-            reqBuilder
-                .url("$DRIVE_UPLOAD_BASE/files?uploadType=multipart&fields=$fields&supportsAllDrives=true")
-                .post(multipart)
-                .build()
+        val responseBody = if (fileLength > RESUMABLE_THRESHOLD_BYTES) {
+            uploadResumable(
+                existingFileId = existingFileId,
+                metadataJson = metadataJson,
+                localFile = localFile,
+                fileLength = fileLength,
+                contentType = bodyMediaType,
+                accessToken = accessToken
+            )
         } else {
-            reqBuilder
-                .url("$DRIVE_UPLOAD_BASE/files/${encode(existingFileId)}?uploadType=multipart&fields=$fields&supportsAllDrives=true")
-                .patch(multipart)
+            val multipart = MultipartBody.Builder()
+                .setType("multipart/related".toMediaType())
+                .addPart(metadataJson.toRequestBody(JSON_MEDIA_TYPE))
+                .addPart(localFile.asRequestBody(bodyMediaType))
                 .build()
+
+            val fields = encode("id,name,size,modifiedTime,md5Checksum")
+            val reqBuilder = Request.Builder()
+                .header("Authorization", "Bearer $accessToken")
+
+            val request = if (existingFileId == null) {
+                reqBuilder
+                    .url("$DRIVE_UPLOAD_BASE/files?uploadType=multipart&fields=$fields&supportsAllDrives=true")
+                    .post(multipart)
+                    .build()
+            } else {
+                reqBuilder
+                    .url("$DRIVE_UPLOAD_BASE/files/${encode(existingFileId)}?uploadType=multipart&fields=$fields&supportsAllDrives=true")
+                    .patch(multipart)
+                    .build()
+            }
+            executeForString(request)
         }
 
-        val body = executeForString(request)
-        val obj = json.parseToJsonElement(body).jsonObject
+        val obj = json.parseToJsonElement(responseBody).jsonObject
         val id = obj["id"]?.jsonPrimitive?.contentOrNull ?: existingFileId.orEmpty()
         val name = obj["name"]?.jsonPrimitive?.contentOrNull ?: fileName
-        val size = obj["size"]?.jsonPrimitive?.contentOrNull?.toLongOrNull() ?: localFile.length()
+        val size = obj["size"]?.jsonPrimitive?.contentOrNull?.toLongOrNull() ?: fileLength
         val modStr = obj["modifiedTime"]?.jsonPrimitive?.contentOrNull
         val modMs = modStr?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() }
             ?: System.currentTimeMillis()
@@ -203,6 +241,108 @@ class GoogleDriveApiClient(
             modifiedAtMs = modMs,
             md5Checksum = md5
         )
+    }
+
+    private fun uploadResumable(
+        existingFileId: String?,
+        metadataJson: String,
+        localFile: File,
+        fileLength: Long,
+        contentType: MediaType,
+        accessToken: String
+    ): String {
+        val fields = encode("id,name,size,modifiedTime,md5Checksum")
+        val initUrl = if (existingFileId == null) {
+            "$DRIVE_UPLOAD_BASE/files?uploadType=resumable&fields=$fields&supportsAllDrives=true"
+        } else {
+            "$DRIVE_UPLOAD_BASE/files/${encode(existingFileId)}?uploadType=resumable&fields=$fields&supportsAllDrives=true"
+        }
+        val initBuilder = Request.Builder()
+            .url(initUrl)
+            .header("Authorization", "Bearer $accessToken")
+            .header("X-Upload-Content-Type", contentType.toString())
+            .header("X-Upload-Content-Length", fileLength.toString())
+        val initBody = metadataJson.toRequestBody(JSON_MEDIA_TYPE)
+        val initRequest = if (existingFileId == null) {
+            initBuilder.post(initBody).build()
+        } else {
+            initBuilder.patch(initBody).build()
+        }
+
+        val sessionUri: String = try {
+            client.newCall(initRequest).execute().use { response ->
+                val raw = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    val detail = extractErrorMessage(raw).ifBlank { response.message }
+                    mapHttpErrorIfNeeded(response.code, detail)
+                }
+                response.header("Location")
+                    ?: throw DriveApiException.ApiError("Google Drive did not return a resumable upload session URI.")
+            }
+        } catch (e: DriveApiException) {
+            throw e
+        } catch (e: IOException) {
+            throw DriveApiException.Network("Network error starting resumable upload: ${e.localizedMessage}", e)
+        }
+
+        var offset = 0L
+        while (offset < fileLength) {
+            val chunkSize = min(RESUMABLE_CHUNK_BYTES.toLong(), fileLength - offset).toInt()
+            val rangeEnd = offset + chunkSize - 1L
+            val chunkBody = object : RequestBody() {
+                override fun contentType(): MediaType = contentType
+                override fun contentLength(): Long = chunkSize.toLong()
+                override fun writeTo(sink: BufferedSink) {
+                    val buf = ByteArray(65_536)
+                    RandomAccessFile(localFile, "r").use { raf ->
+                        raf.seek(offset)
+                        var remaining = chunkSize
+                        while (remaining > 0) {
+                            val toRead = min(buf.size, remaining)
+                            val read = raf.read(buf, 0, toRead)
+                            if (read <= 0) break
+                            sink.write(buf, 0, read)
+                            remaining -= read
+                        }
+                    }
+                }
+            }
+
+            val putReq = Request.Builder()
+                .url(sessionUri)
+                .header("Content-Range", "bytes $offset-$rangeEnd/$fileLength")
+                .put(chunkBody)
+                .build()
+
+            try {
+                client.newCall(putReq).execute().use { response ->
+                    val raw = response.body?.string().orEmpty()
+                    when (response.code) {
+                        308 -> {
+                            val rangeHeader = response.header("Range")
+                            val serverAckEnd = rangeHeader
+                                ?.substringAfter("bytes=", "")
+                                ?.substringAfter("-", "")
+                                ?.toLongOrNull()
+                            offset = if (serverAckEnd != null) serverAckEnd + 1L else offset + chunkSize
+                        }
+                        in 200..299 -> {
+                            return raw
+                        }
+                        else -> {
+                            val detail = extractErrorMessage(raw).ifBlank { response.message }
+                            mapHttpErrorIfNeeded(response.code, detail)
+                        }
+                    }
+                }
+            } catch (e: DriveApiException) {
+                throw e
+            } catch (e: IOException) {
+                throw DriveApiException.Network("Network error during resumable upload: ${e.localizedMessage}", e)
+            }
+        }
+
+        throw DriveApiException.ApiError("Resumable upload ended without completion metadata from Google Drive.")
     }
 
     fun downloadFile(fileId: String, destFile: File, accessToken: String): File {
@@ -220,7 +360,7 @@ class GoogleDriveApiClient(
                 val body = response.body ?: throw DriveApiException.ApiError("Empty response body from Google Drive")
                 FileOutputStream(tempFile).use { fos ->
                     body.byteStream().use { input ->
-                        input.copyTo(fos)
+                        input.copyTo(fos, bufferSize = 65_536)
                     }
                 }
             }

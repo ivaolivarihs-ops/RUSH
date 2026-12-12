@@ -774,6 +774,106 @@ class GoogleDriveBackupCoordinator(
         }
     }
 
+    fun massImportApkgFiles(
+        files: List<DriveBackupFile>,
+        includeProgress: Boolean = true
+    ) {
+        if (files.isEmpty()) {
+            _events.value = "Select at least one .apkg file to import."
+            return
+        }
+        scope.launch {
+            if (!checkCurrentlyOnline()) {
+                _events.value = "Internet connection required to import APKG files from Google Drive."
+                return@launch
+            }
+            syncMutex.withLock {
+                val importDir = File(cacheDir, "gdrive_mass_import").apply { mkdirs() }
+                var totalDecks = 0
+                var totalCards = 0
+                var totalReviews = 0
+                var filesImported = 0
+                val failedFiles = mutableListOf<String>()
+
+                try {
+                    files.forEachIndexed { index, file ->
+                        _status.update {
+                            it.copy(
+                                isRestoring = true,
+                                lastSyncError = null,
+                                syncState = SyncState.SYNCING,
+                                statusText = "Importing ${index + 1}/${files.size}: ${file.name}..."
+                            )
+                        }
+                        val localApkg = File(importDir, "import_${index}_${file.name}")
+                        try {
+                            withDriveToken(_status.value.accountName) { token ->
+                                apiClient.downloadFile(file.id, localApkg, token)
+                            }
+                            val summary = java.io.BufferedInputStream(
+                                java.io.FileInputStream(localApkg),
+                                65_536
+                            ).use { bis ->
+                                repo.importApkg(bis, includeProgress = includeProgress)
+                            }
+                            totalDecks += summary.decksAdded
+                            totalCards += summary.cardsAdded
+                            totalReviews += summary.reviewsImported
+                            filesImported++
+                        } catch (e: Exception) {
+                            failedFiles.add("${file.name}: ${e.localizedMessage ?: "failed"}")
+                        } finally {
+                            localApkg.delete()
+                        }
+                    }
+                } finally {
+                    importDir.deleteRecursively()
+                }
+
+                if (filesImported > 0) {
+                    repo.setSetting(KEY_PENDING_CHANGES, "true")
+                }
+
+                val hasErrors = failedFiles.isNotEmpty()
+                val errSummary = if (hasErrors) failedFiles.joinToString("; ") else null
+                _status.update { cur ->
+                    val nextPending = cur.hasPendingChanges || filesImported > 0
+                    cur.copy(
+                        isRestoring = false,
+                        hasPendingChanges = nextPending,
+                        lastSyncError = if (filesImported == 0) errSummary else null,
+                        syncState = computeSyncState(
+                            cur.isConnected,
+                            cur.isOnline,
+                            false,
+                            nextPending,
+                            if (filesImported == 0) errSummary else null,
+                            cur.lastSyncedAt
+                        ),
+                        statusText = computeStatusText(
+                            cur.isConnected,
+                            cur.isOnline,
+                            false,
+                            nextPending,
+                            if (filesImported == 0) errSummary else null,
+                            cur.lastSyncedAt
+                        )
+                    )
+                }
+
+                _events.value = if (hasErrors) {
+                    "Imported $filesImported/${files.size} APKG(s) ($totalDecks decks, $totalCards cards). Failed: ${failedFiles.first()}"
+                } else {
+                    "Mass import complete: $totalDecks deck(s), $totalCards card(s), $totalReviews review(s) from $filesImported APKG file(s)"
+                }
+
+                if (filesImported > 0 && _status.value.autoSyncEnabled && _status.value.isConnected && _status.value.isOnline) {
+                    notifyLocalDataChanged()
+                }
+            }
+        }
+    }
+
     private fun checkCurrentlyOnline(): Boolean {
         return runCatching {
             val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager

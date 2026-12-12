@@ -1060,7 +1060,7 @@ class RushRepository(
         val historyByCard = reviewHistory.groupBy { it.cardId }
 
         val tempApkg = File(targetApkgFile.parentFile ?: dir, "${targetApkgFile.name}.tmp")
-        FileOutputStream(tempApkg).use { fos ->
+        java.io.BufferedOutputStream(FileOutputStream(tempApkg), 65_536).use { fos ->
             apkgManager.exportToApkg(
                 decks = decks,
                 cardsByDeck = cardsByDeck,
@@ -1073,7 +1073,7 @@ class RushRepository(
                 embeddedRushMetaJson = embeddedJson
             )
         }
-        val apkgSha = RushSyncMetadata.sha256Hex(tempApkg.readBytes())
+        val apkgSha = RushSyncMetadata.sha256Hex(tempApkg)
         if (targetApkgFile.exists()) targetApkgFile.delete()
         if (!tempApkg.renameTo(targetApkgFile)) {
             tempApkg.copyTo(targetApkgFile, overwrite = true)
@@ -1096,10 +1096,10 @@ class RushRepository(
         companionMetaFile: File?
     ): ValidatedApkgBackup {
         val dir = cacheDir ?: error("Cache directory unavailable")
-        val inspection = java.io.FileInputStream(apkgFile).use {
+        val inspection = java.io.BufferedInputStream(java.io.FileInputStream(apkgFile), 65_536).use {
             apkgManager.inspectApkgArchive(it, dir)
         }
-        val actualApkgSha = RushSyncMetadata.sha256Hex(apkgFile.readBytes())
+        val actualApkgSha = RushSyncMetadata.sha256Hex(apkgFile)
         val rushMeta = when {
             companionMetaFile != null && companionMetaFile.exists() -> {
                 val decoded = RushSyncMetadata.decode(companionMetaFile.readText(Charsets.UTF_8))
@@ -1130,13 +1130,13 @@ class RushRepository(
         val dir = cacheDir ?: error("Cache directory unavailable")
         if (rushMetadata != null) {
             imageStorage?.let { storage ->
-                java.io.FileInputStream(apkgFile).use {
+                java.io.BufferedInputStream(java.io.FileInputStream(apkgFile), 65_536).use {
                     apkgManager.extractNamedMediaToStorage(it, storage, dir)
                 }
             }
             return restoreFromRushSyncPayload(rushMetadata.payload, replaceExisting = replaceExisting)
         } else {
-            val summary = java.io.FileInputStream(apkgFile).use {
+            val summary = java.io.BufferedInputStream(java.io.FileInputStream(apkgFile), 65_536).use {
                 importApkg(it, includeProgress = true)
             }
             return ApkjRestoreSummary(

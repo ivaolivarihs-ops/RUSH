@@ -447,6 +447,7 @@ fun RushAppShell(vm: RushViewModel) {
                         onRefreshDriveBackups = vm::refreshGoogleDriveBackups,
                         onToggleAutoSync = vm::setGoogleDriveAutoSync,
                         onRestoreDriveFile = vm::prepareGoogleDriveRestore,
+                        onMassImportDriveFiles = vm::massImportFromGoogleDrive,
                         onConfirmRestoreConflict = vm::confirmGoogleDriveRestore,
                         onCancelRestoreConflict = vm::cancelGoogleDriveRestore
                     )
