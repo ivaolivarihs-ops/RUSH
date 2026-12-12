@@ -1,80 +1,377 @@
 package com.rush.flashcards.ui.screens
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.rush.flashcards.data.local.dao.DeckWithStats
+import com.rush.flashcards.data.local.entity.CardEntity
 import com.rush.flashcards.data.local.entity.CategoryEntity
 import com.rush.flashcards.domain.DeckOrganizer
 import com.rush.flashcards.ui.components.DeckCard
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+private enum class AllDecksTab {
+    DECKS,
+    RECENTLY_ADDED
+}
 
 @Composable
 fun AllDecksScreen(
     decks: List<DeckWithStats>,
     categories: List<CategoryEntity>,
+    recentlyAddedCards: List<CardEntity> = emptyList(),
     onCreateDeck: (String, String, String?) -> Unit,
     onOpenDeck: (String) -> Unit,
     onStudyDeck: (String) -> Unit,
-    onToggleFavorite: (String, Boolean) -> Unit
+    onToggleFavorite: (String, Boolean) -> Unit,
+    onMoveCardsToDeck: (List<String>, String) -> Unit = { _, _ -> },
+    onDeleteCards: (List<String>) -> Unit = {}
 ) {
+    var activeTab by remember { mutableStateOf(AllDecksTab.DECKS) }
     var showCreateDialog by remember { mutableStateOf(false) }
     var sortMode by remember { mutableStateOf(DeckOrganizer.DeckSortMode.PINNED_AND_FAVORITES) }
     val sortedDecks = remember(decks, sortMode) { DeckOrganizer.sortDecks(decks, sortMode) }
 
+    // Bulk selection state for Recently Added
+    var selectedCardIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var showMoveDialog by remember { mutableStateOf(false) }
+    var showDeleteDialog by remember { mutableStateOf(false) }
+
+    val deckMap = remember(decks) { decks.associate { it.deck.id to it.deck } }
+    val deckPathLabel: (String) -> String = remember(deckMap) {
+        { deckId ->
+            val chain = mutableListOf<String>()
+            var currentId: String? = deckId
+            val visited = HashSet<String>()
+            while (currentId != null && visited.add(currentId)) {
+                val d = deckMap[currentId] ?: break
+                chain.add(0, d.title)
+                currentId = d.parentDeckId
+            }
+            if (chain.isEmpty()) "Unknown Deck" else chain.joinToString(" / ")
+        }
+    }
+    val dateFormatter = remember { SimpleDateFormat("MMM d, yyyy • h:mm a", Locale.getDefault()) }
+
     Scaffold(
         floatingActionButton = {
-            FloatingActionButton(onClick = { showCreateDialog = true }) {
-                Icon(Icons.Filled.Add, contentDescription = "Create Deck")
+            if (activeTab == AllDecksTab.DECKS) {
+                FloatingActionButton(onClick = { showCreateDialog = true }) {
+                    Icon(Icons.Filled.Add, contentDescription = "Create Deck")
+                }
             }
         }
     ) { padding ->
         Column(modifier = Modifier.fillMaxSize().padding(padding)) {
+            // Top segmented toggle: Decks | Recently Added
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier
-                    .horizontalScroll(rememberScrollState())
+                    .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 8.dp)
             ) {
-                DeckOrganizer.DeckSortMode.entries.forEach { mode ->
-                    FilterChip(
-                        selected = sortMode == mode,
-                        onClick = { sortMode = mode },
-                        label = {
-                            Text(
-                                when (mode) {
-                                    DeckOrganizer.DeckSortMode.PINNED_AND_FAVORITES -> "Pinned"
-                                    DeckOrganizer.DeckSortMode.ALPHABETICAL -> "A-Z"
-                                    DeckOrganizer.DeckSortMode.RECENTLY_STUDIED -> "Recent"
-                                    DeckOrganizer.DeckSortMode.COMPLETION_DESC -> "Progress"
+                FilterChip(
+                    selected = activeTab == AllDecksTab.DECKS,
+                    onClick = { activeTab = AllDecksTab.DECKS },
+                    leadingIcon = { Icon(Icons.Filled.Style, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    label = { Text("Decks (${decks.size})") }
+                )
+                FilterChip(
+                    selected = activeTab == AllDecksTab.RECENTLY_ADDED,
+                    onClick = { activeTab = AllDecksTab.RECENTLY_ADDED },
+                    leadingIcon = { Icon(Icons.Filled.NewReleases, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    label = { Text("Recently Added (${recentlyAddedCards.size})") }
+                )
+            }
+
+            if (activeTab == AllDecksTab.DECKS) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                ) {
+                    DeckOrganizer.DeckSortMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = sortMode == mode,
+                            onClick = { sortMode = mode },
+                            label = {
+                                Text(
+                                    when (mode) {
+                                        DeckOrganizer.DeckSortMode.PINNED_AND_FAVORITES -> "Pinned"
+                                        DeckOrganizer.DeckSortMode.ALPHABETICAL -> "A-Z"
+                                        DeckOrganizer.DeckSortMode.RECENTLY_STUDIED -> "Recent"
+                                        DeckOrganizer.DeckSortMode.COMPLETION_DESC -> "Progress"
+                                    }
+                                )
+                            }
+                        )
+                    }
+                }
+                LazyColumn(
+                    contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    items(sortedDecks, key = { it.deck.id }) { item ->
+                        DeckCard(
+                            item = item,
+                            onOpenDeck = { onOpenDeck(item.deck.id) },
+                            onStudyDeck = { onStudyDeck(item.deck.id) },
+                            onToggleFavorite = { onToggleFavorite(item.deck.id, item.deck.isFavorite) }
+                        )
+                    }
+                }
+            } else {
+                // Recently Added tab with bulk selection & move/delete
+                if (recentlyAddedCards.isNotEmpty()) {
+                    Surface(
+                        tonalElevation = 2.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                        shape = MaterialTheme.shapes.medium
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                val allSelected = selectedCardIds.size == recentlyAddedCards.size && recentlyAddedCards.isNotEmpty()
+                                TextButton(
+                                    onClick = {
+                                        selectedCardIds = if (allSelected) emptySet()
+                                        else recentlyAddedCards.map { it.id }.toSet()
+                                    }
+                                ) {
+                                    Text(if (allSelected) "Clear" else "Select All")
                                 }
+                                if (selectedCardIds.isNotEmpty()) {
+                                    Text(
+                                        "${selectedCardIds.size} selected",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+                            if (selectedCardIds.isNotEmpty()) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    FilledTonalButton(
+                                        onClick = { showMoveDialog = true },
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                    ) {
+                                        Icon(Icons.Filled.DriveFileMove, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Move")
+                                    }
+                                    OutlinedButton(
+                                        onClick = { showDeleteDialog = true },
+                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                    ) {
+                                        Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Delete")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (recentlyAddedCards.isEmpty()) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.fillMaxSize().padding(32.dp)
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(
+                                Icons.Filled.Style,
+                                contentDescription = null,
+                                modifier = Modifier.size(48.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text("No flashcards yet", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                "Newly created or imported flashcards will appear here newest-first for easy organization.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                    )
-                }
-            }
-            LazyColumn(
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.fillMaxSize()
-            ) {
-                items(sortedDecks, key = { it.deck.id }) { item ->
-                    DeckCard(
-                        item = item,
-                        onOpenDeck = { onOpenDeck(item.deck.id) },
-                        onStudyDeck = { onStudyDeck(item.deck.id) },
-                        onToggleFavorite = { onToggleFavorite(item.deck.id, item.deck.isFavorite) }
-                    )
+                    }
+                } else {
+                    LazyColumn(
+                        contentPadding = PaddingValues(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        items(recentlyAddedCards, key = { it.id }) { card ->
+                            val isSelected = card.id in selectedCardIds
+                            ElevatedCard(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        selectedCardIds = if (isSelected) selectedCardIds - card.id else selectedCardIds + card.id
+                                    }
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.Top,
+                                    modifier = Modifier.padding(12.dp)
+                                ) {
+                                    Checkbox(
+                                        checked = isSelected,
+                                        onCheckedChange = { checked ->
+                                            selectedCardIds = if (checked) selectedCardIds + card.id else selectedCardIds - card.id
+                                        }
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Column(
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text(
+                                            card.front,
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            card.back,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Row(
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
+                                        ) {
+                                            AssistChip(
+                                                onClick = { onOpenDeck(card.deckId) },
+                                                label = {
+                                                    Text(
+                                                        deckPathLabel(card.deckId),
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                },
+                                                leadingIcon = {
+                                                    Icon(Icons.Filled.Folder, contentDescription = null, modifier = Modifier.size(14.dp))
+                                                }
+                                            )
+                                            Text(
+                                                dateFormatter.format(Date(card.createdAt)),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
+    }
+
+    if (showMoveDialog) {
+        var targetDeckId by remember { mutableStateOf<String?>(null) }
+        val sortedDestinations = remember(decks) {
+            decks.sortedBy { deckPathLabel(it.deck.id).lowercase() }
+        }
+        AlertDialog(
+            onDismissRequest = { showMoveDialog = false },
+            title = { Text("Move ${selectedCardIds.size} Card(s)") },
+            text = {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())
+                ) {
+                    Text(
+                        "Choose a destination deck or subdeck. Review history and scheduling will be preserved.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    sortedDestinations.forEach { d ->
+                        val label = deckPathLabel(d.deck.id)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { targetDeckId = d.deck.id }
+                                .padding(vertical = 4.dp)
+                        ) {
+                            RadioButton(
+                                selected = targetDeckId == d.deck.id,
+                                onClick = { targetDeckId = d.deck.id }
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                Text(
+                                    "${d.totalCards} card(s)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = targetDeckId != null,
+                    onClick = {
+                        targetDeckId?.let { dest ->
+                            onMoveCardsToDeck(selectedCardIds.toList(), dest)
+                            selectedCardIds = emptySet()
+                            showMoveDialog = false
+                        }
+                    }
+                ) { Text("Move") }
+            },
+            dismissButton = { TextButton(onClick = { showMoveDialog = false }) { Text("Cancel") } }
+        )
+    }
+
+    if (showDeleteDialog) {
+        AlertDialog(
+            onDismissRequest = { showDeleteDialog = false },
+            title = { Text("Delete ${selectedCardIds.size} Card(s)?") },
+            text = { Text("Selected flashcards will be moved to Trash. You can restore them later from Trash.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onDeleteCards(selectedCardIds.toList())
+                        selectedCardIds = emptySet()
+                        showDeleteDialog = false
+                    },
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                ) { Text("Delete") }
+            },
+            dismissButton = { TextButton(onClick = { showDeleteDialog = false }) { Text("Cancel") } }
+        )
     }
 
     if (showCreateDialog) {

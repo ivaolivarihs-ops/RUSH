@@ -12,6 +12,15 @@ data class CardSearchHit(
 
 @Dao
 interface CardDao {
+    @Query("SELECT * FROM cards WHERE deletedAt IS NULL ORDER BY createdAt DESC LIMIT :limit")
+    fun observeRecentlyAdded(limit: Int = 200): Flow<List<CardEntity>>
+
+    @Query("UPDATE cards SET deckId = :newDeckId, updatedAt = :updatedAt WHERE id IN (:cardIds)")
+    suspend fun moveCardsToDeck(cardIds: List<String>, newDeckId: String, updatedAt: Long = System.currentTimeMillis())
+
+    @Query("UPDATE cards SET deletedAt = :deletedAt WHERE id IN (:cardIds)")
+    suspend fun softDeleteCards(cardIds: List<String>, deletedAt: Long = System.currentTimeMillis())
+
     @Query("SELECT * FROM cards WHERE deletedAt IS NULL")
     fun observeAll(): Flow<List<CardEntity>>
 

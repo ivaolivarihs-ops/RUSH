@@ -26,6 +26,12 @@ interface ReviewHistoryDao {
     @Query("SELECT reviewedAt FROM review_history WHERE deletedAt IS NULL ORDER BY reviewedAt ASC")
     fun observeAllReviewedTimestamps(): Flow<List<Long>>
 
+    @Query("SELECT * FROM review_history WHERE deletedAt IS NULL ORDER BY reviewedAt ASC")
+    fun observeAllHistory(): Flow<List<ReviewHistoryEntity>>
+
+    @Query("UPDATE review_history SET deckId = :newDeckId WHERE cardId IN (:cardIds)")
+    suspend fun moveCardsToDeck(cardIds: List<String>, newDeckId: String)
+
     @Query("SELECT * FROM review_history WHERE deletedAt IS NULL")
     suspend fun getAllOnce(): List<ReviewHistoryEntity>
 

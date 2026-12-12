@@ -11,12 +11,15 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.rush.flashcards.data.backup.ApkjInspectResult
 import com.rush.flashcards.data.backup.ApkjPayload
 import com.rush.flashcards.data.importer.*
 import com.rush.flashcards.data.local.dao.DeckWithStats
 import com.rush.flashcards.data.local.entity.CategoryEntity
+import com.rush.flashcards.ui.QuizletBatchItemStatus
+import com.rush.flashcards.ui.QuizletBulkImportState
 import com.rush.flashcards.ui.components.QuizletWebViewDialog
 
 private enum class ImportTab(val label: String) {
@@ -33,11 +36,20 @@ fun ImportScreen(
     categories: List<CategoryEntity>,
     inspectedBackup: ApkjInspectResult?,
     quizletWebViewRequest: ImportResult.RequiresWebView?,
+    quizletBulkState: QuizletBulkImportState = QuizletBulkImportState(),
     bulkRawText: String,
     bulkParseResult: BulkParseResult?,
     onImportQuizletUrl: (String, String?) -> Unit,
     onQuizletWebViewExtracted: (String, String?) -> Unit,
     onDismissQuizletWebView: () -> Unit,
+    onValidateQuizletLinks: (String) -> Unit = {},
+    onToggleQuizletDraftSelected: (String, Boolean) -> Unit = { _, _ -> },
+    onRenameQuizletDraft: (String, String) -> Unit = { _, _ -> },
+    onSetQuizletBulkDestination: (String?) -> Unit = {},
+    onStartQuizletBulkImport: () -> Unit = {},
+    onClearQuizletBulk: () -> Unit = {},
+    onOpenQuizletWebViewForBlockedLink: (String, String?, String?) -> Unit = { _, _, _ -> },
+    onOpenDeck: (String) -> Unit = {},
     onPickAnyFile: () -> Unit,
     onParseBulkText: (String, BulkFormat, SeparatorOption, Int, Int, Int?, Boolean) -> Unit,
     onConfirmBulkImport: (String?, String, String?, Boolean) -> Unit,
@@ -47,8 +59,10 @@ fun ImportScreen(
     onCancelRestore: () -> Unit
 ) {
     var selectedTab by remember { mutableStateOf(ImportTab.QUIZLET) }
+    var isBulkQuizletMode by remember { mutableStateOf(false) }
     var quizletUrl by remember { mutableStateOf("") }
     var customDeckTitle by remember { mutableStateOf("") }
+    var quizletBulkText by remember { mutableStateOf("") }
 
     var pastedText by remember(bulkRawText) { mutableStateOf(bulkRawText) }
     var formatOverride by remember { mutableStateOf(BulkFormat.AUTO) }
@@ -60,6 +74,10 @@ fun ImportScreen(
     var targetDeckId by remember { mutableStateOf<String?>(null) }
     var newDeckTitle by remember { mutableStateOf("") }
     var selectedCatId by remember { mutableStateOf<String?>(null) }
+
+    val majorDecks = remember(allDecks) {
+        allDecks.filter { it.deck.isMainDeck || it.deck.parentDeckId == null }
+    }
 
     Column(
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -103,35 +121,266 @@ fun ImportScreen(
             ImportTab.QUIZLET -> {
                 ElevatedCard(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("Quizlet Link", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        OutlinedTextField(
-                            value = quizletUrl,
-                            onValueChange = { quizletUrl = it },
-                            label = { Text("Paste Quizlet URL") },
-                            placeholder = { Text("https://quizlet.com/...") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        OutlinedTextField(
-                            value = customDeckTitle,
-                            onValueChange = { customDeckTitle = it },
-                            label = { Text("Deck Title (optional)") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Button(
-                            onClick = { onImportQuizletUrl(quizletUrl, customDeckTitle.ifBlank { null }) },
-                            enabled = !isImporting && quizletUrl.isNotBlank(),
-                            modifier = Modifier.fillMaxWidth()
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            if (isImporting) {
-                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                                Spacer(Modifier.width(8.dp))
-                            } else {
+                            FilterChip(
+                                selected = !isBulkQuizletMode,
+                                onClick = { isBulkQuizletMode = false },
+                                label = { Text("Single Link") }
+                            )
+                            FilterChip(
+                                selected = isBulkQuizletMode,
+                                onClick = { isBulkQuizletMode = true },
+                                label = { Text("Multiple Links (Bulk)") }
+                            )
+                        }
+
+                        if (!isBulkQuizletMode) {
+                            Text("Quizlet Link", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            OutlinedTextField(
+                                value = quizletUrl,
+                                onValueChange = { quizletUrl = it },
+                                label = { Text("Paste Quizlet URL") },
+                                placeholder = { Text("https://quizlet.com/...") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            OutlinedTextField(
+                                value = customDeckTitle,
+                                onValueChange = { customDeckTitle = it },
+                                label = { Text("Deck Title (optional)") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Button(
+                                onClick = { onImportQuizletUrl(quizletUrl, customDeckTitle.ifBlank { null }) },
+                                enabled = !isImporting && quizletUrl.isNotBlank(),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                if (isImporting) {
+                                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                    Spacer(Modifier.width(8.dp))
+                                } else {
+                                    Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                }
+                                Text(if (isImporting) "Importing..." else "Import")
+                            }
+                        } else {
+                            Text("Bulk Quizlet Import", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Text(
+                                "Paste multiple Quizlet URLs (one per line). Each set becomes its own subdeck under your chosen Major Deck.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            OutlinedTextField(
+                                value = quizletBulkText,
+                                onValueChange = { quizletBulkText = it },
+                                label = { Text("Quizlet URLs (one per line)") },
+                                placeholder = { Text("https://quizlet.com/123456/...\nhttps://quizlet.com/789012/...") },
+                                minLines = 4,
+                                maxLines = 10,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                Button(
+                                    onClick = { onValidateQuizletLinks(quizletBulkText) },
+                                    enabled = quizletBulkText.isNotBlank() && !quizletBulkState.isRunning,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(Icons.Filled.FactCheck, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Validate Links")
+                                }
+                                if (quizletBulkState.drafts.isNotEmpty() || quizletBulkState.results.isNotEmpty()) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            quizletBulkText = ""
+                                            onClearQuizletBulk()
+                                        },
+                                        enabled = !quizletBulkState.isRunning
+                                    ) {
+                                        Text("Clear")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (isBulkQuizletMode && quizletBulkState.drafts.isNotEmpty()) {
+                    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text(
+                                "Validated Sets (${quizletBulkState.drafts.size})",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text("Destination Major Deck", style = MaterialTheme.typography.labelLarge)
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                            ) {
+                                FilterChip(
+                                    selected = quizletBulkState.destinationMainDeckId == null,
+                                    onClick = { onSetQuizletBulkDestination(null) },
+                                    label = { Text("Top-Level (Separate Decks)") }
+                                )
+                                majorDecks.forEach { d ->
+                                    FilterChip(
+                                        selected = quizletBulkState.destinationMainDeckId == d.deck.id,
+                                        onClick = { onSetQuizletBulkDestination(d.deck.id) },
+                                        label = { Text(d.deck.title) }
+                                    )
+                                }
+                            }
+
+                            HorizontalDivider()
+
+                            quizletBulkState.drafts.forEach { draft ->
+                                Surface(
+                                    tonalElevation = 1.dp,
+                                    shape = MaterialTheme.shapes.small,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.padding(10.dp)
+                                    ) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Checkbox(
+                                                checked = draft.selected,
+                                                enabled = draft.isValid && !quizletBulkState.isRunning,
+                                                onCheckedChange = { checked ->
+                                                    onToggleQuizletDraftSelected(draft.id, checked)
+                                                }
+                                            )
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    draft.url,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                                val badgeText = when {
+                                                    !draft.isValid -> "Invalid Quizlet URL"
+                                                    draft.isDuplicateInBatch -> "Duplicate link in batch"
+                                                    draft.existingDeckTitle != null -> "Already imported as '${draft.existingDeckTitle}'"
+                                                    else -> "Ready • Set #${draft.setId ?: ""}"
+                                                }
+                                                val badgeColor = when {
+                                                    !draft.isValid -> MaterialTheme.colorScheme.error
+                                                    draft.isDuplicateInBatch || draft.existingDeckTitle != null -> MaterialTheme.colorScheme.tertiary
+                                                    else -> MaterialTheme.colorScheme.primary
+                                                }
+                                                Text(badgeText, style = MaterialTheme.typography.labelSmall, color = badgeColor)
+                                            }
+                                        }
+                                        if (draft.isValid) {
+                                            OutlinedTextField(
+                                                value = draft.subdeckTitle,
+                                                onValueChange = { onRenameQuizletDraft(draft.id, it) },
+                                                label = { Text("Subdeck Title") },
+                                                singleLine = true,
+                                                enabled = !quizletBulkState.isRunning,
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (quizletBulkState.isRunning) {
+                                val progress = if (quizletBulkState.totalToImport > 0) {
+                                    quizletBulkState.currentIndex.toFloat() / quizletBulkState.totalToImport.toFloat()
+                                } else 0f
+                                LinearProgressIndicator(
+                                    progress = { progress },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Text(
+                                    "Importing ${quizletBulkState.currentIndex} of ${quizletBulkState.totalToImport}: ${quizletBulkState.currentTitle}",
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                            }
+
+                            val selectedCount = quizletBulkState.drafts.count { it.selected }
+                            Button(
+                                onClick = onStartQuizletBulkImport,
+                                enabled = selectedCount > 0 && !quizletBulkState.isRunning,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
                                 Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(8.dp))
+                                Text(
+                                    if (quizletBulkState.isRunning) "Importing..."
+                                    else "Import $selectedCount Selected Set(s)"
+                                )
                             }
-                            Text(if (isImporting) "Importing..." else "Import")
+                        }
+                    }
+                }
+
+                if (isBulkQuizletMode && quizletBulkState.results.isNotEmpty()) {
+                    val okCount = quizletBulkState.results.count { it.status == QuizletBatchItemStatus.SUCCESS }
+                    val authCount = quizletBulkState.results.count { it.status == QuizletBatchItemStatus.AUTH_REQUIRED }
+                    val failCount = quizletBulkState.results.count { it.status == QuizletBatchItemStatus.FAILED }
+                    val dupCount = quizletBulkState.results.count { it.status == QuizletBatchItemStatus.SKIPPED_DUPLICATE }
+
+                    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Import Results", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Text(
+                                "$okCount imported • $authCount browser check • $failCount failed • $dupCount skipped duplicate",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            HorizontalDivider()
+                            quizletBulkState.results.forEach { res ->
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
+                                ) {
+                                    val icon = when (res.status) {
+                                        QuizletBatchItemStatus.SUCCESS -> Icons.Filled.CheckCircle
+                                        QuizletBatchItemStatus.AUTH_REQUIRED -> Icons.Filled.Language
+                                        QuizletBatchItemStatus.FAILED -> Icons.Filled.Error
+                                        QuizletBatchItemStatus.SKIPPED_DUPLICATE -> Icons.Filled.ContentCopy
+                                    }
+                                    val tint = when (res.status) {
+                                        QuizletBatchItemStatus.SUCCESS -> MaterialTheme.colorScheme.primary
+                                        QuizletBatchItemStatus.AUTH_REQUIRED -> MaterialTheme.colorScheme.tertiary
+                                        QuizletBatchItemStatus.FAILED -> MaterialTheme.colorScheme.error
+                                        QuizletBatchItemStatus.SKIPPED_DUPLICATE -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
+                                    Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(res.subdeckTitle, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                        Text(res.message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    if (res.status == QuizletBatchItemStatus.SUCCESS && res.createdDeckId != null) {
+                                        TextButton(onClick = { onOpenDeck(res.createdDeckId) }) {
+                                            Text("Open")
+                                        }
+                                    } else if (res.status == QuizletBatchItemStatus.AUTH_REQUIRED) {
+                                        TextButton(
+                                            onClick = {
+                                                onOpenQuizletWebViewForBlockedLink(
+                                                    res.url,
+                                                    res.subdeckTitle,
+                                                    quizletBulkState.destinationMainDeckId
+                                                )
+                                            }
+                                        ) {
+                                            Text("Browser")
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -385,7 +634,12 @@ fun ImportScreen(
         QuizletWebViewDialog(
             url = req.url,
             setId = req.setId,
-            onExtractedJson = { payload -> onQuizletWebViewExtracted(payload, customDeckTitle.ifBlank { null }) },
+            onExtractedJson = { payload ->
+                onQuizletWebViewExtracted(
+                    payload,
+                    req.fallbackTitle.ifBlank { customDeckTitle.ifBlank { null } }
+                )
+            },
             onDismiss = onDismissQuizletWebView
         )
     }

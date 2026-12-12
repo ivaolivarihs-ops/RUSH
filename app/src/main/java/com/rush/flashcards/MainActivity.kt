@@ -65,6 +65,9 @@ fun RushAppShell(vm: RushViewModel) {
     val categories by vm.categories.collectAsState()
     val imagesByCard by vm.allCardImages.collectAsState()
     val history by vm.recentHistory.collectAsState()
+    val allHistory by vm.allHistory.collectAsState()
+    val recentlyAddedCards by vm.recentlyAddedCards.collectAsState()
+    val quizletBulkState by vm.quizletBulkState.collectAsState()
     val heatmapCounts by vm.heatmapCounts.collectAsState()
     val totalReviews by vm.totalReviews.collectAsState()
     val knownReviews by vm.knownReviews.collectAsState()
@@ -264,6 +267,7 @@ fun RushAppShell(vm: RushViewModel) {
                     AllDecksScreen(
                         decks = allDecks,
                         categories = categories,
+                        recentlyAddedCards = recentlyAddedCards,
                         onCreateDeck = { title, desc, catId -> vm.createDeck(title, desc, catId) },
                         onOpenDeck = { navController.navigate(RushRoutes.deckDetail(it)) },
                         onStudyDeck = { id ->
@@ -274,7 +278,9 @@ fun RushAppShell(vm: RushViewModel) {
                                 navController.navigate(RushRoutes.reviewer(id))
                             }
                         },
-                        onToggleFavorite = vm::toggleDeckFavorite
+                        onToggleFavorite = vm::toggleDeckFavorite,
+                        onMoveCardsToDeck = vm::moveCardsToDeck,
+                        onDeleteCards = vm::softDeleteCards
                     )
                 }
                 composable(RushRoutes.CATEGORIES) {
@@ -329,6 +335,9 @@ fun RushAppShell(vm: RushViewModel) {
                 composable(RushRoutes.HISTORY) {
                     LearningHistoryScreen(
                         history = history,
+                        allHistory = allHistory,
+                        allDecks = allDecks,
+                        allCards = allCards,
                         heatmapCounts = heatmapCounts,
                         totalCardsCount = allCards.size,
                         totalReviews = totalReviews,
@@ -342,6 +351,7 @@ fun RushAppShell(vm: RushViewModel) {
                         categories = categories,
                         inspectedBackup = inspectedBackup,
                         quizletWebViewRequest = quizletWebViewRequest,
+                        quizletBulkState = quizletBulkState,
                         bulkRawText = bulkRawText,
                         bulkParseResult = bulkParseResult,
                         onImportQuizletUrl = { url, customTitle ->
@@ -355,6 +365,14 @@ fun RushAppShell(vm: RushViewModel) {
                             }
                         },
                         onDismissQuizletWebView = vm::dismissQuizletWebView,
+                        onValidateQuizletLinks = vm::validateQuizletLinks,
+                        onToggleQuizletDraftSelected = vm::toggleQuizletDraftSelected,
+                        onRenameQuizletDraft = vm::renameQuizletDraft,
+                        onSetQuizletBulkDestination = vm::setQuizletBulkDestination,
+                        onStartQuizletBulkImport = vm::startQuizletBulkImport,
+                        onClearQuizletBulk = vm::clearQuizletBulkState,
+                        onOpenQuizletWebViewForBlockedLink = vm::openQuizletWebViewForBlockedLink,
+                        onOpenDeck = { deckId -> navController.navigate(RushRoutes.deckDetail(deckId)) },
                         onPickAnyFile = { importFileLauncher.launch(arrayOf("*/*")) },
                         onParseBulkText = { text, fmt, sep, fCol, bCol, nCol, header ->
                             vm.parseBulkText(text, null, fmt, sep, fCol, bCol, nCol, header)
@@ -498,10 +516,14 @@ fun RushAppShell(vm: RushViewModel) {
                 composable(RushRoutes.REVIEWER) { entry ->
                     val deckId = entry.arguments?.getString("deckId") ?: return@composable
                     val rawCards by vm.observeCards(deckId).collectAsState(initial = emptyList())
-                    val queue = remember(rawCards.size) { vm.buildQueue(rawCards) }
+                    var refreshTick by remember { mutableIntStateOf(0) }
+                    val queue = remember(rawCards, refreshTick) { vm.buildQueue(rawCards) }
+                    val nextDueAtMs = remember(rawCards, refreshTick) { vm.nextDueTimestamp(rawCards) }
                     ReviewerScreen(
                         cards = queue,
                         mode = StudyMode.RECALL,
+                        nextDueAtMs = nextDueAtMs,
+                        onRefreshDue = { refreshTick++ },
                         imagesByCard = imagesByCard,
                         imageFileProvider = vm::getImageFile,
                         previewProvider = vm::previewIntervals,
@@ -517,17 +539,24 @@ fun RushAppShell(vm: RushViewModel) {
                 }
                 composable(RushRoutes.REVIEW_MAIN_DECK) { entry ->
                     val mainDeckId = entry.arguments?.getString("deckId") ?: return@composable
-                    val queue by produceState<List<CardEntity>?>(initialValue = null, key1 = mainDeckId) {
-                        value = vm.loadCombinedMainDeckQueue(mainDeckId)
+                    var refreshTick by remember { mutableIntStateOf(0) }
+                    val queueResult by produceState<Pair<List<CardEntity>, Long?>?>(
+                        initialValue = null,
+                        key1 = mainDeckId,
+                        key2 = refreshTick
+                    ) {
+                        value = vm.loadCombinedMainDeckQueueWithNextDue(mainDeckId)
                     }
-                    if (queue == null) {
+                    if (queueResult == null) {
                         Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
                             CircularProgressIndicator()
                         }
                     } else {
                         ReviewerScreen(
-                            cards = queue!!,
+                            cards = queueResult!!.first,
                             mode = StudyMode.RECALL,
+                            nextDueAtMs = queueResult!!.second,
+                            onRefreshDue = { refreshTick++ },
                             imagesByCard = imagesByCard,
                             imageFileProvider = vm::getImageFile,
                             previewProvider = vm::previewIntervals,
@@ -573,10 +602,15 @@ fun RushAppShell(vm: RushViewModel) {
                 }
                 composable(RushRoutes.REVIEW_FAVORITES) {
                     val favHits by vm.observeFavoriteCards("").collectAsState(initial = emptyList())
-                    val favCards = remember(favHits.size) { favHits.map { it.card } }
+                    var refreshTick by remember { mutableIntStateOf(0) }
+                    val allFavCards = remember(favHits) { favHits.map { it.card } }
+                    val favCards = remember(allFavCards, refreshTick) { vm.buildQueue(allFavCards) }
+                    val nextDueAtMs = remember(allFavCards, refreshTick) { vm.nextDueTimestamp(allFavCards) }
                     ReviewerScreen(
                         cards = favCards,
                         mode = StudyMode.RECALL,
+                        nextDueAtMs = nextDueAtMs,
+                        onRefreshDue = { refreshTick++ },
                         imagesByCard = imagesByCard,
                         imageFileProvider = vm::getImageFile,
                         previewProvider = vm::previewIntervals,

@@ -57,13 +57,22 @@ object DeckOrganizer {
         }
     }
 
+    fun isCardDueForRecall(card: CardEntity, nowMs: Long = System.currentTimeMillis()): Boolean {
+        return (card.status == CardStatus.NEW && card.dueAt == null) ||
+            (card.dueAt != null && card.dueAt <= nowMs)
+    }
+
+    fun nextDueTimestamp(cards: List<CardEntity>, nowMs: Long = System.currentTimeMillis()): Long? {
+        return cards.mapNotNull { it.dueAt }
+            .filter { it > nowMs }
+            .minOrNull()
+    }
+
     fun buildStudyQueue(cards: List<CardEntity>, nowMs: Long = System.currentTimeMillis()): List<CardEntity> {
         val due = cards.filter { it.dueAt != null && it.dueAt <= nowMs }.sortedBy { it.dueAt }
         val newCards = cards.filter { it.status == CardStatus.NEW && it.dueAt == null }
-        val later = cards.filter { it.status != CardStatus.NEW && (it.dueAt == null || it.dueAt > nowMs) }
-            .sortedBy { it.dueAt ?: Long.MAX_VALUE }
         val seen = HashSet<String>()
-        return (due + newCards + later).filter { seen.add(it.id) }
+        return (due + newCards).filter { seen.add(it.id) }
     }
 
     /**
@@ -147,12 +156,11 @@ object DeckOrganizer {
         val buckets = cardsBySubdeck.values
             .filter { it.isNotEmpty() }
             .map { subCards ->
-                val dueAndNew = subCards.filter { it.dueAt == null || it.dueAt <= nowMs || it.status == CardStatus.NEW }
-                    .shuffled(random)
-                val later = subCards.filter { it.dueAt != null && it.dueAt > nowMs && it.status != CardStatus.NEW }
-                    .shuffled(random)
-                ArrayDeque(dueAndNew + later)
+                val dueAndNew = subCards.filter { isCardDueForRecall(it, nowMs) }
+                    .sortedBy { it.dueAt ?: Long.MAX_VALUE }
+                ArrayDeque(dueAndNew)
             }
+            .filter { it.isNotEmpty() }
             .shuffled(random)
 
         val result = mutableListOf<CardEntity>()

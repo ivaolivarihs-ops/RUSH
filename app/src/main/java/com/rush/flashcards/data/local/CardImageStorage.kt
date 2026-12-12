@@ -7,6 +7,8 @@ import android.net.Uri
 import android.os.Build
 import java.io.File
 import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.UUID
 import kotlin.math.max
 
@@ -44,6 +46,35 @@ class CardImageStorage(private val context: Context) {
         if (scaled !== decoded) decoded.recycle()
         scaled.recycle()
         return fileName
+    }
+
+
+    fun saveFromUrl(imageUrl: String): String? {
+        return runCatching {
+            val conn = (URL(imageUrl).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 10_000
+                readTimeout = 15_000
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", "Mozilla/5.0")
+            }
+            val rawBytes = conn.inputStream.use { it.readBytes() }
+            val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size) ?: return null
+            val scaled = scaleDownIfNeeded(decoded, maxDimension = 1600)
+            val fileName = "${UUID.randomUUID()}.webp"
+            val destFile = getFile(fileName)
+            FileOutputStream(destFile).use { fos ->
+                val format = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    Bitmap.CompressFormat.WEBP_LOSSY
+                } else {
+                    @Suppress("DEPRECATION")
+                    Bitmap.CompressFormat.WEBP
+                }
+                scaled.compress(format, 85, fos)
+            }
+            if (scaled !== decoded) decoded.recycle()
+            scaled.recycle()
+            fileName
+        }.getOrNull()
     }
 
     fun deleteFile(fileName: String) {

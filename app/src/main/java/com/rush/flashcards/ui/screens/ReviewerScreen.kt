@@ -6,6 +6,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.StarOutline
@@ -25,6 +26,7 @@ import com.rush.flashcards.ui.components.FormattedCardText
 import com.rush.flashcards.ui.components.LocalCardImageRow
 import com.rush.flashcards.ui.components.RecallColorIndicatorBox
 import com.rush.flashcards.ui.components.StudyTimerBar
+import kotlinx.coroutines.delay
 import java.io.File
 import java.util.UUID
 
@@ -32,6 +34,8 @@ import java.util.UUID
 fun ReviewerScreen(
     cards: List<CardEntity>,
     mode: StudyMode = StudyMode.RECALL,
+    nextDueAtMs: Long? = null,
+    onRefreshDue: () -> Unit = {},
     imagesByCard: Map<String, List<CardImageEntity>>,
     imageFileProvider: (String) -> File?,
     previewProvider: (CardEntity) -> Map<ReviewRating, SchedulingOutcome>,
@@ -49,7 +53,37 @@ fun ReviewerScreen(
     var index by remember(cards) { mutableIntStateOf(0) }
     var showAnswer by remember { mutableStateOf(false) }
 
+    // When session finishes, check if any newly-due cards became ready, and auto-refresh when nextDueAtMs arrives
+    LaunchedEffect(activeQueue.size, index, nextDueAtMs, mode) {
+        if (mode == StudyMode.RECALL && (activeQueue.isEmpty() || index >= activeQueue.size)) {
+            if (activeQueue.isNotEmpty() && index >= activeQueue.size) {
+                onRefreshDue()
+            }
+            if (nextDueAtMs != null) {
+                val waitMs = nextDueAtMs - System.currentTimeMillis()
+                if (waitMs > 0L) {
+                    delay(waitMs + 100L)
+                }
+                onRefreshDue()
+            }
+        }
+    }
+
     if (activeQueue.isEmpty() || index >= activeQueue.size) {
+        var remainingSeconds by remember(nextDueAtMs) {
+            mutableLongStateOf(
+                nextDueAtMs?.let { ((it - System.currentTimeMillis()) / 1000L).coerceAtLeast(0L) } ?: 0L
+            )
+        }
+        LaunchedEffect(nextDueAtMs) {
+            while (nextDueAtMs != null) {
+                val secs = ((nextDueAtMs - System.currentTimeMillis()) / 1000L).coerceAtLeast(0L)
+                remainingSeconds = secs
+                if (secs <= 0L) break
+                delay(1000L)
+            }
+        }
+
         Box(modifier = Modifier.fillMaxSize().padding(16.dp)) {
             TextButton(
                 onClick = onFinish,
@@ -65,16 +99,46 @@ fun ReviewerScreen(
                 modifier = Modifier.align(Alignment.Center).padding(24.dp)
             ) {
                 Text(
-                    if (activeQueue.isEmpty()) "No cards to study." else "Session Complete!",
+                    text = when {
+                        mode == StudyMode.RECALL && nextDueAtMs != null -> "No cards due right now"
+                        activeQueue.isEmpty() -> "No cards to study."
+                        else -> "Session Complete!"
+                    },
                     style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.Bold
                 )
                 Spacer(Modifier.height(6.dp))
-                Text(
-                    if (mode == StudyMode.RECALL) "RECALL spaced repetition" else "CRAM exam preparation",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                if (mode == StudyMode.RECALL && nextDueAtMs != null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            Icons.Filled.Schedule,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "Next card due in ${formatRemainingCountdown(remainingSeconds)}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "Cards are locked until their FSRS review interval expires.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    Text(
+                        if (mode == StudyMode.RECALL) "RECALL FSRS-6 spaced repetition" else "CRAM exam preparation",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 Spacer(Modifier.height(14.dp))
                 Button(onClick = onFinish) { Text("Done") }
             }
@@ -179,7 +243,6 @@ fun ReviewerScreen(
                     .padding(18.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                // Color-only difficulty indicator (WHITE when unclassified, matching CRAM color when classified)
                 RecallColorIndicatorBox(difficulty = card.cramDifficulty)
 
                 FormattedCardText(
@@ -229,7 +292,7 @@ fun ReviewerScreen(
                         )
                         RatingTile(
                             label = "Hard",
-                            interval = previews[ReviewRating.HARD]?.previewLabel ?: "6m",
+                            interval = previews[ReviewRating.HARD]?.previewLabel ?: "2m",
                             onClick = { onRecordReview(card, ReviewRating.HARD, sessionId); showAnswer = false; index++ },
                             modifier = Modifier.weight(1f)
                         )
@@ -243,7 +306,7 @@ fun ReviewerScreen(
                         )
                         RatingTile(
                             label = "Easy",
-                            interval = previews[ReviewRating.EASY]?.previewLabel ?: "4d",
+                            interval = previews[ReviewRating.EASY]?.previewLabel ?: "8d",
                             onClick = { onRecordReview(card, ReviewRating.EASY, sessionId); showAnswer = false; index++ },
                             modifier = Modifier.weight(1f)
                         )
@@ -258,7 +321,6 @@ fun ReviewerScreen(
                 }
             }
         } else {
-            // CRAM Mode: independent practice without altering RECALL scheduling or classification
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (!showAnswer) {
                     OutlinedButton(
@@ -295,5 +357,19 @@ private fun RatingTile(
             Text(label, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
             Text(interval, style = MaterialTheme.typography.labelSmall)
         }
+    }
+}
+
+private fun formatRemainingCountdown(totalSec: Long): String {
+    if (totalSec <= 0L) return "now..."
+    val days = totalSec / 86400L
+    val hours = (totalSec % 86400L) / 3600L
+    val mins = (totalSec % 3600L) / 60L
+    val secs = totalSec % 60L
+    return when {
+        days > 0 -> "${days}d ${hours}h"
+        hours > 0 -> "${hours}h ${mins}m"
+        mins > 0 -> "${mins}m ${secs}s"
+        else -> "${secs}s"
     }
 }

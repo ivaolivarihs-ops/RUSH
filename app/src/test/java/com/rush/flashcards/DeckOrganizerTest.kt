@@ -18,14 +18,19 @@ import kotlin.random.Random
 class DeckOrganizerTest {
 
     @Test
-    fun `buildStudyQueue prioritizes due cards before new and future cards`() {
+    fun `buildStudyQueue excludes future cards until due and prioritizes due before new`() {
         val now = 1_000_000L
         val futureCard = CardEntity(id = "1", deckId = "d", front = "F", back = "A", status = CardStatus.REVIEW, dueAt = now + 500_000L)
         val newCard = CardEntity(id = "2", deckId = "d", front = "N", back = "A", status = CardStatus.NEW)
         val dueCard = CardEntity(id = "3", deckId = "d", front = "D", back = "A", status = CardStatus.RELEARNING, dueAt = now - 10_000L)
 
         val queue = DeckOrganizer.buildStudyQueue(listOf(futureCard, newCard, dueCard), nowMs = now)
-        assertEquals(listOf("3", "2", "1"), queue.map { it.id })
+        assertEquals(listOf("3", "2"), queue.map { it.id })
+        assertEquals(now + 500_000L, DeckOrganizer.nextDueTimestamp(listOf(futureCard, newCard, dueCard), nowMs = now))
+
+        // Once the scheduled interval expires, the card becomes due for review
+        val queueAfter = DeckOrganizer.buildStudyQueue(listOf(futureCard), nowMs = now + 500_000L)
+        assertEquals(listOf("1"), queueAfter.map { it.id })
     }
 
     @Test

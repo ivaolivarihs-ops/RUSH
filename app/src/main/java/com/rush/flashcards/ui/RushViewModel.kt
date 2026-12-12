@@ -26,6 +26,45 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.time.LocalDate
 
+
+data class QuizletBatchDraftItem(
+    val id: String,
+    val url: String,
+    val setId: String?,
+    val subdeckTitle: String,
+    val isValid: Boolean,
+    val isDuplicateInBatch: Boolean,
+    val existingDeckTitle: String? = null,
+    val selected: Boolean = true
+)
+
+enum class QuizletBatchItemStatus {
+    SUCCESS,
+    AUTH_REQUIRED,
+    FAILED,
+    SKIPPED_DUPLICATE
+}
+
+data class QuizletBatchItemResult(
+    val url: String,
+    val setId: String?,
+    val subdeckTitle: String,
+    val status: QuizletBatchItemStatus,
+    val cardCount: Int = 0,
+    val createdDeckId: String? = null,
+    val message: String = ""
+)
+
+data class QuizletBulkImportState(
+    val drafts: List<QuizletBatchDraftItem> = emptyList(),
+    val destinationMainDeckId: String? = null,
+    val isRunning: Boolean = false,
+    val currentIndex: Int = 0,
+    val totalToImport: Int = 0,
+    val currentTitle: String = "",
+    val results: List<QuizletBatchItemResult> = emptyList()
+)
+
 class RushViewModel(application: Application) : AndroidViewModel(application) {
     private val repo = (application as RushApplication).repository
     private val driveCoordinator = (application as RushApplication).driveBackupCoordinator
@@ -50,6 +89,10 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
         .map { list -> list.groupBy { it.cardId } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
     val recentHistory: StateFlow<List<ReviewHistoryItem>> = repo.observeRecentHistory()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val allHistory: StateFlow<List<ReviewHistoryEntity>> = repo.observeAllHistory()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val recentlyAddedCards: StateFlow<List<CardEntity>> = repo.observeRecentlyAddedCards(200)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val heatmapCounts: StateFlow<Map<LocalDate, Int>> = repo.observeHeatmapTimestamps()
         .map { timestamps -> DeckOrganizer.buildHeatmapCounts(timestamps) }
@@ -107,6 +150,10 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     private val _quizletWebViewRequest = MutableStateFlow<ImportResult.RequiresWebView?>(null)
     val quizletWebViewRequest: StateFlow<ImportResult.RequiresWebView?> = _quizletWebViewRequest.asStateFlow()
 
+    private val _quizletBulkState = MutableStateFlow(QuizletBulkImportState())
+    val quizletBulkState: StateFlow<QuizletBulkImportState> = _quizletBulkState.asStateFlow()
+    private var quizletWebViewParentDeckId: String? = null
+
     private val _bulkRawText = MutableStateFlow("")
     val bulkRawText: StateFlow<String> = _bulkRawText.asStateFlow()
     private val _bulkFileName = MutableStateFlow<String?>(null)
@@ -132,6 +179,32 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
         return withContext(Dispatchers.IO) {
             val cardsBySub = repo.getCardsBySubdeckForMainDeck(mainDeckId)
             DeckOrganizer.buildCombinedMainDeckQueue(cardsBySub)
+        }
+    }
+
+    suspend fun loadCombinedMainDeckQueueWithNextDue(mainDeckId: String): Pair<List<CardEntity>, Long?> {
+        return withContext(Dispatchers.IO) {
+            val now = System.currentTimeMillis()
+            val cardsBySub = repo.getCardsBySubdeckForMainDeck(mainDeckId)
+            val queue = DeckOrganizer.buildCombinedMainDeckQueue(cardsBySub, nowMs = now)
+            val nextDue = DeckOrganizer.nextDueTimestamp(cardsBySub.values.flatten(), nowMs = now)
+            queue to nextDue
+        }
+    }
+
+    fun moveCardsToDeck(cardIds: List<String>, targetDeckId: String) {
+        if (cardIds.isEmpty()) return
+        viewModelScope.launch {
+            repo.moveCardsToDeck(cardIds, targetDeckId)
+            _statusMessage.value = "Moved ${cardIds.size} card(s)"
+        }
+    }
+
+    fun softDeleteCards(cardIds: List<String>) {
+        if (cardIds.isEmpty()) return
+        viewModelScope.launch {
+            repo.softDeleteCards(cardIds)
+            _statusMessage.value = "Moved ${cardIds.size} card(s) to Trash"
         }
     }
 
@@ -390,7 +463,8 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
             _isImporting.value = true
             when (val res = quizletImporter.importFromUrl(url)) {
                 is ImportResult.Success -> {
-                    val deck = repo.saveImportedStudySet(res.studySet, customTitle)
+                    val deck = repo.saveImportedStudySet(res.studySet, customTitle, parentDeckId = quizletWebViewParentDeckId)
+                    quizletWebViewParentDeckId = null
                     _statusMessage.value = "Imported '${deck.title}' (${res.studySet.cards.size} cards)"
                     onSuccess(deck.id)
                 }
@@ -409,7 +483,8 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
             when (val res = quizletImporter.parseWebViewPayload(payloadJson, req.url, req.fallbackTitle)) {
                 is ImportResult.Success -> {
                     _quizletWebViewRequest.value = null
-                    val deck = repo.saveImportedStudySet(res.studySet, customTitle)
+                    val deck = repo.saveImportedStudySet(res.studySet, customTitle, parentDeckId = quizletWebViewParentDeckId)
+                    quizletWebViewParentDeckId = null
                     _statusMessage.value = "Imported '${deck.title}' (${res.studySet.cards.size} cards)"
                     onSuccess(deck.id)
                 }
@@ -422,6 +497,176 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun dismissQuizletWebView() { _quizletWebViewRequest.value = null }
+
+    fun validateQuizletLinks(rawText: String) {
+        val lines = rawText.lines().map { it.trim() }.filter { it.isNotBlank() }
+        val existingBySetId = allDecks.value
+            .mapNotNull { d ->
+                val sid = d.deck.sourceUrl?.let { quizletImporter.extractSetId(it) }
+                if (sid != null) sid to d.deck.title else null
+            }
+            .toMap()
+
+        val seenSetIds = HashSet<String>()
+        val drafts = lines.mapIndexed { idx, line ->
+            val valid = quizletImporter.isValidQuizletUrl(line)
+            val setId = if (valid) quizletImporter.extractSetId(line) else null
+            val isDupInBatch = setId != null && !seenSetIds.add(setId)
+            val existingTitle = setId?.let { existingBySetId[it] }
+            val fallbackTitle = if (valid) quizletImporter.extractFallbackTitle(line) else "Invalid Link"
+            QuizletBatchDraftItem(
+                id = "${idx}_${setId ?: line.hashCode()}",
+                url = line,
+                setId = setId,
+                subdeckTitle = fallbackTitle,
+                isValid = valid,
+                isDuplicateInBatch = isDupInBatch,
+                existingDeckTitle = existingTitle,
+                selected = valid && !isDupInBatch && existingTitle == null
+            )
+        }
+        _quizletBulkState.update {
+            it.copy(drafts = drafts, results = emptyList())
+        }
+    }
+
+    fun toggleQuizletDraftSelected(id: String, selected: Boolean) {
+        _quizletBulkState.update { st ->
+            st.copy(drafts = st.drafts.map { if (it.id == id) it.copy(selected = selected) else it })
+        }
+    }
+
+    fun renameQuizletDraft(id: String, newTitle: String) {
+        _quizletBulkState.update { st ->
+            st.copy(drafts = st.drafts.map { if (it.id == id) it.copy(subdeckTitle = newTitle) else it })
+        }
+    }
+
+    fun setQuizletBulkDestination(mainDeckId: String?) {
+        _quizletBulkState.update { it.copy(destinationMainDeckId = mainDeckId) }
+    }
+
+    fun clearQuizletBulkState() {
+        _quizletBulkState.value = QuizletBulkImportState()
+    }
+
+    fun openQuizletWebViewForBlockedLink(url: String, customTitle: String?, parentDeckId: String?) {
+        val setId = quizletImporter.extractSetId(url) ?: return
+        quizletWebViewParentDeckId = parentDeckId
+        _quizletWebViewRequest.value = ImportResult.RequiresWebView(
+            url = url,
+            setId = setId,
+            fallbackTitle = customTitle ?: quizletImporter.extractFallbackTitle(url)
+        )
+    }
+
+    fun startQuizletBulkImport() {
+        val state = _quizletBulkState.value
+        if (state.isRunning) return
+        val selectedDrafts = state.drafts.filter { it.selected }
+        if (selectedDrafts.isEmpty()) return
+
+        viewModelScope.launch {
+            val destParentId = state.destinationMainDeckId
+            val results = mutableListOf<QuizletBatchItemResult>()
+
+            // Mark skipped/duplicate unselected valid links clearly
+            state.drafts.filter { !it.selected && it.isValid && (it.isDuplicateInBatch || it.existingDeckTitle != null) }
+                .forEach { dup ->
+                    results.add(
+                        QuizletBatchItemResult(
+                            url = dup.url,
+                            setId = dup.setId,
+                            subdeckTitle = dup.subdeckTitle,
+                            status = QuizletBatchItemStatus.SKIPPED_DUPLICATE,
+                            message = if (dup.isDuplicateInBatch) "Duplicate link in batch" else "Already imported as '${dup.existingDeckTitle}'"
+                        )
+                    )
+                }
+
+            _quizletBulkState.update {
+                it.copy(
+                    isRunning = true,
+                    currentIndex = 0,
+                    totalToImport = selectedDrafts.size,
+                    results = results.toList()
+                )
+            }
+
+            selectedDrafts.forEachIndexed { idx, draft ->
+                _quizletBulkState.update {
+                    it.copy(currentIndex = idx + 1, currentTitle = draft.subdeckTitle)
+                }
+
+                if (!draft.isValid) {
+                    results.add(
+                        QuizletBatchItemResult(
+                            url = draft.url,
+                            setId = null,
+                            subdeckTitle = draft.subdeckTitle,
+                            status = QuizletBatchItemStatus.FAILED,
+                            message = "Invalid Quizlet URL"
+                        )
+                    )
+                } else {
+                    when (val res = quizletImporter.importFromUrl(draft.url)) {
+                        is ImportResult.Success -> {
+                            val defaultFallback = quizletImporter.extractFallbackTitle(draft.url)
+                            val finalTitle = if (draft.subdeckTitle.isNotBlank() && draft.subdeckTitle != defaultFallback) {
+                                draft.subdeckTitle.trim()
+                            } else {
+                                res.studySet.title.ifBlank { draft.subdeckTitle }
+                            }
+                            val savedDeck = repo.saveImportedStudySet(
+                                studySet = res.studySet,
+                                customTitle = finalTitle,
+                                parentDeckId = destParentId
+                            )
+                            results.add(
+                                QuizletBatchItemResult(
+                                    url = draft.url,
+                                    setId = draft.setId,
+                                    subdeckTitle = savedDeck.title,
+                                    status = QuizletBatchItemStatus.SUCCESS,
+                                    cardCount = res.studySet.cards.size,
+                                    createdDeckId = savedDeck.id,
+                                    message = "Imported ${res.studySet.cards.size} cards"
+                                )
+                            )
+                        }
+                        is ImportResult.RequiresWebView -> {
+                            results.add(
+                                QuizletBatchItemResult(
+                                    url = draft.url,
+                                    setId = draft.setId,
+                                    subdeckTitle = draft.subdeckTitle,
+                                    status = QuizletBatchItemStatus.AUTH_REQUIRED,
+                                    message = "Requires browser verification or Quizlet sign-in"
+                                )
+                            )
+                        }
+                        is ImportResult.Error -> {
+                            results.add(
+                                QuizletBatchItemResult(
+                                    url = draft.url,
+                                    setId = draft.setId,
+                                    subdeckTitle = draft.subdeckTitle,
+                                    status = if (res.isAccessRestricted) QuizletBatchItemStatus.AUTH_REQUIRED else QuizletBatchItemStatus.FAILED,
+                                    message = res.message
+                                )
+                            )
+                        }
+                    }
+                }
+                _quizletBulkState.update { it.copy(results = results.toList()) }
+            }
+
+            val okCount = results.count { it.status == QuizletBatchItemStatus.SUCCESS }
+            val failCount = results.count { it.status == QuizletBatchItemStatus.FAILED || it.status == QuizletBatchItemStatus.AUTH_REQUIRED }
+            _quizletBulkState.update { it.copy(isRunning = false, currentTitle = "") }
+            _statusMessage.value = "Bulk Quizlet import: $okCount succeeded, $failCount failed/blocked"
+        }
+    }
 
     // --- Content-Aware File Import (APKG / APKJ / CSV / TSV / TXT / JSON) ---
     fun handlePickedImportFile(uri: Uri, onApkgSuccess: () -> Unit) {
@@ -609,6 +854,7 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     fun setTimerDurationSec(seconds: Int) { viewModelScope.launch { repo.setSetting("timer_seconds", seconds.toString()) } }
     fun updateSchedulingSettings(updated: SchedulingSettings) { _schedulingSettings.value = updated }
     fun buildQueue(cards: List<CardEntity>): List<CardEntity> = DeckOrganizer.buildStudyQueue(cards)
+    fun nextDueTimestamp(cards: List<CardEntity>): Long? = DeckOrganizer.nextDueTimestamp(cards)
 
     private fun queryDisplayName(uri: Uri): String? {
         return runCatching {

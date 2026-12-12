@@ -63,6 +63,8 @@ class RushRepository(
     fun observeFavoriteCards(query: String = ""): Flow<List<CardSearchHit>> = cardDao.observeFavoriteHits(query)
     fun observeCategories(): Flow<List<CategoryEntity>> = categoryDao.observeAll()
     fun observeRecentHistory(): Flow<List<ReviewHistoryItem>> = historyDao.observeRecentHistory()
+    fun observeAllHistory(): Flow<List<ReviewHistoryEntity>> = historyDao.observeAllHistory()
+    fun observeRecentlyAddedCards(limit: Int = 200): Flow<List<CardEntity>> = cardDao.observeRecentlyAdded(limit)
     fun observeHeatmapTimestamps(): Flow<List<Long>> = historyDao.observeAllReviewedTimestamps()
     fun observeTotalReviews(): Flow<Int> = historyDao.observeTotalReviewsCount()
     fun observeKnownReviews(): Flow<Int> = historyDao.observeKnownReviewsCount()
@@ -127,7 +129,19 @@ class RushRepository(
         categoryId: String? = null,
         parentDeckId: String? = null
     ): DeckEntity {
-        return db.withTransaction {
+        val uniquePairs = studySet.cards.distinctBy { it.front.trim().lowercase() to it.back.trim().lowercase() }
+        val downloadedImages = mutableMapOf<Int, String>()
+        if (imageStorage != null) {
+            uniquePairs.forEachIndexed { idx, pair ->
+                val imgUrl = pair.imageUrl?.takeIf { it.isNotBlank() }
+                if (imgUrl != null) {
+                    imageStorage.saveFromUrl(imgUrl)?.let { fileName ->
+                        downloadedImages[idx] = fileName
+                    }
+                }
+            }
+        }
+        val saved = db.withTransaction {
             val now = System.currentTimeMillis()
             val deck = DeckEntity(
                 id = UUID.randomUUID().toString(),
@@ -142,22 +156,44 @@ class RushRepository(
                 updatedAt = now
             )
             deckDao.upsert(deck)
-            val cards = studySet.cards.mapIndexed { idx, pair ->
-                CardEntity(
-                    id = UUID.randomUUID().toString(),
-                    deckId = deck.id,
-                    front = pair.front,
-                    back = pair.back,
-                    sortOrder = idx,
-                    createdAt = now,
-                    updatedAt = now
+            val cards = mutableListOf<CardEntity>()
+            val imageEntities = mutableListOf<CardImageEntity>()
+            uniquePairs.forEachIndexed { idx, pair ->
+                val cardId = UUID.randomUUID().toString()
+                cards.add(
+                    CardEntity(
+                        id = cardId,
+                        deckId = deck.id,
+                        front = pair.front,
+                        back = pair.back,
+                        sortOrder = idx,
+                        createdAt = now,
+                        updatedAt = now
+                    )
                 )
+                downloadedImages[idx]?.let { fileName ->
+                    imageEntities.add(
+                        CardImageEntity(
+                            id = UUID.randomUUID().toString(),
+                            cardId = cardId,
+                            side = CardSide.BACK,
+                            fileName = fileName,
+                            sortOrder = 0,
+                            createdAt = now
+                        )
+                    )
+                }
             }
             cards.chunked(500).forEach { chunk ->
                 cardDao.upsertAll(chunk)
             }
+            if (imageEntities.isNotEmpty()) {
+                imageEntities.chunked(500).forEach { cardImageDao.upsertAll(it) }
+            }
             deck
         }
+        notifyMutated()
+        return saved
     }
 
     suspend fun saveBulkImport(
@@ -514,6 +550,29 @@ class RushRepository(
         cardDao.recordCramPractice(cardId)
         notifyMutated()
     }
+    suspend fun moveCardsToDeck(cardIds: List<String>, targetDeckId: String) {
+        if (cardIds.isEmpty()) return
+        val now = System.currentTimeMillis()
+        db.withTransaction {
+            cardIds.chunked(500).forEach { chunk ->
+                cardDao.moveCardsToDeck(chunk, targetDeckId, now)
+                historyDao.moveCardsToDeck(chunk, targetDeckId)
+            }
+        }
+        notifyMutated()
+    }
+
+    suspend fun softDeleteCards(cardIds: List<String>) {
+        if (cardIds.isEmpty()) return
+        val now = System.currentTimeMillis()
+        db.withTransaction {
+            cardIds.chunked(500).forEach { chunk ->
+                cardDao.softDeleteCards(chunk, now)
+            }
+        }
+        notifyMutated()
+    }
+
     suspend fun softDeleteCard(cardId: String) {
         cardDao.setDeletedAt(cardId, System.currentTimeMillis())
         notifyMutated()
