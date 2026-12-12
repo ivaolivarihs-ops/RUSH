@@ -1,113 +1,221 @@
 package com.rush.flashcards.ui.screens
 
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.Upload
+import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.rush.flashcards.data.local.dao.DeckWithStats
-import com.rush.flashcards.ui.components.DeckCard
+import com.rush.flashcards.ui.components.MainDeckGridTile
+import com.rush.flashcards.ui.components.StudyHeatmap
+import java.time.LocalDate
 
 @Composable
 fun HomeScreen(
-    allDecks: List<DeckWithStats>,
+    topLevelDecks: List<DeckWithStats>,
     favoriteDecks: List<DeckWithStats>,
-    recentDecks: List<DeckWithStats>,
-    totalReviews: Int,
+    favoriteCardsCount: Int,
+    heatmapCounts: Map<LocalDate, Int>,
     onOpenDeck: (String) -> Unit,
-    onStudyDeck: (String) -> Unit,
-    onToggleFavorite: (String, Boolean) -> Unit,
+    onStudyDeck: (DeckWithStats) -> Unit,
+    onRenameDeck: (String, String) -> Unit,
+    onDeleteDeck: (String) -> Unit,
+    onNavigateFavorites: () -> Unit,
+    onStudyFavoriteCards: () -> Unit,
     onNavigateImport: () -> Unit,
     onNavigateCreate: () -> Unit,
     onNavigateExport: () -> Unit
 ) {
+    var editingDeck by remember { mutableStateOf<DeckWithStats?>(null) }
+    var deletingDeck by remember { mutableStateOf<DeckWithStats?>(null) }
+
+    val gridRows = remember(topLevelDecks) { topLevelDecks.chunked(2) }
+
     LazyColumn(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
         modifier = Modifier.fillMaxSize()
     ) {
+        // 1. Favorites at the top of Home
         item {
             ElevatedCard(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text("Overview", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-                        Column {
-                            Text("${allDecks.size}", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                            Text("Decks", style = MaterialTheme.typography.bodySmall)
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Icon(Icons.Filled.Star, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                            Text("Favorites", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         }
-                        Column {
-                            Text("${allDecks.sumOf { it.totalCards }}", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                            Text("Cards", style = MaterialTheme.typography.bodySmall)
-                        }
-                        Column {
-                            Text("$totalReviews", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                            Text("Reviews", style = MaterialTheme.typography.bodySmall)
+                        TextButton(onClick = onNavigateFavorites) {
+                            Text("View All")
                         }
                     }
-                    Spacer(Modifier.height(12.dp))
+
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        Button(onClick = onNavigateImport, modifier = Modifier.weight(1f)) {
-                            Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                        FilledTonalButton(
+                            onClick = onStudyFavoriteCards,
+                            enabled = favoriteCardsCount > 0,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("Import")
+                            Text("Favorite Cards ($favoriteCardsCount)", maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
-                        FilledTonalButton(onClick = onNavigateCreate, modifier = Modifier.weight(1f)) {
-                            Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Create")
-                        }
-                        OutlinedButton(onClick = onNavigateExport, modifier = Modifier.weight(1f)) {
-                            Icon(Icons.Filled.Upload, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Export")
+                    }
+
+                    if (favoriteDecks.isNotEmpty()) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                        ) {
+                            favoriteDecks.forEach { fav ->
+                                ElevatedSuggestionChip(
+                                    onClick = { onOpenDeck(fav.deck.id) },
+                                    icon = { Icon(Icons.Filled.Star, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                    label = { Text("${fav.deck.title} (${fav.totalCards})") }
+                                )
+                            }
                         }
                     }
                 }
             }
         }
 
-        if (favoriteDecks.isNotEmpty()) {
-            item { Text("Favorites", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold) }
-            items(favoriteDecks, key = { "fav_${it.deck.id}" }) { item ->
-                DeckCard(
-                    item = item,
-                    onOpenDeck = { onOpenDeck(item.deck.id) },
-                    onStudyDeck = { onStudyDeck(item.deck.id) },
-                    onToggleFavorite = { onToggleFavorite(item.deck.id, item.deck.isFavorite) }
-                )
+        // 2. Compact Action Bar (Import / Create / Export)
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                Button(onClick = onNavigateImport, modifier = Modifier.weight(1f)) {
+                    Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Import")
+                }
+                FilledTonalButton(onClick = onNavigateCreate, modifier = Modifier.weight(1f)) {
+                    Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Create")
+                }
+                OutlinedButton(onClick = onNavigateExport, modifier = Modifier.weight(1f)) {
+                    Icon(Icons.Filled.Upload, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Export")
+                }
             }
         }
 
-        if (recentDecks.isNotEmpty()) {
-            item { Text("Recent", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold) }
-            items(recentDecks.take(5), key = { "rec_${it.deck.id}" }) { item ->
-                DeckCard(
-                    item = item,
-                    onOpenDeck = { onOpenDeck(item.deck.id) },
-                    onStudyDeck = { onStudyDeck(item.deck.id) },
-                    onToggleFavorite = { onToggleFavorite(item.deck.id, item.deck.isFavorite) }
-                )
-            }
+        // 3. Compact Study Heatmap
+        item {
+            StudyHeatmap(dailyCounts = heatmapCounts, weeksToShow = 14)
         }
 
-        if (allDecks.isEmpty()) {
+        // 4. Main Decks Grid (2-column compact boxes, no individual cards or subdecks)
+        item {
+            Text("Decks", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        }
+
+        if (topLevelDecks.isEmpty()) {
             item {
                 Card(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(20.dp)) {
-                        Text("Welcome to RUSH", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text("No decks yet", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.height(4.dp))
-                        Text("Tap Import or Create to start studying offline.")
+                        Text("Tap Create to make a Main Deck or Import an .apkg / Quizlet set.")
+                    }
+                }
+            }
+        } else {
+            items(gridRows.size) { rowIdx ->
+                val rowItems = gridRows[rowIdx]
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    rowItems.forEach { item ->
+                        MainDeckGridTile(
+                            item = item,
+                            onOpenDeck = { onOpenDeck(item.deck.id) },
+                            onStudyDeck = { onStudyDeck(item) },
+                            onEditDeck = { editingDeck = item },
+                            onDeleteDeck = { deletingDeck = item },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    if (rowItems.size == 1) {
+                        Spacer(modifier = Modifier.weight(1f))
                     }
                 }
             }
         }
+    }
+
+    editingDeck?.let { target ->
+        var newTitle by remember(target.deck.id) { mutableStateOf(target.deck.title) }
+        AlertDialog(
+            onDismissRequest = { editingDeck = null },
+            title = { Text("Edit Deck") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = newTitle,
+                        onValueChange = { newTitle = it },
+                        label = { Text("Deck Title") },
+                        singleLine = true
+                    )
+                    TextButton(onClick = {
+                        editingDeck = null
+                        onOpenDeck(target.deck.id)
+                    }) {
+                        Text(if (target.deck.isMainDeck) "Manage Subdecks" else "Manage Flashcards")
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onRenameDeck(target.deck.id, newTitle)
+                        editingDeck = null
+                    },
+                    enabled = newTitle.isNotBlank()
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingDeck = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    deletingDeck?.let { target ->
+        val warning = if (target.deck.isMainDeck) {
+            "Deleting main deck '${target.deck.title}' will also move its ${target.subdeckCount} subdeck(s) and ${target.totalCards} flashcard(s) to Trash."
+        } else {
+            "Move '${target.deck.title}' and its ${target.totalCards} flashcard(s) to Trash?"
+        }
+        AlertDialog(
+            onDismissRequest = { deletingDeck = null },
+            title = { Text("Delete Deck?") },
+            text = { Text(warning) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onDeleteDeck(target.deck.id)
+                        deletingDeck = null
+                    }
+                ) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { deletingDeck = null }) { Text("Cancel") }
+            }
+        )
     }
 }

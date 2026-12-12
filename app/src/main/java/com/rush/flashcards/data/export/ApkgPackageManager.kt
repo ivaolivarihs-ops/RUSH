@@ -24,6 +24,12 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
+enum class DetectedPackageType {
+    APKG,
+    APKJ,
+    TEXT_OR_OTHER
+}
+
 data class ApkgExportSummary(
     val deckCount: Int,
     val cardCount: Int,
@@ -38,6 +44,8 @@ data class ImportedApkgCard(
 )
 
 data class ImportedApkgDeck(
+    val fullPathName: String,
+    val mainDeckTitle: String?,
     val title: String,
     val cards: List<ImportedApkgCard>
 )
@@ -45,6 +53,33 @@ data class ImportedApkgDeck(
 class ApkgPackageManager(
     private val json: Json = Json { ignoreUnknownKeys = true }
 ) {
+    /**
+     * Inspects ZIP entries by content so .apkg files are recognized even if the file name
+     * or content URI lacks an extension or was picked from a generic picker.
+     */
+    fun detectPackageType(inputStream: InputStream): DetectedPackageType {
+        return runCatching {
+            val zis = ZipInputStream(inputStream)
+            var entry = zis.nextEntry
+            var hasAnkiDb = false
+            var hasApkjManifest = false
+            while (entry != null) {
+                when (entry.name) {
+                    "collection.anki2", "collection.anki21", "collection.anki21b" -> hasAnkiDb = true
+                    "manifest.json", "payload.json" -> hasApkjManifest = true
+                }
+                if (hasAnkiDb) return@runCatching DetectedPackageType.APKG
+                zis.closeEntry()
+                entry = zis.nextEntry
+            }
+            when {
+                hasAnkiDb -> DetectedPackageType.APKG
+                hasApkjManifest -> DetectedPackageType.APKJ
+                else -> DetectedPackageType.TEXT_OR_OTHER
+            }
+        }.getOrDefault(DetectedPackageType.TEXT_OR_OTHER)
+    }
+
     fun exportToApkg(
         decks: List<DeckEntity>,
         cardsByDeck: Map<String, List<CardEntity>>,
@@ -57,7 +92,7 @@ class ApkgPackageManager(
         val nowMs = System.currentTimeMillis()
         val nowSec = nowMs / 1000L
         val modelId = 1700000000001L
-        val mediaEntries = mutableListOf<Pair<String, File>>() // fileName -> File
+        val mediaEntries = mutableListOf<Pair<String, File>>()
         val mediaNameSeen = mutableSetOf<String>()
         var totalCards = 0
 
@@ -66,11 +101,14 @@ class ApkgPackageManager(
             try {
                 createAnkiSchema(db)
 
+                val decksById = decks.associateBy { it.id }
                 val decksJson = buildJsonObject {
                     put("1", buildDeckJson(1L, "Default", "", nowSec))
                     decks.forEachIndexed { idx, deck ->
                         val did = 1700000100000L + idx
-                        put(did.toString(), buildDeckJson(did, deck.title, deck.description, nowSec))
+                        val parent = deck.parentDeckId?.let { decksById[it]?.title }
+                        val fullAnkiName = if (!parent.isNullOrBlank()) "$parent::${deck.title}" else deck.title
+                        put(did.toString(), buildDeckJson(did, fullAnkiName, deck.description, nowSec))
                     }
                 }
 
@@ -198,6 +236,7 @@ class ApkgPackageManager(
         try {
             var db2File: File? = null
             var db21File: File? = null
+            var has21b = false
             var mediaJsonStr = "{}"
             val numberedMediaFiles = mutableMapOf<String, File>()
 
@@ -216,6 +255,9 @@ class ApkgPackageManager(
                             out.outputStream().use { zis.copyTo(it) }
                             db2File = out
                         }
+                        name == "collection.anki21b" -> {
+                            has21b = true
+                        }
                         name == "media" -> {
                             mediaJsonStr = zis.readBytes().toString(Charsets.UTF_8)
                         }
@@ -231,9 +273,15 @@ class ApkgPackageManager(
             }
 
             val chosenDb = listOfNotNull(db21File, db2File).firstOrNull { it.exists() && it.length() > 16_384L }
-                ?: db2File
-                ?: db21File
-                ?: throw IllegalArgumentException("Invalid .apkg file: missing collection.anki2")
+                ?: db21File?.takeIf { it.exists() && it.length() > 0L }
+                ?: db2File?.takeIf { it.exists() && it.length() > 0L }
+                ?: if (has21b) {
+                    throw IllegalArgumentException(
+                        "This .apkg uses Anki's newer compressed collection.anki21b format. In Anki Desktop or AnkiDroid, export with 'Support older Anki versions' enabled."
+                    )
+                } else {
+                    throw IllegalArgumentException("Invalid .apkg package: missing Anki collection database.")
+                }
 
             val mediaIndexToOriginalName = runCatching {
                 json.parseToJsonElement(mediaJsonStr).jsonObject.mapValues { it.value.jsonPrimitive.content }
@@ -254,20 +302,30 @@ class ApkgPackageManager(
             }
 
             val deckNames = mutableMapOf<Long, String>()
-            val cardsByDeckName = linkedMapOf<String, MutableList<ImportedApkgCard>>()
+            val cardsByDeckPath = linkedMapOf<String, MutableList<ImportedApkgCard>>()
             val seenNotePerDeck = mutableSetOf<Pair<String, Long>>()
 
             val db = SQLiteDatabase.openDatabase(chosenDb.path, null, SQLiteDatabase.OPEN_READONLY)
             try {
-                db.rawQuery("SELECT decks FROM col LIMIT 1", null).use { c ->
-                    if (c.moveToFirst()) {
-                        val decksStr = c.getString(0)
-                        runCatching {
+                // Support both Anki 2.0/2.1 (`col.decks` JSON) and newer `decks` table if present
+                runCatching {
+                    db.rawQuery("SELECT decks FROM col LIMIT 1", null).use { c ->
+                        if (c.moveToFirst()) {
+                            val decksStr = c.getString(0)
                             val obj = json.parseToJsonElement(decksStr).jsonObject
                             obj.forEach { (k, v) ->
                                 val did = k.toLongOrNull() ?: return@forEach
                                 val dName = (v as? JsonObject)?.get("name")?.jsonPrimitive?.content ?: "Imported Deck"
                                 deckNames[did] = dName
+                            }
+                        }
+                    }
+                }
+                if (deckNames.isEmpty()) {
+                    runCatching {
+                        db.rawQuery("SELECT id, name FROM decks", null).use { c ->
+                            while (c.moveToNext()) {
+                                deckNames[c.getLong(0)] = c.getString(1).replace("\u001f", "::")
                             }
                         }
                     }
@@ -281,12 +339,19 @@ class ApkgPackageManager(
                         val nid = cursor.getLong(0)
                         val flds = cursor.getString(1).orEmpty()
                         val did = cursor.getLong(2)
-                        val deckName = deckNames[did] ?: "Imported Anki Deck"
-                        if (!seenNotePerDeck.add(deckName to nid)) continue
+                        val deckPath = deckNames[did]?.takeIf { it.isNotBlank() } ?: "Imported Anki Deck"
+                        if (!seenNotePerDeck.add(deckPath to nid)) continue
 
                         val parts = flds.split("\u001f")
                         val rawFront = parts.getOrNull(0).orEmpty()
                         val rawBack = parts.getOrNull(1).orEmpty()
+
+                        // Detect Anki's built-in upgrade stub when only anki21b had real cards
+                        if (has21b && rawFront.contains("Please update to the latest Anki version", ignoreCase = true)) {
+                            throw IllegalArgumentException(
+                                "This .apkg uses Anki's newer compressed collection.anki21b format. Re-export from Anki with 'Support older Anki versions' enabled."
+                            )
+                        }
 
                         val frontImgs = extractImgTags(rawFront).mapNotNull { originalNameToStoredFile[it] }
                         val backImgs = extractImgTags(rawBack).mapNotNull { originalNameToStoredFile[it] }
@@ -295,7 +360,7 @@ class ApkgPackageManager(
                         val backText = htmlToRushText(rawBack).ifBlank { if (backImgs.isNotEmpty()) "[Image]" else "" }
 
                         if (frontText.isNotBlank() && backText.isNotBlank()) {
-                            cardsByDeckName.getOrPut(deckName) { mutableListOf() }.add(
+                            cardsByDeckPath.getOrPut(deckPath) { mutableListOf() }.add(
                                 ImportedApkgCard(
                                     front = frontText,
                                     back = backText,
@@ -310,9 +375,19 @@ class ApkgPackageManager(
                 db.close()
             }
 
-            return cardsByDeckName.entries
+            return cardsByDeckPath.entries
                 .filter { it.value.isNotEmpty() }
-                .map { (title, cards) -> ImportedApkgDeck(title = title, cards = cards) }
+                .map { (fullPath, cards) ->
+                    val segments = fullPath.split("::").map { it.trim() }.filter { it.isNotBlank() }
+                    val mainTitle = if (segments.size >= 2) segments.first() else null
+                    val leafTitle = if (segments.size >= 2) segments.drop(1).joinToString(" / ") else (segments.firstOrNull() ?: fullPath)
+                    ImportedApkgDeck(
+                        fullPathName = fullPath,
+                        mainDeckTitle = mainTitle,
+                        title = leafTitle,
+                        cards = cards
+                    )
+                }
         } finally {
             tempDir.deleteRecursively()
         }
@@ -501,6 +576,7 @@ class ApkgPackageManager(
 
     fun htmlToRushText(html: String): String {
         return html
+            .replace(Regex("""\[sound:[^\]]+\]""", RegexOption.IGNORE_CASE), "")
             .replace(Regex("""<img[^>]*>""", RegexOption.IGNORE_CASE), "")
             .replace(Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE), "\n")
             .replace(Regex("""</div>|</p>|</li>""", RegexOption.IGNORE_CASE), "\n")

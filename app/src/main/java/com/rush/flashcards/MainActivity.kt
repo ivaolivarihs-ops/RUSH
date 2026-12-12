@@ -25,6 +25,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.rush.flashcards.data.export.ExportFormat
+import com.rush.flashcards.data.local.entity.CardEntity
 import com.rush.flashcards.ui.RushViewModel
 import com.rush.flashcards.ui.navigation.RushRoutes
 import com.rush.flashcards.ui.screens.*
@@ -52,11 +53,14 @@ fun RushAppShell(vm: RushViewModel) {
     val snackbarHostState = remember { SnackbarHostState() }
 
     val allDecks by vm.allDecks.collectAsState()
+    val topLevelDecks by vm.topLevelDecks.collectAsState()
     val favoriteDecks by vm.favoriteDecks.collectAsState()
+    val favoriteCardHits by remember { vm.observeFavoriteCards("") }.collectAsState(initial = emptyList())
     val recentDecks by vm.recentlyStudied.collectAsState()
     val categories by vm.categories.collectAsState()
     val imagesByCard by vm.allCardImages.collectAsState()
     val history by vm.recentHistory.collectAsState()
+    val heatmapCounts by vm.heatmapCounts.collectAsState()
     val totalReviews by vm.totalReviews.collectAsState()
     val knownReviews by vm.knownReviews.collectAsState()
     val deletedDecks by vm.deletedDecks.collectAsState()
@@ -90,14 +94,20 @@ fun RushAppShell(vm: RushViewModel) {
     ) { uri ->
         if (uri != null) {
             vm.handlePickedImportFile(uri) {
-                navController.navigate(RushRoutes.ALL_DECKS) { launchSingleTop = true }
+                navController.navigate(RushRoutes.HOME) { launchSingleTop = true }
             }
         }
     }
 
     val importApkjLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
-    ) { uri -> uri?.let { vm.inspectBackupUri(it) } }
+    ) { uri ->
+        uri?.let {
+            vm.inspectBackupUri(it) {
+                navController.navigate(RushRoutes.HOME) { launchSingleTop = true }
+            }
+        }
+    }
 
     LaunchedEffect(statusMessage) {
         statusMessage?.let {
@@ -111,7 +121,7 @@ fun RushAppShell(vm: RushViewModel) {
         Triple(RushRoutes.ALL_DECKS, "Decks", Icons.Filled.Style),
         Triple(RushRoutes.CATEGORIES, "Categories", Icons.Filled.Folder),
         Triple(RushRoutes.FAVORITES, "Favorites", Icons.Filled.Star),
-        Triple(RushRoutes.RECENTLY_STUDIED, "Recent", Icons.Filled.History),
+        Triple(RushRoutes.RECENTLY_STUDIED, "Recent Activity", Icons.Filled.History),
         Triple(RushRoutes.HISTORY, "Stats", Icons.Filled.Insights),
         Triple(RushRoutes.IMPORT, "Import", Icons.Filled.Download),
         Triple(RushRoutes.CREATE, "Create", Icons.Filled.AddCircleOutline),
@@ -189,13 +199,22 @@ fun RushAppShell(vm: RushViewModel) {
             ) {
                 composable(RushRoutes.HOME) {
                     HomeScreen(
-                        allDecks = allDecks,
+                        topLevelDecks = topLevelDecks,
                         favoriteDecks = favoriteDecks,
-                        recentDecks = recentDecks,
-                        totalReviews = totalReviews,
+                        favoriteCardsCount = favoriteCardHits.size,
+                        heatmapCounts = heatmapCounts,
                         onOpenDeck = { navController.navigate(RushRoutes.deckDetail(it)) },
-                        onStudyDeck = { navController.navigate(RushRoutes.reviewer(it)) },
-                        onToggleFavorite = vm::toggleDeckFavorite,
+                        onStudyDeck = { item ->
+                            if (item.deck.isMainDeck) {
+                                navController.navigate(RushRoutes.reviewMainDeck(item.deck.id))
+                            } else {
+                                navController.navigate(RushRoutes.reviewer(item.deck.id))
+                            }
+                        },
+                        onRenameDeck = vm::renameDeck,
+                        onDeleteDeck = vm::deleteDeck,
+                        onNavigateFavorites = { navController.navigate(RushRoutes.FAVORITES) },
+                        onStudyFavoriteCards = { navController.navigate(RushRoutes.REVIEW_FAVORITES) },
                         onNavigateImport = { navController.navigate(RushRoutes.IMPORT) },
                         onNavigateCreate = { navController.navigate(RushRoutes.CREATE) },
                         onNavigateExport = { navController.navigate(RushRoutes.EXPORT) }
@@ -205,9 +224,16 @@ fun RushAppShell(vm: RushViewModel) {
                     AllDecksScreen(
                         decks = allDecks,
                         categories = categories,
-                        onCreateDeck = vm::createDeck,
+                        onCreateDeck = { title, desc, catId -> vm.createDeck(title, desc, catId) },
                         onOpenDeck = { navController.navigate(RushRoutes.deckDetail(it)) },
-                        onStudyDeck = { navController.navigate(RushRoutes.reviewer(it)) },
+                        onStudyDeck = { id ->
+                            val item = allDecks.firstOrNull { it.deck.id == id }
+                            if (item?.deck?.isMainDeck == true) {
+                                navController.navigate(RushRoutes.reviewMainDeck(id))
+                            } else {
+                                navController.navigate(RushRoutes.reviewer(id))
+                            }
+                        },
                         onToggleFavorite = vm::toggleDeckFavorite
                     )
                 }
@@ -239,7 +265,14 @@ fun RushAppShell(vm: RushViewModel) {
                         cardQuery = cardQuery,
                         onCardQueryChange = { cardQuery = it },
                         onOpenDeck = { navController.navigate(RushRoutes.deckDetail(it)) },
-                        onStudyDeck = { navController.navigate(RushRoutes.reviewer(it)) },
+                        onStudyDeck = { id ->
+                            val item = allDecks.firstOrNull { it.deck.id == id }
+                            if (item?.deck?.isMainDeck == true) {
+                                navController.navigate(RushRoutes.reviewMainDeck(id))
+                            } else {
+                                navController.navigate(RushRoutes.reviewer(id))
+                            }
+                        },
                         onStudyFavoriteCards = { navController.navigate(RushRoutes.REVIEW_FAVORITES) },
                         onToggleDeckFavorite = vm::toggleDeckFavorite,
                         onToggleCardFavorite = vm::toggleCardFavorite
@@ -254,7 +287,12 @@ fun RushAppShell(vm: RushViewModel) {
                     )
                 }
                 composable(RushRoutes.HISTORY) {
-                    LearningHistoryScreen(history = history, totalReviews = totalReviews, knownReviews = knownReviews)
+                    LearningHistoryScreen(
+                        history = history,
+                        heatmapCounts = heatmapCounts,
+                        totalReviews = totalReviews,
+                        knownReviews = knownReviews
+                    )
                 }
                 composable(RushRoutes.IMPORT) {
                     ImportScreen(
@@ -295,8 +333,8 @@ fun RushAppShell(vm: RushViewModel) {
                     CreateScreen(
                         allDecks = allDecks,
                         categories = categories,
-                        onCreateDeck = { title, desc, catId ->
-                            vm.createDeckAndOpen(title, desc, catId) { deckId ->
+                        onCreateDeck = { title, desc, catId, parentId, isMain ->
+                            vm.createDeckAndOpen(title, desc, catId, parentId, isMain) { deckId ->
                                 navController.navigate(RushRoutes.deckDetail(deckId))
                             }
                         },
@@ -307,7 +345,7 @@ fun RushAppShell(vm: RushViewModel) {
                 }
                 composable(RushRoutes.EXPORT) {
                     ExportScreen(
-                        allDecks = allDecks,
+                        allDecks = topLevelDecks,
                         onTriggerExport = { format, deckIds, fileName ->
                             pendingExportFormat = format
                             pendingExportDeckIds = deckIds
@@ -352,15 +390,31 @@ fun RushAppShell(vm: RushViewModel) {
                 composable(RushRoutes.DECK_DETAIL) { entry ->
                     val deckId = entry.arguments?.getString("deckId") ?: return@composable
                     val deck by vm.observeDeck(deckId).collectAsState(initial = null)
+                    val subdecks by remember(deckId) { vm.observeSubdecks(deckId) }.collectAsState(initial = emptyList())
                     val cards by vm.observeCards(deckId).collectAsState(initial = emptyList())
                     DeckDetailScreen(
                         deck = deck,
+                        subdecks = subdecks,
                         cards = cards,
                         allDecks = allDecks,
                         categories = categories,
                         imagesByCard = imagesByCard,
                         imageFileProvider = vm::getImageFile,
                         onStudyDeck = { navController.navigate(RushRoutes.reviewer(deckId)) },
+                        onStudyMainDeck = { navController.navigate(RushRoutes.reviewMainDeck(deckId)) },
+                        onOpenSubdeck = { subId -> navController.navigate(RushRoutes.deckDetail(subId)) },
+                        onStudySubdeck = { subId -> navController.navigate(RushRoutes.reviewer(subId)) },
+                        onCreateSubdeck = { subTitle, subDesc ->
+                            vm.createDeck(
+                                title = subTitle,
+                                description = subDesc,
+                                categoryId = deck?.categoryId,
+                                parentDeckId = deckId,
+                                isMainDeck = false
+                            )
+                        },
+                        onMoveSubdeck = vm::moveSubdeck,
+                        onToggleDeckFavorite = vm::toggleDeckFavorite,
                         onAddCardWithImages = { f, b, n, fUris, bUris ->
                             vm.addCardWithImages(deckId, f, b, n, fUris, bUris)
                         },
@@ -370,16 +424,16 @@ fun RushAppShell(vm: RushViewModel) {
                         onDuplicateCard = vm::duplicateCard,
                         onToggleCardFavorite = vm::toggleCardFavorite,
                         onDeleteCard = vm::deleteCard,
-                        onRenameDeck = { vm.renameDeck(deckId, it) },
+                        onRenameDeck = vm::renameDeck,
                         onAssignCategory = { vm.assignDeckCategory(deckId, it) },
                         onExportDeckFormat = { fmt, suggestedName ->
                             pendingExportFormat = fmt
                             pendingExportDeckIds = setOf(deckId)
                             exportDocumentLauncher.launch(suggestedName)
                         },
-                        onDeleteDeck = {
-                            vm.deleteDeck(deckId)
-                            navController.popBackStack()
+                        onDeleteDeck = { targetId, isCurrent ->
+                            vm.deleteDeck(targetId)
+                            if (isCurrent) navController.popBackStack()
                         }
                     )
                 }
@@ -396,6 +450,27 @@ fun RushAppShell(vm: RushViewModel) {
                         onToggleFavorite = vm::toggleCardFavorite,
                         onFinish = { navController.popBackStack() }
                     )
+                }
+                composable(RushRoutes.REVIEW_MAIN_DECK) { entry ->
+                    val mainDeckId = entry.arguments?.getString("deckId") ?: return@composable
+                    val queue by produceState<List<CardEntity>?>(initialValue = null, key1 = mainDeckId) {
+                        value = vm.loadCombinedMainDeckQueue(mainDeckId)
+                    }
+                    if (queue == null) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                            CircularProgressIndicator()
+                        }
+                    } else {
+                        ReviewerScreen(
+                            cards = queue!!,
+                            imagesByCard = imagesByCard,
+                            imageFileProvider = vm::getImageFile,
+                            previewProvider = vm::previewIntervals,
+                            onRecordReview = vm::recordReview,
+                            onToggleFavorite = vm::toggleCardFavorite,
+                            onFinish = { navController.popBackStack() }
+                        )
+                    }
                 }
                 composable(RushRoutes.REVIEW_FAVORITES) {
                     val favHits by vm.observeFavoriteCards("").collectAsState(initial = emptyList())

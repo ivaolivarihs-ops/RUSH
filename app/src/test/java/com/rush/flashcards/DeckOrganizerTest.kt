@@ -7,6 +7,9 @@ import com.rush.flashcards.data.local.entity.DeckEntity
 import com.rush.flashcards.domain.DeckOrganizer
 import org.junit.Assert.*
 import org.junit.Test
+import java.time.LocalDate
+import java.time.ZoneId
+import kotlin.random.Random
 
 class DeckOrganizerTest {
 
@@ -28,5 +31,43 @@ class DeckOrganizerTest {
 
         val sorted = DeckOrganizer.sortDecks(listOf(d1, d2), DeckOrganizer.DeckSortMode.PINNED_AND_FAVORITES)
         assertEquals("2", sorted.first().deck.id)
+    }
+
+    @Test
+    fun `buildCombinedMainDeckQueue includes cards from every subdeck without duplicates`() {
+        val subA = listOf(
+            CardEntity(id = "a1", deckId = "subA", front = "A1", back = "1"),
+            CardEntity(id = "a2", deckId = "subA", front = "A2", back = "2")
+        )
+        val subB = listOf(
+            CardEntity(id = "b1", deckId = "subB", front = "B1", back = "3"),
+            CardEntity(id = "b2", deckId = "subB", front = "B2", back = "4")
+        )
+        val duplicateRef = CardEntity(id = "a1", deckId = "subC", front = "A1", back = "1")
+
+        val queue = DeckOrganizer.buildCombinedMainDeckQueue(
+            cardsBySubdeck = mapOf("subA" to subA, "subB" to subB, "subC" to listOf(duplicateRef)),
+            nowMs = 1_000_000L,
+            random = Random(42)
+        )
+
+        assertEquals(4, queue.size)
+        assertEquals(setOf("a1", "a2", "b1", "b2"), queue.map { it.id }.toSet())
+    }
+
+    @Test
+    fun `buildHeatmapCounts aggregates review timestamps by local date`() {
+        val zone = ZoneId.of("UTC")
+        val day1Morning = LocalDate.of(2026, 3, 10).atTime(8, 0).atZone(zone).toInstant().toEpochMilli()
+        val day1Evening = LocalDate.of(2026, 3, 10).atTime(20, 30).atZone(zone).toInstant().toEpochMilli()
+        val day2Noon = LocalDate.of(2026, 3, 11).atTime(12, 0).atZone(zone).toInstant().toEpochMilli()
+
+        val counts = DeckOrganizer.buildHeatmapCounts(
+            timestamps = listOf(day1Morning, day1Evening, day2Noon),
+            zoneId = zone
+        )
+
+        assertEquals(2, counts[LocalDate.of(2026, 3, 10)])
+        assertEquals(1, counts[LocalDate.of(2026, 3, 11)])
     }
 }

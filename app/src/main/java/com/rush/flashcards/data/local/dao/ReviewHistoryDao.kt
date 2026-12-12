@@ -23,6 +23,9 @@ interface ReviewHistoryDao {
     """)
     fun observeRecentHistory(): Flow<List<ReviewHistoryItem>>
 
+    @Query("SELECT reviewedAt FROM review_history WHERE deletedAt IS NULL ORDER BY reviewedAt ASC")
+    fun observeAllReviewedTimestamps(): Flow<List<Long>>
+
     @Query("SELECT * FROM review_history WHERE deletedAt IS NULL")
     suspend fun getAllOnce(): List<ReviewHistoryEntity>
 

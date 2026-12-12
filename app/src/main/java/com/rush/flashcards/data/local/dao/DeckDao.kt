@@ -9,17 +9,28 @@ data class DeckWithStats(
     val totalCards: Int,
     val knownCards: Int,
     val difficultCards: Int,
-    val categoryName: String?
+    val categoryName: String?,
+    val subdeckCount: Int = 0
 )
 
 @Dao
 interface DeckDao {
     @Query("""
         SELECT d.*,
-               COUNT(c.id) AS totalCards,
-               COALESCE(SUM(CASE WHEN c.status = 'REVIEW' THEN 1 ELSE 0 END), 0) AS knownCards,
-               COALESCE(SUM(CASE WHEN c.status = 'RELEARNING' OR c.status = 'LEARNING' THEN 1 ELSE 0 END), 0) AS difficultCards,
-               cat.name AS categoryName
+               CASE WHEN d.isMainDeck = 1
+                    THEN (SELECT COUNT(*) FROM cards sc INNER JOIN decks sd ON sd.id = sc.deckId AND sd.deletedAt IS NULL WHERE sd.parentDeckId = d.id AND sc.deletedAt IS NULL)
+                    ELSE COUNT(c.id)
+               END AS totalCards,
+               CASE WHEN d.isMainDeck = 1
+                    THEN (SELECT COUNT(*) FROM cards sc INNER JOIN decks sd ON sd.id = sc.deckId AND sd.deletedAt IS NULL WHERE sd.parentDeckId = d.id AND sc.deletedAt IS NULL AND sc.status = 'REVIEW')
+                    ELSE COALESCE(SUM(CASE WHEN c.status = 'REVIEW' THEN 1 ELSE 0 END), 0)
+               END AS knownCards,
+               CASE WHEN d.isMainDeck = 1
+                    THEN (SELECT COUNT(*) FROM cards sc INNER JOIN decks sd ON sd.id = sc.deckId AND sd.deletedAt IS NULL WHERE sd.parentDeckId = d.id AND sc.deletedAt IS NULL AND (sc.status = 'RELEARNING' OR sc.status = 'LEARNING'))
+                    ELSE COALESCE(SUM(CASE WHEN c.status = 'RELEARNING' OR c.status = 'LEARNING' THEN 1 ELSE 0 END), 0)
+               END AS difficultCards,
+               cat.name AS categoryName,
+               (SELECT COUNT(*) FROM decks sd WHERE sd.parentDeckId = d.id AND sd.deletedAt IS NULL) AS subdeckCount
         FROM decks d
         LEFT JOIN cards c ON c.deckId = d.id AND c.deletedAt IS NULL
         LEFT JOIN categories cat ON cat.id = d.categoryId AND cat.deletedAt IS NULL
@@ -31,10 +42,61 @@ interface DeckDao {
 
     @Query("""
         SELECT d.*,
+               CASE WHEN d.isMainDeck = 1
+                    THEN (SELECT COUNT(*) FROM cards sc INNER JOIN decks sd ON sd.id = sc.deckId AND sd.deletedAt IS NULL WHERE sd.parentDeckId = d.id AND sc.deletedAt IS NULL)
+                    ELSE COUNT(c.id)
+               END AS totalCards,
+               CASE WHEN d.isMainDeck = 1
+                    THEN (SELECT COUNT(*) FROM cards sc INNER JOIN decks sd ON sd.id = sc.deckId AND sd.deletedAt IS NULL WHERE sd.parentDeckId = d.id AND sc.deletedAt IS NULL AND sc.status = 'REVIEW')
+                    ELSE COALESCE(SUM(CASE WHEN c.status = 'REVIEW' THEN 1 ELSE 0 END), 0)
+               END AS knownCards,
+               CASE WHEN d.isMainDeck = 1
+                    THEN (SELECT COUNT(*) FROM cards sc INNER JOIN decks sd ON sd.id = sc.deckId AND sd.deletedAt IS NULL WHERE sd.parentDeckId = d.id AND sc.deletedAt IS NULL AND (sc.status = 'RELEARNING' OR sc.status = 'LEARNING'))
+                    ELSE COALESCE(SUM(CASE WHEN c.status = 'RELEARNING' OR c.status = 'LEARNING' THEN 1 ELSE 0 END), 0)
+               END AS difficultCards,
+               cat.name AS categoryName,
+               (SELECT COUNT(*) FROM decks sd WHERE sd.parentDeckId = d.id AND sd.deletedAt IS NULL) AS subdeckCount
+        FROM decks d
+        LEFT JOIN cards c ON c.deckId = d.id AND c.deletedAt IS NULL
+        LEFT JOIN categories cat ON cat.id = d.categoryId AND cat.deletedAt IS NULL
+        WHERE d.deletedAt IS NULL AND d.isArchived = 0 AND d.parentDeckId IS NULL
+        GROUP BY d.id
+        ORDER BY d.isMainDeck DESC, d.isPinned DESC, d.isFavorite DESC, d.updatedAt DESC
+    """)
+    fun observeTopLevelWithStats(): Flow<List<DeckWithStats>>
+
+    @Query("""
+        SELECT d.*,
                COUNT(c.id) AS totalCards,
                COALESCE(SUM(CASE WHEN c.status = 'REVIEW' THEN 1 ELSE 0 END), 0) AS knownCards,
                COALESCE(SUM(CASE WHEN c.status = 'RELEARNING' OR c.status = 'LEARNING' THEN 1 ELSE 0 END), 0) AS difficultCards,
-               cat.name AS categoryName
+               cat.name AS categoryName,
+               0 AS subdeckCount
+        FROM decks d
+        LEFT JOIN cards c ON c.deckId = d.id AND c.deletedAt IS NULL
+        LEFT JOIN categories cat ON cat.id = d.categoryId AND cat.deletedAt IS NULL
+        WHERE d.deletedAt IS NULL AND d.isArchived = 0 AND d.parentDeckId = :parentDeckId
+        GROUP BY d.id
+        ORDER BY d.isPinned DESC, d.isFavorite DESC, d.title ASC
+    """)
+    fun observeSubdecksWithStats(parentDeckId: String): Flow<List<DeckWithStats>>
+
+    @Query("""
+        SELECT d.*,
+               CASE WHEN d.isMainDeck = 1
+                    THEN (SELECT COUNT(*) FROM cards sc INNER JOIN decks sd ON sd.id = sc.deckId AND sd.deletedAt IS NULL WHERE sd.parentDeckId = d.id AND sc.deletedAt IS NULL)
+                    ELSE COUNT(c.id)
+               END AS totalCards,
+               CASE WHEN d.isMainDeck = 1
+                    THEN (SELECT COUNT(*) FROM cards sc INNER JOIN decks sd ON sd.id = sc.deckId AND sd.deletedAt IS NULL WHERE sd.parentDeckId = d.id AND sc.deletedAt IS NULL AND sc.status = 'REVIEW')
+                    ELSE COALESCE(SUM(CASE WHEN c.status = 'REVIEW' THEN 1 ELSE 0 END), 0)
+               END AS knownCards,
+               CASE WHEN d.isMainDeck = 1
+                    THEN (SELECT COUNT(*) FROM cards sc INNER JOIN decks sd ON sd.id = sc.deckId AND sd.deletedAt IS NULL WHERE sd.parentDeckId = d.id AND sc.deletedAt IS NULL AND (sc.status = 'RELEARNING' OR sc.status = 'LEARNING'))
+                    ELSE COALESCE(SUM(CASE WHEN c.status = 'RELEARNING' OR c.status = 'LEARNING' THEN 1 ELSE 0 END), 0)
+               END AS difficultCards,
+               cat.name AS categoryName,
+               (SELECT COUNT(*) FROM decks sd WHERE sd.parentDeckId = d.id AND sd.deletedAt IS NULL) AS subdeckCount
         FROM decks d
         LEFT JOIN cards c ON c.deckId = d.id AND c.deletedAt IS NULL
         LEFT JOIN categories cat ON cat.id = d.categoryId AND cat.deletedAt IS NULL
@@ -49,7 +111,8 @@ interface DeckDao {
                COUNT(c.id) AS totalCards,
                COALESCE(SUM(CASE WHEN c.status = 'REVIEW' THEN 1 ELSE 0 END), 0) AS knownCards,
                COALESCE(SUM(CASE WHEN c.status = 'RELEARNING' OR c.status = 'LEARNING' THEN 1 ELSE 0 END), 0) AS difficultCards,
-               cat.name AS categoryName
+               cat.name AS categoryName,
+               (SELECT COUNT(*) FROM decks sd WHERE sd.parentDeckId = d.id AND sd.deletedAt IS NULL) AS subdeckCount
         FROM decks d
         LEFT JOIN cards c ON c.deckId = d.id AND c.deletedAt IS NULL
         LEFT JOIN categories cat ON cat.id = d.categoryId AND cat.deletedAt IS NULL
@@ -65,7 +128,8 @@ interface DeckDao {
                COUNT(c.id) AS totalCards,
                COALESCE(SUM(CASE WHEN c.status = 'REVIEW' THEN 1 ELSE 0 END), 0) AS knownCards,
                COALESCE(SUM(CASE WHEN c.status = 'RELEARNING' OR c.status = 'LEARNING' THEN 1 ELSE 0 END), 0) AS difficultCards,
-               cat.name AS categoryName
+               cat.name AS categoryName,
+               (SELECT COUNT(*) FROM decks sd WHERE sd.parentDeckId = d.id AND sd.deletedAt IS NULL) AS subdeckCount
         FROM decks d
         LEFT JOIN cards c ON c.deckId = d.id AND c.deletedAt IS NULL
         LEFT JOIN categories cat ON cat.id = d.categoryId AND cat.deletedAt IS NULL
@@ -84,6 +148,9 @@ interface DeckDao {
     @Query("SELECT * FROM decks WHERE id = :id AND deletedAt IS NULL")
     fun observeById(id: String): Flow<DeckEntity?>
 
+    @Query("SELECT * FROM decks WHERE parentDeckId = :parentDeckId AND deletedAt IS NULL ORDER BY title ASC")
+    suspend fun getSubdecksOnce(parentDeckId: String): List<DeckEntity>
+
     @Query("SELECT * FROM decks WHERE deletedAt IS NULL")
     suspend fun getAllOnce(): List<DeckEntity>
 
@@ -95,7 +162,8 @@ interface DeckDao {
                COUNT(c.id) AS totalCards,
                COALESCE(SUM(CASE WHEN c.status = 'REVIEW' THEN 1 ELSE 0 END), 0) AS knownCards,
                COALESCE(SUM(CASE WHEN c.status = 'RELEARNING' OR c.status = 'LEARNING' THEN 1 ELSE 0 END), 0) AS difficultCards,
-               cat.name AS categoryName
+               cat.name AS categoryName,
+               (SELECT COUNT(*) FROM decks sd WHERE sd.parentDeckId = d.id AND sd.deletedAt IS NULL) AS subdeckCount
         FROM decks d
         LEFT JOIN cards c ON c.deckId = d.id AND c.deletedAt IS NULL
         LEFT JOIN categories cat ON cat.id = d.categoryId AND cat.deletedAt IS NULL
@@ -118,6 +186,9 @@ interface DeckDao {
     @Query("UPDATE decks SET title = :title, updatedAt = :updatedAt WHERE id = :id")
     suspend fun rename(id: String, title: String, updatedAt: Long = System.currentTimeMillis())
 
+    @Query("UPDATE decks SET parentDeckId = :parentDeckId, updatedAt = :updatedAt WHERE id = :id")
+    suspend fun setParentDeck(id: String, parentDeckId: String?, updatedAt: Long = System.currentTimeMillis())
+
     @Query("UPDATE decks SET isFavorite = :isFavorite, updatedAt = :updatedAt WHERE id = :id")
     suspend fun setFavorite(id: String, isFavorite: Boolean, updatedAt: Long = System.currentTimeMillis())
 
@@ -135,6 +206,9 @@ interface DeckDao {
 
     @Query("UPDATE decks SET deletedAt = :deletedAt WHERE id = :id")
     suspend fun setDeletedAt(id: String, deletedAt: Long?)
+
+    @Query("UPDATE decks SET deletedAt = :deletedAt WHERE parentDeckId = :parentDeckId")
+    suspend fun setDeletedAtForParent(parentDeckId: String, deletedAt: Long?)
 
     @Query("DELETE FROM decks WHERE id = :id")
     suspend fun deleteById(id: String)

@@ -5,6 +5,7 @@ import androidx.room.withTransaction
 import com.rush.flashcards.data.backup.*
 import com.rush.flashcards.data.export.ApkgPackageManager
 import com.rush.flashcards.data.export.DeckExporter
+import com.rush.flashcards.data.export.DetectedPackageType
 import com.rush.flashcards.data.export.ExportFormat
 import com.rush.flashcards.data.importer.BulkRowPreview
 import com.rush.flashcards.data.importer.ImportedStudySet
@@ -38,6 +39,8 @@ class RushRepository(
     private val settingsDao = db.settingsDao()
 
     fun observeAllDecks(): Flow<List<DeckWithStats>> = deckDao.observeAllWithStats()
+    fun observeTopLevelDecks(): Flow<List<DeckWithStats>> = deckDao.observeTopLevelWithStats()
+    fun observeSubdecks(parentDeckId: String): Flow<List<DeckWithStats>> = deckDao.observeSubdecksWithStats(parentDeckId)
     fun observeFavoriteDecks(): Flow<List<DeckWithStats>> = deckDao.observeFavoriteDecks()
     fun observeRecentlyStudied(): Flow<List<DeckWithStats>> = deckDao.observeRecentlyStudied()
     fun observeDecksByCategory(categoryId: String): Flow<List<DeckWithStats>> = deckDao.observeByCategory(categoryId)
@@ -50,16 +53,27 @@ class RushRepository(
     fun observeFavoriteCards(query: String = ""): Flow<List<CardSearchHit>> = cardDao.observeFavoriteHits(query)
     fun observeCategories(): Flow<List<CategoryEntity>> = categoryDao.observeAll()
     fun observeRecentHistory(): Flow<List<ReviewHistoryItem>> = historyDao.observeRecentHistory()
+    fun observeHeatmapTimestamps(): Flow<List<Long>> = historyDao.observeAllReviewedTimestamps()
     fun observeTotalReviews(): Flow<Int> = historyDao.observeTotalReviewsCount()
     fun observeKnownReviews(): Flow<Int> = historyDao.observeKnownReviewsCount()
     fun observeSettings(): Flow<List<AppSettingsEntity>> = settingsDao.observeAll()
 
     fun getImageFile(fileName: String): File? = imageStorage?.getFile(fileName)
+    fun detectPackageType(inputStream: InputStream): DetectedPackageType = apkgManager.detectPackageType(inputStream)
+
+    suspend fun getCardsBySubdeckForMainDeck(mainDeckId: String): Map<String, List<CardEntity>> {
+        val subdecks = deckDao.getSubdecksOnce(mainDeckId)
+        if (subdecks.isEmpty()) return emptyMap()
+        val allCards = cardDao.getByDeckIdsOnce(subdecks.map { it.id })
+        return allCards.groupBy { it.deckId }
+    }
 
     suspend fun createDeck(
         title: String,
         description: String = "",
         categoryId: String? = null,
+        parentDeckId: String? = null,
+        isMainDeck: Boolean = false,
         sourceType: DeckSourceType = DeckSourceType.LOCAL,
         sourceUrl: String? = null
     ): DeckEntity {
@@ -69,6 +83,8 @@ class RushRepository(
             title = title.trim(),
             description = description.trim(),
             categoryId = categoryId,
+            parentDeckId = parentDeckId,
+            isMainDeck = isMainDeck,
             sourceType = sourceType,
             sourceUrl = sourceUrl,
             createdAt = now,
@@ -78,10 +94,15 @@ class RushRepository(
         return deck
     }
 
+    suspend fun moveSubdeck(deckId: String, newParentDeckId: String?) {
+        deckDao.setParentDeck(deckId, newParentDeckId)
+    }
+
     suspend fun saveImportedStudySet(
         studySet: ImportedStudySet,
         customTitle: String? = null,
-        categoryId: String? = null
+        categoryId: String? = null,
+        parentDeckId: String? = null
     ): DeckEntity {
         return db.withTransaction {
             val now = System.currentTimeMillis()
@@ -90,6 +111,8 @@ class RushRepository(
                 title = (customTitle?.trim()?.takeIf { it.isNotBlank() } ?: studySet.title),
                 description = if (studySet.sourceUrl != null) "Imported from Quizlet" else "Imported study set",
                 categoryId = categoryId,
+                parentDeckId = parentDeckId,
+                isMainDeck = false,
                 sourceType = if (studySet.sourceUrl != null) DeckSourceType.QUIZLET else DeckSourceType.LOCAL,
                 sourceUrl = studySet.sourceUrl,
                 createdAt = now,
@@ -119,19 +142,26 @@ class RushRepository(
         targetDeckId: String?,
         newDeckTitle: String,
         categoryId: String?,
+        parentDeckId: String? = null,
         skipDuplicates: Boolean
     ): Pair<DeckEntity, Int> {
         val filtered = if (skipDuplicates) rows.filterNot { it.isDuplicate } else rows
         return db.withTransaction {
             val now = System.currentTimeMillis()
             val deck = if (targetDeckId != null) {
-                deckDao.getById(targetDeckId) ?: createDeck(newDeckTitle.ifBlank { "Imported Deck" }, categoryId = categoryId)
+                deckDao.getById(targetDeckId) ?: createDeck(
+                    newDeckTitle.ifBlank { "Imported Deck" },
+                    categoryId = categoryId,
+                    parentDeckId = parentDeckId
+                )
             } else {
                 val created = DeckEntity(
                     id = UUID.randomUUID().toString(),
                     title = newDeckTitle.trim().ifBlank { "Imported Deck" },
                     description = "Bulk imported (${filtered.size} cards)",
                     categoryId = categoryId,
+                    parentDeckId = parentDeckId,
+                    isMainDeck = false,
                     sourceType = DeckSourceType.LOCAL,
                     createdAt = now,
                     updatedAt = now
@@ -169,11 +199,32 @@ class RushRepository(
         var totalCards = 0
         db.withTransaction {
             val now = System.currentTimeMillis()
+            val createdMainDecks = mutableMapOf<String, DeckEntity>()
+
             importedDecks.forEach { impDeck ->
+                val parentId = impDeck.mainDeckTitle?.let { mainTitle ->
+                    createdMainDecks.getOrPut(mainTitle) {
+                        val main = DeckEntity(
+                            id = UUID.randomUUID().toString(),
+                            title = mainTitle,
+                            description = "Imported Anki Main Deck",
+                            isMainDeck = true,
+                            sourceType = DeckSourceType.LOCAL,
+                            createdAt = now,
+                            updatedAt = now
+                        )
+                        deckDao.upsert(main)
+                        totalDecks++
+                        main
+                    }.id
+                }
+
                 val deck = DeckEntity(
                     id = UUID.randomUUID().toString(),
                     title = impDeck.title,
                     description = "Imported from Anki (.apkg)",
+                    parentDeckId = parentId,
+                    isMainDeck = false,
                     sourceType = DeckSourceType.LOCAL,
                     createdAt = now,
                     updatedAt = now
@@ -243,8 +294,13 @@ class RushRepository(
     suspend fun softDeleteDeck(deckId: String): Long {
         val now = System.currentTimeMillis()
         db.withTransaction {
+            val subdecks = deckDao.getSubdecksOnce(deckId)
             deckDao.setDeletedAt(deckId, now)
             cardDao.setDeletedAtForDeck(deckId, now)
+            if (subdecks.isNotEmpty()) {
+                deckDao.setDeletedAtForParent(deckId, now)
+                subdecks.forEach { sd -> cardDao.setDeletedAtForDeck(sd.id, now) }
+            }
         }
         return now
     }
@@ -253,6 +309,9 @@ class RushRepository(
         db.withTransaction {
             deckDao.setDeletedAt(deckId, null)
             cardDao.setDeletedAtForDeck(deckId, null)
+            deckDao.setDeletedAtForParent(deckId, null)
+            val restoredSubs = deckDao.getSubdecksOnce(deckId)
+            restoredSubs.forEach { sd -> cardDao.setDeletedAtForDeck(sd.id, null) }
         }
     }
 
@@ -402,6 +461,7 @@ class RushRepository(
         db.withTransaction {
             cardDao.upsert(outcome.updatedCard)
             deckDao.updateLastStudied(card.deckId, now)
+            deck?.parentDeckId?.let { parentId -> deckDao.updateLastStudied(parentId, now) }
             historyDao.insert(historyEntry)
         }
         studyHook.onCardReviewed(outcome.updatedCard, rating)
@@ -440,10 +500,7 @@ class RushRepository(
                 }
                 is UndoableAction.ToggleDeckFavorite -> deckDao.setFavorite(action.deckId, !action.previousFavorite)
                 is UndoableAction.ToggleCardFavorite -> cardDao.setFavorite(action.cardId, !action.previousFavorite)
-                is UndoableAction.SoftDeleteDeck -> {
-                    deckDao.setDeletedAt(action.deckId, action.deletedAt)
-                    cardDao.setDeletedAtForDeck(action.deckId, action.deletedAt)
-                }
+                is UndoableAction.SoftDeleteDeck -> softDeleteDeck(action.deckId)
                 is UndoableAction.SoftDeleteCard -> cardDao.setDeletedAt(action.cardId, action.deletedAt)
             }
         }
@@ -510,10 +567,20 @@ class RushRepository(
         deckIds: Set<String>?,
         outputStream: OutputStream
     ): String {
-        val targetDecks = if (deckIds == null) {
+        val expandedIds = if (deckIds == null) {
+            null
+        } else {
+            val set = deckIds.toMutableSet()
+            deckIds.forEach { id ->
+                deckDao.getSubdecksOnce(id).forEach { sd -> set.add(sd.id) }
+            }
+            set
+        }
+
+        val targetDecks = if (expandedIds == null) {
             deckDao.getAllOnce()
         } else {
-            deckDao.getByIds(deckIds.toList())
+            deckDao.getByIds(expandedIds.toList())
         }
         val targetIds = targetDecks.map { it.id }
         val cards = if (targetIds.isEmpty()) emptyList() else cardDao.getByDeckIdsOnce(targetIds)
@@ -521,10 +588,10 @@ class RushRepository(
 
         return when (format) {
             ExportFormat.APKJ -> {
-                val manifest = if (deckIds == null) {
+                val manifest = if (expandedIds == null) {
                     exportAllToApkj(outputStream)
                 } else {
-                    exportDecksToApkj(deckIds, outputStream)
+                    exportDecksToApkj(expandedIds, outputStream)
                 }
                 "Exported ${manifest.deckCount} deck(s), ${manifest.cardCount} card(s) to .apkj"
             }

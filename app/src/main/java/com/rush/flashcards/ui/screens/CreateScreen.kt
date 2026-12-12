@@ -20,17 +20,22 @@ import com.rush.flashcards.data.local.entity.CategoryEntity
 fun CreateScreen(
     allDecks: List<DeckWithStats>,
     categories: List<CategoryEntity>,
-    onCreateDeck: (title: String, description: String, categoryId: String?) -> Unit,
+    onCreateDeck: (title: String, description: String, categoryId: String?, parentDeckId: String?, isMainDeck: Boolean) -> Unit,
     onCreateCategory: (String) -> Unit,
     onAddCardToDeck: (deckId: String, front: String, back: String, notes: String) -> Unit,
     onOpenDeck: (String) -> Unit
 ) {
     var deckTitle by remember { mutableStateOf("") }
     var deckDesc by remember { mutableStateOf("") }
+    var isMainDeck by remember { mutableStateOf(true) }
+    var selectedParentId by remember { mutableStateOf<String?>(null) }
     var selectedCatId by remember { mutableStateOf<String?>(null) }
     var showNewCatDialog by remember { mutableStateOf(false) }
 
-    var quickDeckId by remember(allDecks) { mutableStateOf(allDecks.firstOrNull()?.deck?.id) }
+    val mainDecks = remember(allDecks) { allDecks.filter { it.deck.isMainDeck } }
+    val cardDecks = remember(allDecks) { allDecks.filter { !it.deck.isMainDeck } }
+
+    var quickDeckId by remember(cardDecks) { mutableStateOf(cardDecks.firstOrNull()?.deck?.id) }
     var cardFront by remember { mutableStateOf("") }
     var cardBack by remember { mutableStateOf("") }
     var cardNotes by remember { mutableStateOf("") }
@@ -45,10 +50,52 @@ fun CreateScreen(
         ElevatedCard(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("New Deck", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = isMainDeck,
+                        onClick = { isMainDeck = true; selectedParentId = null },
+                        label = { Text("Main Deck") }
+                    )
+                    FilterChip(
+                        selected = !isMainDeck && selectedParentId != null,
+                        onClick = {
+                            isMainDeck = false
+                            if (selectedParentId == null) selectedParentId = mainDecks.firstOrNull()?.deck?.id
+                        },
+                        enabled = mainDecks.isNotEmpty(),
+                        label = { Text("Subdeck") }
+                    )
+                    FilterChip(
+                        selected = !isMainDeck && selectedParentId == null,
+                        onClick = { isMainDeck = false; selectedParentId = null },
+                        label = { Text("Standard") }
+                    )
+                }
+
+                if (!isMainDeck && mainDecks.isNotEmpty()) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                    ) {
+                        FilterChip(
+                            selected = selectedParentId == null,
+                            onClick = { selectedParentId = null },
+                            label = { Text("No Parent") }
+                        )
+                        mainDecks.forEach { m ->
+                            FilterChip(
+                                selected = selectedParentId == m.deck.id,
+                                onClick = { selectedParentId = m.deck.id },
+                                label = { Text(m.deck.title) }
+                            )
+                        }
+                    }
+                }
+
                 OutlinedTextField(
                     value = deckTitle,
                     onValueChange = { deckTitle = it },
-                    label = { Text("Deck Title") },
+                    label = { Text(if (isMainDeck) "Main Deck Title (e.g. NURSING)" else "Deck Title") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -86,7 +133,7 @@ fun CreateScreen(
 
                 Button(
                     onClick = {
-                        onCreateDeck(deckTitle, deckDesc, selectedCatId)
+                        onCreateDeck(deckTitle, deckDesc, selectedCatId, selectedParentId, isMainDeck)
                         deckTitle = ""
                         deckDesc = ""
                     },
@@ -95,12 +142,12 @@ fun CreateScreen(
                 ) {
                     Icon(Icons.Filled.AddCircleOutline, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Create Deck")
+                    Text("Create")
                 }
             }
         }
 
-        if (allDecks.isNotEmpty()) {
+        if (cardDecks.isNotEmpty()) {
             ElevatedCard(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Quick Add Card", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
@@ -108,7 +155,7 @@ fun CreateScreen(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
                     ) {
-                        allDecks.forEach { d ->
+                        cardDecks.forEach { d ->
                             FilterChip(
                                 selected = quickDeckId == d.deck.id,
                                 onClick = { quickDeckId = d.deck.id },
@@ -157,7 +204,7 @@ fun CreateScreen(
                         }
                         quickDeckId?.let { id ->
                             OutlinedButton(onClick = { onOpenDeck(id) }) {
-                                Text("Open Deck")
+                                Text("Open")
                             }
                         }
                     }

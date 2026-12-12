@@ -17,13 +17,23 @@ import kotlinx.serialization.Serializable
             onDelete = ForeignKey.SET_NULL
         )
     ],
-    indices = [Index("categoryId"), Index("isFavorite"), Index("isPinned"), Index("isArchived"), Index("lastStudiedAt"), Index("deletedAt")]
+    indices = [
+        Index("categoryId"),
+        Index("parentDeckId"),
+        Index("isFavorite"),
+        Index("isPinned"),
+        Index("isArchived"),
+        Index("lastStudiedAt"),
+        Index("deletedAt")
+    ]
 )
 data class DeckEntity(
     @PrimaryKey val id: String,
     val title: String,
     val description: String = "",
     val categoryId: String? = null,
+    val parentDeckId: String? = null,
+    val isMainDeck: Boolean = false,
     val coverIcon: String = "style",
     val sourceType: DeckSourceType = DeckSourceType.LOCAL,
     val sourceUrl: String? = null,

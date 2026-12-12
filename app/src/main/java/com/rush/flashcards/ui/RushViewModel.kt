@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import com.rush.flashcards.RushApplication
 import com.rush.flashcards.data.backup.ApkjInspectResult
 import com.rush.flashcards.data.backup.ApkjPayload
+import com.rush.flashcards.data.export.DetectedPackageType
 import com.rush.flashcards.data.export.ExportFormat
 import com.rush.flashcards.data.importer.*
 import com.rush.flashcards.data.local.dao.CardSearchHit
@@ -21,6 +22,7 @@ import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.time.LocalDate
 
 class RushViewModel(application: Application) : AndroidViewModel(application) {
     private val repo = (application as RushApplication).repository
@@ -29,6 +31,8 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     private val undoRedoManager = UndoRedoManager()
 
     val allDecks: StateFlow<List<DeckWithStats>> = repo.observeAllDecks()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val topLevelDecks: StateFlow<List<DeckWithStats>> = repo.observeTopLevelDecks()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val favoriteDecks: StateFlow<List<DeckWithStats>> = repo.observeFavoriteDecks()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -41,6 +45,9 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
     val recentHistory: StateFlow<List<ReviewHistoryItem>> = repo.observeRecentHistory()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val heatmapCounts: StateFlow<Map<LocalDate, Int>> = repo.observeHeatmapTimestamps()
+        .map { timestamps -> DeckOrganizer.buildHeatmapCounts(timestamps) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
     val totalReviews: StateFlow<Int> = repo.observeTotalReviews()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
     val knownReviews: StateFlow<Int> = repo.observeKnownReviews()
@@ -93,14 +100,34 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun observeDeck(deckId: String): Flow<DeckEntity?> = repo.observeDeck(deckId)
+    fun observeSubdecks(parentDeckId: String): Flow<List<DeckWithStats>> = repo.observeSubdecks(parentDeckId)
     fun observeCards(deckId: String): Flow<List<CardEntity>> = repo.observeCards(deckId)
     fun observeDecksByCategory(categoryId: String): Flow<List<DeckWithStats>> = repo.observeDecksByCategory(categoryId)
     fun observeFavoriteCards(query: String): Flow<List<CardSearchHit>> = repo.observeFavoriteCards(query)
 
-    fun createDeck(title: String, description: String = "", categoryId: String? = null) {
+    suspend fun loadCombinedMainDeckQueue(mainDeckId: String): List<CardEntity> {
+        return withContext(Dispatchers.IO) {
+            val cardsBySub = repo.getCardsBySubdeckForMainDeck(mainDeckId)
+            DeckOrganizer.buildCombinedMainDeckQueue(cardsBySub)
+        }
+    }
+
+    fun createDeck(
+        title: String,
+        description: String = "",
+        categoryId: String? = null,
+        parentDeckId: String? = null,
+        isMainDeck: Boolean = false
+    ) {
         if (title.isBlank()) return
         viewModelScope.launch {
-            repo.createDeck(title, description, categoryId)
+            repo.createDeck(
+                title = title,
+                description = description,
+                categoryId = categoryId,
+                parentDeckId = parentDeckId,
+                isMainDeck = isMainDeck
+            )
             _statusMessage.value = "Created '$title'"
         }
     }
@@ -109,13 +136,28 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
         title: String,
         description: String = "",
         categoryId: String? = null,
+        parentDeckId: String? = null,
+        isMainDeck: Boolean = false,
         onCreated: (String) -> Unit
     ) {
         if (title.isBlank()) return
         viewModelScope.launch {
-            val deck = repo.createDeck(title, description, categoryId)
+            val deck = repo.createDeck(
+                title = title,
+                description = description,
+                categoryId = categoryId,
+                parentDeckId = parentDeckId,
+                isMainDeck = isMainDeck
+            )
             _statusMessage.value = "Created '${deck.title}'"
             onCreated(deck.id)
+        }
+    }
+
+    fun moveSubdeck(deckId: String, newParentDeckId: String?) {
+        viewModelScope.launch {
+            repo.moveSubdeck(deckId, newParentDeckId)
+            _statusMessage.value = "Moved subdeck"
         }
     }
 
@@ -140,7 +182,7 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
             val deletedAt = repo.softDeleteDeck(deckId)
             undoRedoManager.record(UndoableAction.SoftDeleteDeck(deckId, deletedAt))
             syncUndoState()
-            _statusMessage.value = "Moved deck to Trash"
+            _statusMessage.value = "Moved to Trash"
         }
     }
 
@@ -317,14 +359,29 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
 
     fun dismissQuizletWebView() { _quizletWebViewRequest.value = null }
 
-    // --- Unified File Import (CSV / TSV / TXT / JSON / APKG / APKJ) ---
+    // --- Content-Aware File Import (APKG / APKJ / CSV / TSV / TXT / JSON) ---
     fun handlePickedImportFile(uri: Uri, onApkgSuccess: () -> Unit) {
         val name = queryDisplayName(uri)
-        val lower = name?.lowercase().orEmpty()
-        when {
-            lower.endsWith(".apkj") -> inspectBackupUri(uri)
-            lower.endsWith(".apkg") -> importApkgUri(uri, onApkgSuccess)
-            else -> loadBulkFileUri(uri, name)
+        viewModelScope.launch {
+            val detected = withContext(Dispatchers.IO) {
+                getApplication<Application>().contentResolver.openInputStream(uri)?.use { input ->
+                    repo.detectPackageType(input)
+                } ?: DetectedPackageType.TEXT_OR_OTHER
+            }
+            when (detected) {
+                DetectedPackageType.APKG -> importApkgUri(uri, onApkgSuccess)
+                DetectedPackageType.APKJ -> inspectBackupUri(uri)
+                DetectedPackageType.TEXT_OR_OTHER -> {
+                    val lower = name?.lowercase().orEmpty()
+                    if (lower.endsWith(".apkg")) {
+                        importApkgUri(uri, onApkgSuccess)
+                    } else if (lower.endsWith(".apkj")) {
+                        inspectBackupUri(uri)
+                    } else {
+                        loadBulkFileUri(uri, name)
+                    }
+                }
+            }
         }
     }
 
@@ -383,14 +440,6 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         _bulkRawText.value = rawText
         viewModelScope.launch {
-            val existingFronts = if (targetDeckId != null) {
-                withContext(Dispatchers.IO) {
-                    // Check duplicates against existing deck if selected
-                    emptySet<String>()
-                }
-            } else {
-                emptySet()
-            }
             val parsed = withContext(Dispatchers.Default) {
                 bulkImporter.parse(
                     rawContent = rawText,
@@ -401,7 +450,7 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
                     backCol = backCol,
                     notesCol = notesCol,
                     hasHeaderRow = hasHeaderRow,
-                    existingFronts = existingFronts
+                    existingFronts = emptySet()
                 )
             }
             _bulkParseResult.value = parsed
@@ -460,8 +509,17 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     fun exportAllBackup(uri: Uri) = exportDecksToUri(ExportFormat.APKJ, null, uri)
     fun exportSingleDeckBackup(deckId: String, uri: Uri) = exportDecksToUri(ExportFormat.APKJ, setOf(deckId), uri)
 
-    fun inspectBackupUri(uri: Uri) {
+    fun inspectBackupUri(uri: Uri, onApkgDetected: () -> Unit = {}) {
         viewModelScope.launch {
+            val detected = withContext(Dispatchers.IO) {
+                getApplication<Application>().contentResolver.openInputStream(uri)?.use { input ->
+                    repo.detectPackageType(input)
+                } ?: DetectedPackageType.APKJ
+            }
+            if (detected == DetectedPackageType.APKG) {
+                importApkgUri(uri, onApkgDetected)
+                return@launch
+            }
             runCatching {
                 withContext(Dispatchers.IO) {
                     getApplication<Application>().contentResolver.openInputStream(uri)?.use { input ->

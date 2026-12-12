@@ -10,12 +10,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.rush.flashcards.data.local.dao.ReviewHistoryItem
 import com.rush.flashcards.domain.FsrsScheduler
+import com.rush.flashcards.ui.components.StudyHeatmap
 import java.text.SimpleDateFormat
+import java.time.LocalDate
 import java.util.*
 
 @Composable
 fun LearningHistoryScreen(
     history: List<ReviewHistoryItem>,
+    heatmapCounts: Map<LocalDate, Int>,
     totalReviews: Int,
     knownReviews: Int
 ) {
@@ -24,9 +27,12 @@ fun LearningHistoryScreen(
 
     LazyColumn(
         contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
         modifier = Modifier.fillMaxSize()
     ) {
+        item {
+            StudyHeatmap(dailyCounts = heatmapCounts, weeksToShow = 18)
+        }
         item {
             ElevatedCard(modifier = Modifier.fillMaxWidth()) {
                 Row(
