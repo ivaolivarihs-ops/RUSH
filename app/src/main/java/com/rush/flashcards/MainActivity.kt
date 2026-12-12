@@ -41,8 +41,6 @@ class MainActivity : ComponentActivity() {
         setContent {
             val vm: RushViewModel = viewModel()
             val themeMode by vm.themeMode.collectAsState()
-    val timerEnabled by vm.timerEnabled.collectAsState()
-    val timerDurationSec by vm.timerDurationSec.collectAsState()
             RushTheme(themeMode = themeMode) { RushAppShell(vm) }
         }
     }
@@ -72,6 +70,8 @@ fun RushAppShell(vm: RushViewModel) {
     val deletedCards by vm.deletedCards.collectAsState()
     val deletedCategories by vm.deletedCategories.collectAsState()
     val themeMode by vm.themeMode.collectAsState()
+    val timerEnabled by vm.timerEnabled.collectAsState()
+    val timerDurationSec by vm.timerDurationSec.collectAsState()
     val statusMessage by vm.statusMessage.collectAsState()
     val searchQuery by vm.searchQuery.collectAsState()
     val searchResults by vm.searchResults.collectAsState()
