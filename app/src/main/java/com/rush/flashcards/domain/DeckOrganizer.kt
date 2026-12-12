@@ -2,6 +2,7 @@ package com.rush.flashcards.domain
 
 import com.rush.flashcards.data.local.dao.DeckWithStats
 import com.rush.flashcards.data.local.entity.CardEntity
+import com.rush.flashcards.data.local.entity.CategoryEntity
 import com.rush.flashcards.data.local.entity.CardStatus
 import com.rush.flashcards.data.local.entity.CramDifficulty
 import com.rush.flashcards.data.local.entity.DeckEntity
@@ -298,6 +299,41 @@ object DeckOrganizer {
             currentStreak = streak,
             cardsStudiedInYear = totalStudiedInYear
         )
+    }
+
+    fun computeHierarchicalDeckStats(
+        allDecks: List<DeckEntity>,
+        allCards: List<CardEntity>,
+        allCategories: List<CategoryEntity>
+    ): Map<String, DeckWithStats> {
+        val categoriesById = allCategories.associateBy { it.id }
+        val cardsByDeck = allCards.groupBy { it.deckId }
+        val directChildCountByParent = allDecks.groupingBy { it.parentDeckId }.eachCount()
+
+        return allDecks.associate { deck ->
+            val scopeIds = collectDescendantDeckIds(deck.id, allDecks)
+            val seen = HashSet<String>()
+            val uniqueCards = ArrayList<CardEntity>()
+            for (did in scopeIds) {
+                cardsByDeck[did]?.forEach { card ->
+                    if (seen.add(card.id)) {
+                        uniqueCards.add(card)
+                    }
+                }
+            }
+            val known = uniqueCards.count { it.status == CardStatus.REVIEW }
+            val difficult = uniqueCards.count {
+                it.status == CardStatus.LEARNING || it.status == CardStatus.RELEARNING
+            }
+            deck.id to DeckWithStats(
+                deck = deck,
+                totalCards = uniqueCards.size,
+                knownCards = known,
+                difficultCards = difficult,
+                categoryName = deck.categoryId?.let { categoriesById[it]?.name },
+                subdeckCount = directChildCountByParent[deck.id] ?: 0
+            )
+        }
     }
 
     fun completionPercent(totalCards: Int, knownCards: Int): Int {

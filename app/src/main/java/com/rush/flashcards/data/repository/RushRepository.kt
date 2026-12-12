@@ -21,6 +21,7 @@ import com.rush.flashcards.data.local.dao.ReviewHistoryItem
 import com.rush.flashcards.data.local.entity.*
 import com.rush.flashcards.domain.*
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
@@ -59,12 +60,90 @@ class RushRepository(
         onDataMutated?.invoke()
     }
 
-    fun observeAllDecks(): Flow<List<DeckWithStats>> = deckDao.observeAllWithStats()
-    fun observeTopLevelDecks(): Flow<List<DeckWithStats>> = deckDao.observeTopLevelWithStats()
-    fun observeSubdecks(parentDeckId: String): Flow<List<DeckWithStats>> = deckDao.observeSubdecksWithStats(parentDeckId)
-    fun observeFavoriteDecks(): Flow<List<DeckWithStats>> = deckDao.observeFavoriteDecks()
-    fun observeRecentlyStudied(): Flow<List<DeckWithStats>> = deckDao.observeRecentlyStudied()
-    fun observeDecksByCategory(categoryId: String): Flow<List<DeckWithStats>> = deckDao.observeByCategory(categoryId)
+    private val hierarchicalDeckStatsFlow: Flow<Map<String, DeckWithStats>> = combine(
+        deckDao.observeAllNonDeletedRaw(),
+        cardDao.observeAll(),
+        categoryDao.observeAll()
+    ) { allDecks, allCards, allCategories ->
+        DeckOrganizer.computeHierarchicalDeckStats(allDecks, allCards, allCategories)
+    }
+
+    fun observeAllDecks(): Flow<List<DeckWithStats>> = combine(
+        hierarchicalDeckStatsFlow,
+        deckDao.observeAllNonDeletedRaw()
+    ) { statsMap, _ ->
+        statsMap.values
+            .filter { !it.deck.isArchived }
+            .sortedWith(
+                compareByDescending<DeckWithStats> { it.deck.isPinned }
+                    .thenByDescending { it.deck.isFavorite }
+                    .thenByDescending { it.deck.updatedAt }
+            )
+    }
+
+    fun observeTopLevelDecks(): Flow<List<DeckWithStats>> = combine(
+        hierarchicalDeckStatsFlow,
+        deckDao.observeAllNonDeletedRaw()
+    ) { statsMap, _ ->
+        statsMap.values
+            .filter { !it.deck.isArchived && it.deck.parentDeckId == null }
+            .sortedWith(
+                compareBy<DeckWithStats> { it.deck.sortOrder }
+                    .thenByDescending { it.deck.isMainDeck }
+                    .thenByDescending { it.deck.isPinned }
+                    .thenByDescending { it.deck.isFavorite }
+                    .thenByDescending { it.deck.updatedAt }
+            )
+    }
+
+    fun observeSubdecks(parentDeckId: String): Flow<List<DeckWithStats>> = combine(
+        hierarchicalDeckStatsFlow,
+        deckDao.observeAllNonDeletedRaw()
+    ) { statsMap, _ ->
+        statsMap.values
+            .filter { !it.deck.isArchived && it.deck.parentDeckId == parentDeckId }
+            .sortedWith(
+                compareBy<DeckWithStats> { it.deck.sortOrder }
+                    .thenByDescending { it.deck.isPinned }
+                    .thenByDescending { it.deck.isFavorite }
+                    .thenBy { it.deck.title.lowercase() }
+            )
+    }
+
+    fun observeFavoriteDecks(): Flow<List<DeckWithStats>> = combine(
+        hierarchicalDeckStatsFlow,
+        deckDao.observeAllNonDeletedRaw()
+    ) { statsMap, _ ->
+        statsMap.values
+            .filter { it.deck.isFavorite }
+            .sortedByDescending { it.deck.updatedAt }
+    }
+
+    fun observeRecentlyStudied(): Flow<List<DeckWithStats>> = combine(
+        hierarchicalDeckStatsFlow,
+        deckDao.observeAllNonDeletedRaw()
+    ) { statsMap, _ ->
+        statsMap.values
+            .filter {
+                val studiedAt = it.deck.lastStudiedAt
+                studiedAt != null && (it.deck.activityClearedAt == null || studiedAt > it.deck.activityClearedAt)
+            }
+            .sortedByDescending { it.deck.lastStudiedAt ?: 0L }
+            .take(20)
+    }
+
+    fun observeDecksByCategory(categoryId: String): Flow<List<DeckWithStats>> = combine(
+        hierarchicalDeckStatsFlow,
+        deckDao.observeAllNonDeletedRaw()
+    ) { statsMap, _ ->
+        statsMap.values
+            .filter { it.deck.categoryId == categoryId }
+            .sortedWith(
+                compareByDescending<DeckWithStats> { it.deck.isPinned }
+                    .thenByDescending { it.deck.isFavorite }
+                    .thenBy { it.deck.title.lowercase() }
+            )
+    }
     fun observeDeletedDecks(): Flow<List<DeckEntity>> = deckDao.observeDeleted()
     fun observeDeletedCards(): Flow<List<CardEntity>> = cardDao.observeDeleted()
     fun observeDeletedCategories(): Flow<List<CategoryEntity>> = categoryDao.observeDeleted()
@@ -382,13 +461,17 @@ class RushRepository(
                             deckId = deck.id,
                             front = c.front,
                             back = c.back,
+                            cramDifficulty = if (includeProgress) c.cramDifficulty else CramDifficulty.NONE,
+                            lastCramStudiedAt = if (includeProgress && c.cramDifficulty != CramDifficulty.NONE) c.lastReviewedAt else null,
                             status = if (includeProgress) c.status else CardStatus.NEW,
                             intervalDays = if (includeProgress) c.intervalDays else 0.0,
                             stability = if (includeProgress) c.stability else 0.0,
                             difficulty = if (includeProgress) c.difficulty else 5.0,
                             dueAt = if (includeProgress) c.dueAt else null,
                             reviewCount = if (includeProgress) c.reviewCount else 0,
+                            correctCount = if (includeProgress) c.correctCount else 0,
                             lapses = if (includeProgress) c.lapses else 0,
+                            lastReviewedAt = if (includeProgress) c.lastReviewedAt else null,
                             sortOrder = idx,
                             createdAt = now,
                             updatedAt = now
@@ -850,8 +933,21 @@ class RushRepository(
     suspend fun searchAll(query: String): GlobalSearchResults {
         val q = query.trim()
         if (q.isBlank()) return GlobalSearchResults()
+        val statsMap = DeckOrganizer.computeHierarchicalDeckStats(
+            allDecks = deckDao.getAllOnce(),
+            allCards = cardDao.getAllOnce(),
+            allCategories = categoryDao.getAllOnce()
+        )
+        val matchedDecks = statsMap.values
+            .filter { d ->
+                d.deck.title.contains(q, ignoreCase = true) ||
+                    d.deck.description.contains(q, ignoreCase = true) ||
+                    (d.deck.sourceUrl?.contains(q, ignoreCase = true) == true) ||
+                    (d.categoryName?.contains(q, ignoreCase = true) == true)
+            }
+            .sortedWith(compareByDescending<DeckWithStats> { it.deck.isFavorite }.thenBy { it.deck.title.lowercase() })
         return GlobalSearchResults(
-            decks = deckDao.searchDecks(q),
+            decks = matchedDecks,
             cards = cardDao.searchCards(q),
             categories = categoryDao.search(q)
         )

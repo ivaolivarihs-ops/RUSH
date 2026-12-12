@@ -8,6 +8,7 @@ import com.rush.flashcards.data.local.entity.CardImageEntity
 import com.rush.flashcards.data.local.entity.CardSide
 import com.rush.flashcards.domain.DeckOrganizer
 import com.rush.flashcards.data.local.entity.CardStatus
+import com.rush.flashcards.data.local.entity.CramDifficulty
 import com.rush.flashcards.data.local.entity.DeckEntity
 import com.rush.flashcards.data.local.entity.ReviewHistoryEntity
 import com.rush.flashcards.data.local.entity.ReviewRating
@@ -66,12 +67,15 @@ data class ImportedApkgCard(
     val frontImageFiles: List<String> = emptyList(),
     val backImageFiles: List<String> = emptyList(),
     val status: CardStatus = CardStatus.NEW,
+    val cramDifficulty: CramDifficulty = CramDifficulty.NONE,
     val intervalDays: Double = 0.0,
     val stability: Double = 0.0,
     val difficulty: Double = 5.0,
     val dueAt: Long? = null,
     val reviewCount: Int = 0,
+    val correctCount: Int = 0,
     val lapses: Int = 0,
+    val lastReviewedAt: Long? = null,
     val revLogs: List<ImportedApkgRevLog> = emptyList()
 )
 
@@ -168,6 +172,7 @@ class ApkgPackageManager(
                 )
 
                 var noteSeq = 0L
+                var cardSeq = 0L
                 db.beginTransaction()
                 try {
                     decks.forEachIndexed { deckIdx, deck ->
@@ -176,7 +181,6 @@ class ApkgPackageManager(
                         deckCards.forEach { card ->
                             noteSeq++
                             val nid = nowMs + noteSeq
-                            val cid = nowMs + 100_000L + noteSeq
 
                             val cardImages = imagesByCard[card.id].orEmpty()
                             val frontImgs = cardImages.filter { it.side == CardSide.FRONT }
@@ -213,13 +217,17 @@ class ApkgPackageManager(
                             )
 
                             val ords = if (isCloze) {
-                                ClozeParser.extractClozeIndices(card.front).map { (it - 1).coerceAtLeast(0) }.ifEmpty { listOf(0) }
+                                ClozeParser.extractClozeIndices(card.front)
+                                    .map { (it - 1).coerceAtLeast(0) }
+                                    .distinct()
+                                    .ifEmpty { listOf(0) }
                             } else {
                                 listOf(0)
                             }
 
                             ords.forEachIndexed { ordOffset, ordVal ->
-                                val cardRowId = cid + ordOffset
+                                cardSeq++
+                                val cardRowId = nowMs + 1_000_000_000L + cardSeq
                                 val sched = if (includeProgress) {
                                     val tq = when (card.status) {
                                         CardStatus.NEW -> 0 to 0
@@ -477,7 +485,16 @@ class ApkgPackageManager(
                                     4 -> ReviewRating.EASY
                                     else -> ReviewRating.GOOD
                                 }
-                                val diffAfter = (10.0 - ((factor - 1300).coerceIn(0, 1700) / 1700.0) * 8.0).coerceIn(1.0, 10.0)
+                                val diffAfter = if (factor >= 1300) {
+                                    (10.0 - ((factor - 1300).coerceIn(0, 1700) / 1700.0) * 8.0).coerceIn(1.0, 10.0)
+                                } else {
+                                    when (rating) {
+                                        ReviewRating.AGAIN -> 7.5
+                                        ReviewRating.HARD -> 6.0
+                                        ReviewRating.GOOD -> 4.5
+                                        ReviewRating.EASY -> 2.5
+                                    }
+                                }
                                 val newIvlDays = if (ivl >= 0) ivl.toDouble() else (-ivl / 86400.0)
                                 val prevIvlDays = if (lastIvl >= 0) lastIvl.toDouble() else (-lastIvl / 86400.0)
                                 revLogsByCardId.getOrPut(cid) { mutableListOf() }.add(
@@ -496,7 +513,7 @@ class ApkgPackageManager(
                 }
 
                 db.rawQuery(
-                    "SELECT n.id, n.mid, n.flds, c.id, c.did, c.type, c.due, c.ivl, c.factor, c.reps, c.lapses FROM cards c INNER JOIN notes n ON n.id = c.nid ORDER BY c.id ASC",
+                    "SELECT n.id, n.mid, n.flds, c.id, c.did, c.type, c.due, c.ivl, c.factor, c.reps, c.lapses, c.data FROM cards c INNER JOIN notes n ON n.id = c.nid ORDER BY c.id ASC",
                     null
                 ).use { cursor ->
                     while (cursor.moveToNext()) {
@@ -511,6 +528,7 @@ class ApkgPackageManager(
                         val cFactor = cursor.getInt(8)
                         val cReps = cursor.getInt(9)
                         val cLapses = cursor.getInt(10)
+                        val cData = cursor.getString(11).orEmpty()
 
                         val deckPath = deckNames[did]?.takeIf { it.isNotBlank() } ?: "Imported Anki Deck"
                         if (!seenNotePerDeck.add(deckPath to nid)) continue
@@ -549,10 +567,45 @@ class ApkgPackageManager(
                                 2 -> (colCrtSec + cDue * 86_400L) * 1000L
                                 else -> null
                             }
-                            val fsrsDiff = if (!includeProgress) 5.0 else {
-                                (10.0 - ((cFactor - 1300).coerceIn(0, 1700) / 1700.0) * 8.0).coerceIn(1.0, 10.0)
+                            val cardRevLogs = if (includeProgress) revLogsByCardId[cid].orEmpty() else emptyList()
+                            val fsrsData = if (includeProgress) parseCardDataFsrs(cData) else null
+                            val fsrsDiff = if (!includeProgress) {
+                                5.0
+                            } else {
+                                fsrsData?.first ?: if (cFactor >= 1300) {
+                                    (10.0 - ((cFactor - 1300).coerceIn(0, 1700) / 1700.0) * 8.0).coerceIn(1.0, 10.0)
+                                } else {
+                                    cardRevLogs.lastOrNull()?.difficultyAfter ?: 5.0
+                                }
                             }
-                            val fsrsStability = if (!includeProgress || cardStatus == CardStatus.NEW) 0.0 else ivlDays.coerceAtLeast(0.5)
+                            val fsrsStability = if (!includeProgress || cardStatus == CardStatus.NEW) {
+                                0.0
+                            } else {
+                                (fsrsData?.second ?: ivlDays).coerceAtLeast(0.5)
+                            }
+                            val resolvedRevCount = if (includeProgress) {
+                                maxOf(cReps.coerceAtLeast(0), cardRevLogs.size)
+                            } else 0
+                            val resolvedLapses = if (includeProgress) {
+                                maxOf(cLapses.coerceAtLeast(0), cardRevLogs.count { it.rating == ReviewRating.AGAIN })
+                            } else 0
+                            val resolvedCorrectCount = if (!includeProgress) {
+                                0
+                            } else if (cardRevLogs.isNotEmpty()) {
+                                cardRevLogs.count { it.rating != ReviewRating.AGAIN }
+                            } else {
+                                (resolvedRevCount - resolvedLapses).coerceAtLeast(0)
+                            }
+                            val resolvedLastReviewedAt = if (includeProgress) cardRevLogs.lastOrNull()?.reviewedAtMs else null
+                            val resolvedCramDiff = inferCramDifficulty(
+                                includeProgress = includeProgress,
+                                cardStatus = cardStatus,
+                                intervalDays = ivlDays,
+                                fsrsDifficulty = fsrsDiff,
+                                reviewCount = resolvedRevCount,
+                                lapses = resolvedLapses,
+                                revLogs = cardRevLogs
+                            )
 
                             cardsByDeckPath.getOrPut(deckPath) { mutableListOf() }.add(
                                 ImportedApkgCard(
@@ -561,13 +614,16 @@ class ApkgPackageManager(
                                     frontImageFiles = frontImgs,
                                     backImageFiles = backImgs,
                                     status = cardStatus,
+                                    cramDifficulty = resolvedCramDiff,
                                     intervalDays = ivlDays,
                                     stability = fsrsStability,
                                     difficulty = fsrsDiff,
                                     dueAt = dueAtMs,
-                                    reviewCount = if (includeProgress) cReps.coerceAtLeast(0) else 0,
-                                    lapses = if (includeProgress) cLapses.coerceAtLeast(0) else 0,
-                                    revLogs = if (includeProgress) revLogsByCardId[cid].orEmpty() else emptyList()
+                                    reviewCount = resolvedRevCount,
+                                    correctCount = resolvedCorrectCount,
+                                    lapses = resolvedLapses,
+                                    lastReviewedAt = resolvedLastReviewedAt,
+                                    revLogs = cardRevLogs
                                 )
                             )
                         }
@@ -746,6 +802,56 @@ class ApkgPackageManager(
 
     companion object {
         private val ZSTD_MAGIC = byteArrayOf(0x28, 0xB5.toByte(), 0x2F, 0xFD.toByte())
+        private val companionJson = Json { ignoreUnknownKeys = true }
+
+        /**
+         * Parses Anki FSRS `cards.data` JSON (`{"d": difficulty, "s": stability, ...}`).
+         * Returns Pair(difficulty, stability) if either field is present, or null otherwise.
+         */
+        fun parseCardDataFsrs(rawData: String): Pair<Double, Double?>? {
+            if (rawData.isBlank() || !rawData.trimStart().startsWith("{")) return null
+            return runCatching {
+                val obj = companionJson.parseToJsonElement(rawData).jsonObject
+                val d = obj["d"]?.jsonPrimitive?.content?.toDoubleOrNull()?.coerceIn(1.0, 10.0)
+                val s = obj["s"]?.jsonPrimitive?.content?.toDoubleOrNull()?.coerceAtLeast(0.0)
+                if (d != null) d to s else null
+            }.getOrNull()
+        }
+
+        /**
+         * Maps Anki review history (`revlog`) and scheduling state to RUSH's `CramDifficulty`
+         * so CRAM preserves Easy/Hard/Good/Again classifications from imported `.apkg` files.
+         */
+        fun inferCramDifficulty(
+            includeProgress: Boolean,
+            cardStatus: CardStatus,
+            intervalDays: Double,
+            fsrsDifficulty: Double,
+            reviewCount: Int,
+            lapses: Int,
+            revLogs: List<ImportedApkgRevLog>
+        ): CramDifficulty {
+            if (!includeProgress) return CramDifficulty.NONE
+            val latestRating = revLogs.lastOrNull()?.rating
+            if (latestRating != null) {
+                return when (latestRating) {
+                    ReviewRating.EASY -> CramDifficulty.EASY
+                    ReviewRating.AGAIN -> CramDifficulty.DIFFICULT
+                    ReviewRating.HARD -> if (lapses >= 2 || cardStatus == CardStatus.RELEARNING) {
+                        CramDifficulty.DIFFICULT
+                    } else {
+                        CramDifficulty.MODERATE
+                    }
+                    ReviewRating.GOOD -> CramDifficulty.MODERATE
+                }
+            }
+            if (cardStatus == CardStatus.NEW && reviewCount == 0) return CramDifficulty.NONE
+            return when {
+                cardStatus == CardStatus.RELEARNING || lapses >= 2 || fsrsDifficulty >= 6.5 -> CramDifficulty.DIFFICULT
+                cardStatus == CardStatus.REVIEW && lapses == 0 && (fsrsDifficulty <= 4.5 || intervalDays >= 7.0) -> CramDifficulty.EASY
+                else -> CramDifficulty.MODERATE
+            }
+        }
 
         fun isZstdCompressed(file: File): Boolean {
             if (!file.exists() || file.length() < 4L) return false

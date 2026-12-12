@@ -176,7 +176,7 @@ object AnalyticsEngine {
         history: List<ReviewHistoryEntity>
     ): DeckDetailAnalytics? {
         val deck = decks.firstOrNull { it.id == deckId } ?: return null
-        val includeDescendants = deck.isMainDeck
+        val includeDescendants = deck.isMainDeck || decks.any { it.parentDeckId == deck.id }
         val summary = buildDeckSummary(deck, decks, cards, history, includeDescendants = includeDescendants)
 
         val scopeIds = if (includeDescendants) {

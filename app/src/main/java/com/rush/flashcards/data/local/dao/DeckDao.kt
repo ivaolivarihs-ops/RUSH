@@ -154,6 +154,9 @@ interface DeckDao {
     @Query("SELECT * FROM decks WHERE deletedAt IS NULL")
     suspend fun getAllOnce(): List<DeckEntity>
 
+    @Query("SELECT * FROM decks WHERE deletedAt IS NULL")
+    fun observeAllNonDeletedRaw(): Flow<List<DeckEntity>>
+
     @Query("SELECT * FROM decks WHERE id IN (:deckIds)")
     suspend fun getByIds(deckIds: List<String>): List<DeckEntity>
 
