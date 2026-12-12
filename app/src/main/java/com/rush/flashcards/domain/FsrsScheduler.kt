@@ -232,12 +232,14 @@ object FsrsScheduler {
     }
 
     fun formatInterval(days: Double): String {
+        val seconds = (days * 86400.0).roundToInt()
         val minutes = (days * 1440.0).roundToInt()
         return when {
-            minutes < 1 -> "<1m"
+            seconds < 60 -> "${max(10, seconds)}s"
             minutes < 60 -> "${minutes}m"
             days < 1.0 -> "${max(1, (days * 24.0).roundToInt())}h"
-            days < 30.0 -> "${max(1, days.roundToInt())}d"
+            days < 7.0 -> "${max(1, days.roundToInt())}d"
+            days < 30.0 -> "${max(1, (days / 7.0).roundToInt())}w"
             days < 365.0 -> "${String.format("%.1f", days / 30.0)}mo"
             else -> "${String.format("%.1f", days / 365.0)}y"
         }

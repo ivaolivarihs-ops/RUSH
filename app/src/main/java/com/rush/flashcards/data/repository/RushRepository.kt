@@ -48,6 +48,7 @@ class RushRepository(
     fun observeDeletedCards(): Flow<List<CardEntity>> = cardDao.observeDeleted()
     fun observeDeletedCategories(): Flow<List<CategoryEntity>> = categoryDao.observeDeleted()
     fun observeDeck(deckId: String): Flow<DeckEntity?> = deckDao.observeById(deckId)
+    fun observeAllCards(): Flow<List<CardEntity>> = cardDao.observeAll()
     fun observeCards(deckId: String): Flow<List<CardEntity>> = cardDao.observeByDeck(deckId)
     fun observeAllCardImages(): Flow<List<CardImageEntity>> = cardImageDao.observeAll()
     fun observeFavoriteCards(query: String = ""): Flow<List<CardSearchHit>> = cardDao.observeFavoriteHits(query)
@@ -62,10 +63,18 @@ class RushRepository(
     fun detectPackageType(inputStream: InputStream): DetectedPackageType = apkgManager.detectPackageType(inputStream)
 
     suspend fun getCardsBySubdeckForMainDeck(mainDeckId: String): Map<String, List<CardEntity>> {
-        val subdecks = deckDao.getSubdecksOnce(mainDeckId)
-        if (subdecks.isEmpty()) return emptyMap()
-        val allCards = cardDao.getByDeckIdsOnce(subdecks.map { it.id })
+        val allDecks = deckDao.getAllOnce()
+        val scopeIds = DeckOrganizer.collectDescendantDeckIds(mainDeckId, allDecks)
+        if (scopeIds.isEmpty()) return emptyMap()
+        val allCards = cardDao.getByDeckIdsOnce(scopeIds)
         return allCards.groupBy { it.deckId }
+    }
+
+    suspend fun getAllCardsInScope(rootDeckId: String): List<CardEntity> {
+        val allDecks = deckDao.getAllOnce()
+        val scopeIds = DeckOrganizer.collectDescendantDeckIds(rootDeckId, allDecks)
+        if (scopeIds.isEmpty()) return emptyList()
+        return cardDao.getByDeckIdsOnce(scopeIds)
     }
 
     suspend fun createDeck(
@@ -94,8 +103,11 @@ class RushRepository(
         return deck
     }
 
-    suspend fun moveSubdeck(deckId: String, newParentDeckId: String?) {
+    suspend fun moveSubdeck(deckId: String, newParentDeckId: String?): Boolean {
+        val allDecks = deckDao.getAllOnce()
+        if (DeckOrganizer.wouldCreateCycle(deckId, newParentDeckId, allDecks)) return false
         deckDao.setParentDeck(deckId, newParentDeckId)
+        return true
     }
 
     suspend fun saveImportedStudySet(
@@ -199,38 +211,42 @@ class RushRepository(
         var totalCards = 0
         db.withTransaction {
             val now = System.currentTimeMillis()
-            val createdMainDecks = mutableMapOf<String, DeckEntity>()
+            val createdByPath = mutableMapOf<String, DeckEntity>()
 
             importedDecks.forEach { impDeck ->
-                val parentId = impDeck.mainDeckTitle?.let { mainTitle ->
-                    createdMainDecks.getOrPut(mainTitle) {
-                        val main = DeckEntity(
+                val segments = impDeck.pathSegments.ifEmpty {
+                    listOfNotNull(impDeck.mainDeckTitle, impDeck.title)
+                }
+                var currentParentId: String? = null
+                var leafDeck: DeckEntity? = null
+
+                segments.forEachIndexed { segIdx, segTitle ->
+                    val pathKey = segments.take(segIdx + 1).joinToString("::")
+                    val isLeaf = segIdx == segments.lastIndex
+                    val existing = createdByPath[pathKey]
+                    if (existing != null) {
+                        currentParentId = existing.id
+                        if (isLeaf) leafDeck = existing
+                    } else {
+                        val created = DeckEntity(
                             id = UUID.randomUUID().toString(),
-                            title = mainTitle,
-                            description = "Imported Anki Main Deck",
-                            isMainDeck = true,
+                            title = segTitle,
+                            description = if (isLeaf) "Imported from Anki (.apkg)" else "Imported Anki Deck",
+                            parentDeckId = currentParentId,
+                            isMainDeck = !isLeaf,
                             sourceType = DeckSourceType.LOCAL,
                             createdAt = now,
                             updatedAt = now
                         )
-                        deckDao.upsert(main)
+                        deckDao.upsert(created)
+                        createdByPath[pathKey] = created
                         totalDecks++
-                        main
-                    }.id
+                        currentParentId = created.id
+                        if (isLeaf) leafDeck = created
+                    }
                 }
 
-                val deck = DeckEntity(
-                    id = UUID.randomUUID().toString(),
-                    title = impDeck.title,
-                    description = "Imported from Anki (.apkg)",
-                    parentDeckId = parentId,
-                    isMainDeck = false,
-                    sourceType = DeckSourceType.LOCAL,
-                    createdAt = now,
-                    updatedAt = now
-                )
-                deckDao.upsert(deck)
-                totalDecks++
+                val deck = leafDeck ?: return@forEach
 
                 val cardEntities = mutableListOf<CardEntity>()
                 val imageEntities = mutableListOf<CardImageEntity>()
@@ -294,12 +310,11 @@ class RushRepository(
     suspend fun softDeleteDeck(deckId: String): Long {
         val now = System.currentTimeMillis()
         db.withTransaction {
-            val subdecks = deckDao.getSubdecksOnce(deckId)
-            deckDao.setDeletedAt(deckId, now)
-            cardDao.setDeletedAtForDeck(deckId, now)
-            if (subdecks.isNotEmpty()) {
-                deckDao.setDeletedAtForParent(deckId, now)
-                subdecks.forEach { sd -> cardDao.setDeletedAtForDeck(sd.id, now) }
+            val allDecks = deckDao.getAllOnce()
+            val scopeIds = DeckOrganizer.collectDescendantDeckIds(deckId, allDecks)
+            scopeIds.forEach { id ->
+                deckDao.setDeletedAt(id, now)
+                cardDao.setDeletedAtForDeck(id, now)
             }
         }
         return now
@@ -307,11 +322,19 @@ class RushRepository(
 
     suspend fun restoreDeck(deckId: String) {
         db.withTransaction {
-            deckDao.setDeletedAt(deckId, null)
-            cardDao.setDeletedAtForDeck(deckId, null)
-            deckDao.setDeletedAtForParent(deckId, null)
-            val restoredSubs = deckDao.getSubdecksOnce(deckId)
-            restoredSubs.forEach { sd -> cardDao.setDeletedAtForDeck(sd.id, null) }
+            val queue = ArrayDeque<String>()
+            val visited = HashSet<String>()
+            queue.add(deckId)
+            visited.add(deckId)
+            while (queue.isNotEmpty()) {
+                val id = queue.removeFirst()
+                deckDao.setDeletedAt(id, null)
+                cardDao.setDeletedAtForDeck(id, null)
+                deckDao.setDeletedAtForParent(id, null)
+                deckDao.getSubdecksOnce(id).forEach { child ->
+                    if (visited.add(child.id)) queue.add(child.id)
+                }
+            }
         }
     }
 
@@ -430,6 +453,7 @@ class RushRepository(
     }
 
     suspend fun toggleCardFavorite(cardId: String, isFavorite: Boolean) = cardDao.setFavorite(cardId, isFavorite)
+    suspend fun updateCardCramDifficulty(cardId: String, difficulty: CramDifficulty) = cardDao.setCramDifficulty(cardId, difficulty)
     suspend fun softDeleteCard(cardId: String) = cardDao.setDeletedAt(cardId, System.currentTimeMillis())
     suspend fun restoreCard(cardId: String) = cardDao.setDeletedAt(cardId, null)
     suspend fun permanentlyDeleteCard(cardId: String) = cardDao.deleteById(cardId)
@@ -570,9 +594,10 @@ class RushRepository(
         val expandedIds = if (deckIds == null) {
             null
         } else {
-            val set = deckIds.toMutableSet()
+            val allDecks = deckDao.getAllOnce()
+            val set = LinkedHashSet<String>()
             deckIds.forEach { id ->
-                deckDao.getSubdecksOnce(id).forEach { sd -> set.add(sd.id) }
+                set.addAll(DeckOrganizer.collectDescendantDeckIds(id, allDecks))
             }
             set
         }

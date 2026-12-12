@@ -32,6 +32,8 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
 
     val allDecks: StateFlow<List<DeckWithStats>> = repo.observeAllDecks()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val allCards: StateFlow<List<CardEntity>> = repo.observeAllCards()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val topLevelDecks: StateFlow<List<DeckWithStats>> = repo.observeTopLevelDecks()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val favoriteDecks: StateFlow<List<DeckWithStats>> = repo.observeFavoriteDecks()
@@ -61,6 +63,12 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     val themeMode: StateFlow<String> = repo.observeSettings()
         .map { list -> list.firstOrNull { it.key == "theme_mode" }?.value ?: "system" }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "system")
+    val timerEnabled: StateFlow<Boolean> = repo.observeSettings()
+        .map { list -> list.firstOrNull { it.key == "timer_enabled" }?.value == "true" }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+    val timerDurationSec: StateFlow<Int> = repo.observeSettings()
+        .map { list -> list.firstOrNull { it.key == "timer_seconds" }?.value?.toIntOrNull()?.takeIf { it in listOf(10, 15, 20, 30, 40) } ?: 20 }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 20)
 
     private val _schedulingSettings = MutableStateFlow(SchedulingSettings())
     val schedulingSettings: StateFlow<SchedulingSettings> = _schedulingSettings.asStateFlow()
@@ -112,6 +120,13 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    suspend fun loadCombinedCramQueue(rootDeckId: String, filterDifficulty: CramDifficulty?): List<CardEntity> {
+        return withContext(Dispatchers.IO) {
+            val cards = repo.getAllCardsInScope(rootDeckId)
+            DeckOrganizer.buildCramQueue(cards, filterDifficulty)
+        }
+    }
+
     fun createDeck(
         title: String,
         description: String = "",
@@ -156,8 +171,8 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
 
     fun moveSubdeck(deckId: String, newParentDeckId: String?) {
         viewModelScope.launch {
-            repo.moveSubdeck(deckId, newParentDeckId)
-            _statusMessage.value = "Moved subdeck"
+            val moved = repo.moveSubdeck(deckId, newParentDeckId)
+            _statusMessage.value = if (moved) "Moved deck" else "Cannot move a deck into itself or its child"
         }
     }
 
@@ -244,6 +259,12 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     fun removeCardImage(image: CardImageEntity) {
         viewModelScope.launch {
             withContext(Dispatchers.IO) { repo.removeCardImage(image) }
+        }
+    }
+
+    fun updateCardCramDifficulty(cardId: String, difficulty: CramDifficulty) {
+        viewModelScope.launch {
+            repo.updateCardCramDifficulty(cardId, difficulty)
         }
     }
 
@@ -541,6 +562,8 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearInspectedBackup() { _inspectedBackup.value = null }
     fun setThemeMode(mode: String) { viewModelScope.launch { repo.setSetting("theme_mode", mode) } }
+    fun setTimerEnabled(enabled: Boolean) { viewModelScope.launch { repo.setSetting("timer_enabled", enabled.toString()) } }
+    fun setTimerDurationSec(seconds: Int) { viewModelScope.launch { repo.setSetting("timer_seconds", seconds.toString()) } }
     fun updateSchedulingSettings(updated: SchedulingSettings) { _schedulingSettings.value = updated }
     fun buildQueue(cards: List<CardEntity>): List<CardEntity> = DeckOrganizer.buildStudyQueue(cards)
 

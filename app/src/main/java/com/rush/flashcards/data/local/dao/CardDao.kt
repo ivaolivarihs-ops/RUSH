@@ -2,6 +2,7 @@ package com.rush.flashcards.data.local.dao
 
 import androidx.room.*
 import com.rush.flashcards.data.local.entity.CardEntity
+import com.rush.flashcards.data.local.entity.CramDifficulty
 import kotlinx.coroutines.flow.Flow
 
 data class CardSearchHit(
@@ -11,6 +12,9 @@ data class CardSearchHit(
 
 @Dao
 interface CardDao {
+    @Query("SELECT * FROM cards WHERE deletedAt IS NULL")
+    fun observeAll(): Flow<List<CardEntity>>
+
     @Query("SELECT * FROM cards WHERE deckId = :deckId AND deletedAt IS NULL ORDER BY sortOrder ASC, createdAt ASC")
     fun observeByDeck(deckId: String): Flow<List<CardEntity>>
 
@@ -63,6 +67,9 @@ interface CardDao {
 
     @Query("UPDATE cards SET isFavorite = :isFavorite, updatedAt = :updatedAt WHERE id = :id")
     suspend fun setFavorite(id: String, isFavorite: Boolean, updatedAt: Long = System.currentTimeMillis())
+
+    @Query("UPDATE cards SET cramDifficulty = :cramDifficulty, updatedAt = :updatedAt WHERE id = :id")
+    suspend fun setCramDifficulty(id: String, cramDifficulty: CramDifficulty, updatedAt: Long = System.currentTimeMillis())
 
     @Query("UPDATE cards SET deckId = :newDeckId, updatedAt = :updatedAt WHERE id = :id")
     suspend fun moveToDeck(id: String, newDeckId: String, updatedAt: Long = System.currentTimeMillis())

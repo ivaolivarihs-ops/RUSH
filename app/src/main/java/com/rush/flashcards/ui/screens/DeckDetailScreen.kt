@@ -1,20 +1,27 @@
 package com.rush.flashcards.ui.screens
 
 import android.net.Uri
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.rush.flashcards.data.export.ExportFormat
 import com.rush.flashcards.data.local.dao.DeckWithStats
@@ -22,9 +29,13 @@ import com.rush.flashcards.data.local.entity.CardEntity
 import com.rush.flashcards.data.local.entity.CardImageEntity
 import com.rush.flashcards.data.local.entity.CardSide
 import com.rush.flashcards.data.local.entity.CategoryEntity
+import com.rush.flashcards.data.local.entity.CramDifficulty
 import com.rush.flashcards.data.local.entity.DeckEntity
+import com.rush.flashcards.domain.DeckOrganizer
 import com.rush.flashcards.ui.components.CardEditorDialog
+import com.rush.flashcards.ui.components.CramColors
 import com.rush.flashcards.ui.components.DeckCard
+import com.rush.flashcards.ui.components.DifficultyIndicatorBar
 import com.rush.flashcards.ui.components.FormattedCardText
 import com.rush.flashcards.ui.components.LocalCardImageRow
 import java.io.File
@@ -35,11 +46,13 @@ fun DeckDetailScreen(
     subdecks: List<DeckWithStats>,
     cards: List<CardEntity>,
     allDecks: List<DeckWithStats>,
+    allCards: List<CardEntity>,
     categories: List<CategoryEntity>,
     imagesByCard: Map<String, List<CardImageEntity>>,
     imageFileProvider: (String) -> File?,
-    onStudyDeck: () -> Unit,
-    onStudyMainDeck: () -> Unit,
+    onNavigateHome: () -> Unit,
+    onStudyRecall: () -> Unit,
+    onStudyCram: (CramDifficulty?) -> Unit,
     onOpenSubdeck: (String) -> Unit,
     onStudySubdeck: (String) -> Unit,
     onCreateSubdeck: (title: String, description: String) -> Unit,
@@ -70,18 +83,20 @@ fun DeckDetailScreen(
     var movingSubdeckId by remember { mutableStateOf<String?>(null) }
     var showDeckMenu by remember { mutableStateOf(false) }
     var showExportMenu by remember { mutableStateOf(false) }
+    var showCramCategories by remember { mutableStateOf(false) }
 
-    val mainDecks = remember(allDecks) { allDecks.filter { it.deck.isMainDeck && it.deck.id != deck.id } }
-    val combinedCardsCount = remember(subdecks) { subdecks.sumOf { it.totalCards } }
+    val allDeckEntities = remember(allDecks) { allDecks.map { it.deck } }
+    val breadcrumbs = remember(deck.id, allDeckEntities) {
+        DeckOrganizer.buildBreadcrumbs(deck.id, allDeckEntities)
+    }
+    val modeStats = remember(deck.id, allDeckEntities, allCards) {
+        DeckOrganizer.computeDeckModeStats(deck.id, allDeckEntities, allCards)
+    }
 
     Scaffold(
         floatingActionButton = {
-            FloatingActionButton(
-                onClick = {
-                    if (deck.isMainDeck) showNewSubdeckDialog = true else showNewCardEditor = true
-                }
-            ) {
-                Icon(Icons.Filled.Add, contentDescription = if (deck.isMainDeck) "Add Subdeck" else "Add Card")
+            FloatingActionButton(onClick = { showNewCardEditor = true }) {
+                Icon(Icons.Filled.Add, contentDescription = "Add Flashcard")
             }
         }
     ) { padding ->
@@ -90,26 +105,77 @@ fun DeckDetailScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier.fillMaxSize().padding(padding)
         ) {
+            // Breadcrumb Navigation
+            item {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                ) {
+                    TextButton(
+                        onClick = onNavigateHome,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text("Home", style = MaterialTheme.typography.labelMedium)
+                    }
+                    breadcrumbs.forEachIndexed { idx, crumb ->
+                        Icon(
+                            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        val isCurrent = idx == breadcrumbs.lastIndex
+                        TextButton(
+                            onClick = { if (!isCurrent) onOpenSubdeck(crumb.id) },
+                            enabled = !isCurrent,
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                crumb.title,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Deck Header + Study Modes Container
             item {
                 ElevatedCard(modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                if (deck.parentDeckId != null) {
-                                    val parentName = allDecks.firstOrNull { it.deck.id == deck.parentDeckId }?.deck?.title
-                                    if (!parentName.isNullOrBlank()) {
-                                        Text(
-                                            "Subdeck of $parentName",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.primary
-                                        )
-                                    }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    Icons.Filled.Folder,
+                                    contentDescription = null,
+                                    tint = Color(0xFFD6A441),
+                                    modifier = Modifier.size(26.dp)
+                                )
+                                Column {
+                                    Text(
+                                        deck.title,
+                                        style = MaterialTheme.typography.headlineSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        "${modeStats.childDeckCount} child decks • ${modeStats.totalCards} flashcards",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                 }
-                                Text(deck.title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                             }
                             Box {
                                 IconButton(onClick = { showDeckMenu = true }) {
@@ -117,21 +183,26 @@ fun DeckDetailScreen(
                                 }
                                 DropdownMenu(expanded = showDeckMenu, onDismissRequest = { showDeckMenu = false }) {
                                     DropdownMenuItem(
+                                        text = { Text("Add Child Deck") },
+                                        onClick = {
+                                            showDeckMenu = false
+                                            showNewSubdeckDialog = true
+                                        }
+                                    )
+                                    DropdownMenuItem(
                                         text = { Text("Edit / Rename") },
                                         onClick = {
                                             showDeckMenu = false
                                             renamingDeckTarget = deck.id to deck.title
                                         }
                                     )
-                                    if (!deck.isMainDeck && mainDecks.isNotEmpty()) {
-                                        DropdownMenuItem(
-                                            text = { Text("Move to Main Deck") },
-                                            onClick = {
-                                                showDeckMenu = false
-                                                movingSubdeckId = deck.id
-                                            }
-                                        )
-                                    }
+                                    DropdownMenuItem(
+                                        text = { Text("Move Deck") },
+                                        onClick = {
+                                            showDeckMenu = false
+                                            movingSubdeckId = deck.id
+                                        }
+                                    )
                                     DropdownMenuItem(
                                         text = { Text("Export") },
                                         onClick = {
@@ -143,7 +214,7 @@ fun DeckDetailScreen(
                                         text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
                                         onClick = {
                                             showDeckMenu = false
-                                            deletingDeckTarget = Triple(deck.id, deck.title, deck.isMainDeck)
+                                            deletingDeckTarget = Triple(deck.id, deck.title, modeStats.childDeckCount > 0 || deck.isMainDeck)
                                         }
                                     )
                                 }
@@ -166,30 +237,136 @@ fun DeckDetailScreen(
                             Text(deck.description, style = MaterialTheme.typography.bodyMedium)
                         }
 
-                        if (deck.isMainDeck) {
-                            Text(
-                                "${subdecks.size} subdecks • $combinedCardsCount total flashcards",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Button(
-                                onClick = onStudyMainDeck,
-                                enabled = combinedCardsCount > 0,
-                                modifier = Modifier.fillMaxWidth()
+                        // Study Modes: Horizontal Container divided into [ RECALL ] [ CRAM ]
+                        Text("Study Modes", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Icon(Icons.Filled.Shuffle, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Study All (Random)")
+                                // RECALL Box
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable(enabled = modeStats.totalCards > 0) { onStudyRecall() }
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.Filled.Psychology,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Text(
+                                                "RECALL",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                                            )
+                                        }
+                                        Text(
+                                            "${modeStats.dueCards} due • ${modeStats.newCards} new",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                                        )
+                                    }
+                                }
+
+                                // CRAM Box
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.secondaryContainer,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable(enabled = modeStats.totalCards > 0) {
+                                            showCramCategories = !showCramCategories
+                                        }
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.Filled.Bolt,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Text(
+                                                "CRAM",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                                            )
+                                        }
+                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            CramMiniBadge("E:${modeStats.easyCount}", CramColors.Easy)
+                                            CramMiniBadge("M:${modeStats.moderateCount}", CramColors.Moderate)
+                                            CramMiniBadge("D:${modeStats.difficultCount}", CramColors.Difficult)
+                                        }
+                                    }
+                                }
                             }
-                        } else {
-                            Button(
-                                onClick = onStudyDeck,
-                                enabled = cards.isNotEmpty(),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Study (${cards.size})")
+                        }
+
+                        if (showCramCategories && modeStats.totalCards > 0) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    "Choose CRAM Category (Random Selection)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                                    CramCategoryButton(
+                                        label = "Difficult (${modeStats.difficultCount})",
+                                        color = CramColors.Difficult,
+                                        enabled = modeStats.difficultCount > 0,
+                                        onClick = { onStudyCram(CramDifficulty.DIFFICULT) },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    CramCategoryButton(
+                                        label = "Moderate (${modeStats.moderateCount})",
+                                        color = CramColors.Moderate,
+                                        enabled = modeStats.moderateCount > 0,
+                                        onClick = { onStudyCram(CramDifficulty.MODERATE) },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                                    CramCategoryButton(
+                                        label = "Easy (${modeStats.easyCount})",
+                                        color = CramColors.Easy,
+                                        enabled = modeStats.easyCount > 0,
+                                        onClick = { onStudyCram(CramDifficulty.EASY) },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    OutlinedButton(
+                                        onClick = { onStudyCram(null) },
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text("All (${modeStats.totalCards})", maxLines = 1)
+                                    }
+                                }
                             }
                         }
 
@@ -216,27 +393,82 @@ fun DeckDetailScreen(
                 }
             }
 
-            if (deck.isMainDeck) {
-                if (subdecks.isEmpty()) {
-                    item {
-                        Card(modifier = Modifier.fillMaxWidth()) {
-                            Column(modifier = Modifier.padding(16.dp)) {
-                                Text("No subdecks yet", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                                Text("Tap + to add subdecks under ${deck.title}.", style = MaterialTheme.typography.bodySmall)
-                            }
-                        }
+            // Child Decks Section (unlimited nesting)
+            item {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        "Child Decks (${subdecks.size})",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    TextButton(onClick = { showNewSubdeckDialog = true }) {
+                        Icon(Icons.Filled.CreateNewFolder, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("New Child Deck")
                     }
-                } else {
-                    items(subdecks, key = { it.deck.id }) { sub ->
-                        DeckCard(
-                            item = sub,
-                            onOpenDeck = { onOpenSubdeck(sub.deck.id) },
-                            onStudyDeck = { onStudySubdeck(sub.deck.id) },
-                            onToggleFavorite = { onToggleDeckFavorite(sub.deck.id, sub.deck.isFavorite) },
-                            onEditDeck = { renamingDeckTarget = sub.deck.id to sub.deck.title },
-                            onMoveDeck = { movingSubdeckId = sub.deck.id },
-                            onDeleteDeck = { deletingDeckTarget = Triple(sub.deck.id, sub.deck.title, false) }
-                        )
+                }
+            }
+
+            if (subdecks.isNotEmpty()) {
+                items(subdecks, key = { it.deck.id }) { sub ->
+                    val subStats = remember(sub.deck.id, allDeckEntities, allCards) {
+                        DeckOrganizer.computeDeckModeStats(sub.deck.id, allDeckEntities, allCards)
+                    }
+                    val enrichedSub = sub.copy(
+                        totalCards = subStats.totalCards,
+                        subdeckCount = subStats.childDeckCount
+                    )
+                    DeckCard(
+                        item = enrichedSub,
+                        onOpenDeck = { onOpenSubdeck(sub.deck.id) },
+                        onStudyDeck = { onStudySubdeck(sub.deck.id) },
+                        onToggleFavorite = { onToggleDeckFavorite(sub.deck.id, sub.deck.isFavorite) },
+                        onEditDeck = { renamingDeckTarget = sub.deck.id to sub.deck.title },
+                        onMoveDeck = { movingSubdeckId = sub.deck.id },
+                        onDeleteDeck = { deletingDeckTarget = Triple(sub.deck.id, sub.deck.title, subStats.childDeckCount > 0) }
+                    )
+                }
+            }
+
+            // Flashcards directly inside this deck level
+            item {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        "Flashcards (${cards.size})",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    TextButton(onClick = { showNewCardEditor = true }) {
+                        Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Add Card")
+                    }
+                }
+            }
+
+            if (cards.isEmpty()) {
+                item {
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(16.dp)) {
+                            Text(
+                                "No flashcards directly in ${deck.title}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                "Tap + to add flashcards here, or organize them inside child decks.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
             } else {
@@ -250,7 +482,11 @@ fun DeckDetailScreen(
                             .fillMaxWidth()
                             .clickable { editingCard = card }
                     ) {
-                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            DifficultyIndicatorBar(
+                                difficulty = card.cramDifficulty,
+                                interactive = false
+                            )
                             FormattedCardText(
                                 text = card.front,
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
@@ -313,7 +549,7 @@ fun DeckDetailScreen(
         CardEditorDialog(
             existingCard = null,
             currentDeckId = deck.id,
-            allDecks = allDecks.filter { !it.deck.isMainDeck },
+            allDecks = allDecks,
             cardImages = emptyList(),
             imageFileProvider = imageFileProvider,
             onSaveNew = { f, b, n, fUris, bUris -> onAddCardWithImages(f, b, n, fUris, bUris) },
@@ -329,13 +565,13 @@ fun DeckDetailScreen(
         var subDesc by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { showNewSubdeckDialog = false },
-            title = { Text("New Subdeck") },
+            title = { Text("New Child Deck") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = subTitle,
                         onValueChange = { subTitle = it },
-                        label = { Text("Subdeck Name") },
+                        label = { Text("Deck Name") },
                         singleLine = true
                     )
                     OutlinedTextField(
@@ -366,7 +602,7 @@ fun DeckDetailScreen(
         CardEditorDialog(
             existingCard = liveCard,
             currentDeckId = deck.id,
-            allDecks = allDecks.filter { !it.deck.isMainDeck },
+            allDecks = allDecks,
             cardImages = imagesByCard[liveCard.id].orEmpty(),
             imageFileProvider = imageFileProvider,
             onSaveNew = { _, _, _, _, _ -> },
@@ -393,9 +629,9 @@ fun DeckDetailScreen(
         )
     }
 
-    deletingDeckTarget?.let { (targetId, targetTitle, isMain) ->
-        val message = if (isMain) {
-            "Deleting main deck '$targetTitle' will also move its subdecks and all their flashcards to Trash."
+    deletingDeckTarget?.let { (targetId, targetTitle, hasChildren) ->
+        val message = if (hasChildren) {
+            "Deleting '$targetTitle' will also move all nested child decks and their flashcards to Trash."
         } else {
             "Move '$targetTitle' and its flashcards to Trash?"
         }
@@ -417,19 +653,25 @@ fun DeckDetailScreen(
         )
     }
 
-    movingSubdeckId?.let { subId ->
-        val candidates = allDecks.filter { it.deck.isMainDeck }
+    movingSubdeckId?.let { movingId ->
+        val validTargets = allDeckEntities.filter { candidate ->
+            !DeckOrganizer.wouldCreateCycle(movingId, candidate.id, allDeckEntities)
+        }
         AlertDialog(
             onDismissRequest = { movingSubdeckId = null },
-            title = { Text("Move Subdeck") },
+            title = { Text("Move Deck To") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TextButton(onClick = { onMoveSubdeck(subId, null); movingSubdeckId = null }) {
-                        Text("Top-level (Standalone)")
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.verticalScroll(rememberScrollState())
+                ) {
+                    TextButton(onClick = { onMoveSubdeck(movingId, null); movingSubdeckId = null }) {
+                        Text("Top-level (Home)")
                     }
-                    candidates.forEach { m ->
-                        TextButton(onClick = { onMoveSubdeck(subId, m.deck.id); movingSubdeckId = null }) {
-                            Text(m.deck.title)
+                    validTargets.forEach { target ->
+                        val path = DeckOrganizer.buildDeckPathLabel(target.id, allDeckEntities)
+                        TextButton(onClick = { onMoveSubdeck(movingId, target.id); movingSubdeckId = null }) {
+                            Text(path)
                         }
                     }
                 }
@@ -438,5 +680,36 @@ fun DeckDetailScreen(
                 TextButton(onClick = { movingSubdeckId = null }) { Text("Cancel") }
             }
         )
+    }
+}
+
+@Composable
+private fun CramMiniBadge(text: String, color: Color) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(4.dp))
+            .background(color)
+            .padding(horizontal = 5.dp, vertical = 2.dp)
+    ) {
+        Text(text, color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+    }
+}
+
+@Composable
+private fun CramCategoryButton(
+    label: String,
+    color: Color,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Button(
+        onClick = onClick,
+        enabled = enabled,
+        colors = ButtonDefaults.buttonColors(containerColor = color, contentColor = Color.White),
+        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+        modifier = modifier
+    ) {
+        Text(label, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
     }
 }

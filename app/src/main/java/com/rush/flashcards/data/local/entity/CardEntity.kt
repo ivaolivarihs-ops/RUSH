@@ -17,7 +17,14 @@ import kotlinx.serialization.Serializable
             onDelete = ForeignKey.CASCADE
         )
     ],
-    indices = [Index("deckId"), Index("isFavorite"), Index("status"), Index("dueAt"), Index("deletedAt")]
+    indices = [
+        Index("deckId"),
+        Index("isFavorite"),
+        Index("status"),
+        Index("dueAt"),
+        Index("cramDifficulty"),
+        Index("deletedAt")
+    ]
 )
 data class CardEntity(
     @PrimaryKey val id: String,
@@ -26,6 +33,7 @@ data class CardEntity(
     val back: String,
     val notes: String = "",
     val isFavorite: Boolean = false,
+    val cramDifficulty: CramDifficulty = CramDifficulty.NONE,
     val status: CardStatus = CardStatus.NEW,
     val difficulty: Double = 5.0,
     val stability: Double = 0.0,

@@ -26,6 +26,8 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.rush.flashcards.data.export.ExportFormat
 import com.rush.flashcards.data.local.entity.CardEntity
+import com.rush.flashcards.data.local.entity.CramDifficulty
+import com.rush.flashcards.data.local.entity.StudyMode
 import com.rush.flashcards.ui.RushViewModel
 import com.rush.flashcards.ui.navigation.RushRoutes
 import com.rush.flashcards.ui.screens.*
@@ -39,6 +41,8 @@ class MainActivity : ComponentActivity() {
         setContent {
             val vm: RushViewModel = viewModel()
             val themeMode by vm.themeMode.collectAsState()
+    val timerEnabled by vm.timerEnabled.collectAsState()
+    val timerDurationSec by vm.timerDurationSec.collectAsState()
             RushTheme(themeMode = themeMode) { RushAppShell(vm) }
         }
     }
@@ -53,6 +57,7 @@ fun RushAppShell(vm: RushViewModel) {
     val snackbarHostState = remember { SnackbarHostState() }
 
     val allDecks by vm.allDecks.collectAsState()
+    val allCards by vm.allCards.collectAsState()
     val topLevelDecks by vm.topLevelDecks.collectAsState()
     val favoriteDecks by vm.favoriteDecks.collectAsState()
     val favoriteCardHits by remember { vm.observeFavoriteCards("") }.collectAsState(initial = emptyList())
@@ -205,11 +210,7 @@ fun RushAppShell(vm: RushViewModel) {
                         heatmapCounts = heatmapCounts,
                         onOpenDeck = { navController.navigate(RushRoutes.deckDetail(it)) },
                         onStudyDeck = { item ->
-                            if (item.deck.isMainDeck) {
-                                navController.navigate(RushRoutes.reviewMainDeck(item.deck.id))
-                            } else {
-                                navController.navigate(RushRoutes.reviewer(item.deck.id))
-                            }
+                            navController.navigate(RushRoutes.reviewMainDeck(item.deck.id))
                         },
                         onRenameDeck = vm::renameDeck,
                         onDeleteDeck = vm::deleteDeck,
@@ -397,13 +398,19 @@ fun RushAppShell(vm: RushViewModel) {
                         subdecks = subdecks,
                         cards = cards,
                         allDecks = allDecks,
+                        allCards = allCards,
                         categories = categories,
                         imagesByCard = imagesByCard,
                         imageFileProvider = vm::getImageFile,
-                        onStudyDeck = { navController.navigate(RushRoutes.reviewer(deckId)) },
-                        onStudyMainDeck = { navController.navigate(RushRoutes.reviewMainDeck(deckId)) },
+                        onNavigateHome = {
+                            navController.popBackStack(RushRoutes.HOME, inclusive = false)
+                        },
+                        onStudyRecall = { navController.navigate(RushRoutes.reviewMainDeck(deckId)) },
+                        onStudyCram = { filter ->
+                            navController.navigate(RushRoutes.reviewCram(deckId, filter?.name ?: "ALL"))
+                        },
                         onOpenSubdeck = { subId -> navController.navigate(RushRoutes.deckDetail(subId)) },
-                        onStudySubdeck = { subId -> navController.navigate(RushRoutes.reviewer(subId)) },
+                        onStudySubdeck = { subId -> navController.navigate(RushRoutes.reviewMainDeck(subId)) },
                         onCreateSubdeck = { subTitle, subDesc ->
                             vm.createDeck(
                                 title = subTitle,
@@ -443,10 +450,16 @@ fun RushAppShell(vm: RushViewModel) {
                     val queue = remember(rawCards.size) { vm.buildQueue(rawCards) }
                     ReviewerScreen(
                         cards = queue,
+                        mode = StudyMode.RECALL,
                         imagesByCard = imagesByCard,
                         imageFileProvider = vm::getImageFile,
                         previewProvider = vm::previewIntervals,
+                        timerEnabled = timerEnabled,
+                        timerDurationSec = timerDurationSec,
+                        onToggleTimer = vm::setTimerEnabled,
+                        onSelectTimerDuration = vm::setTimerDurationSec,
                         onRecordReview = vm::recordReview,
+                        onUpdateCramDifficulty = { c, d -> vm.updateCardCramDifficulty(c.id, d) },
                         onToggleFavorite = vm::toggleCardFavorite,
                         onFinish = { navController.popBackStack() }
                     )
@@ -463,10 +476,45 @@ fun RushAppShell(vm: RushViewModel) {
                     } else {
                         ReviewerScreen(
                             cards = queue!!,
+                            mode = StudyMode.RECALL,
                             imagesByCard = imagesByCard,
                             imageFileProvider = vm::getImageFile,
                             previewProvider = vm::previewIntervals,
+                            timerEnabled = timerEnabled,
+                            timerDurationSec = timerDurationSec,
+                            onToggleTimer = vm::setTimerEnabled,
+                            onSelectTimerDuration = vm::setTimerDurationSec,
                             onRecordReview = vm::recordReview,
+                            onUpdateCramDifficulty = { c, d -> vm.updateCardCramDifficulty(c.id, d) },
+                            onToggleFavorite = vm::toggleCardFavorite,
+                            onFinish = { navController.popBackStack() }
+                        )
+                    }
+                }
+                composable(RushRoutes.REVIEW_CRAM) { entry ->
+                    val deckId = entry.arguments?.getString("deckId") ?: return@composable
+                    val filterStr = entry.arguments?.getString("filter") ?: "ALL"
+                    val filter = if (filterStr == "ALL") null else runCatching { CramDifficulty.valueOf(filterStr) }.getOrNull()
+                    val queue by produceState<List<CardEntity>?>(initialValue = null, key1 = deckId, key2 = filterStr) {
+                        value = vm.loadCombinedCramQueue(deckId, filter)
+                    }
+                    if (queue == null) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                            CircularProgressIndicator()
+                        }
+                    } else {
+                        ReviewerScreen(
+                            cards = queue!!,
+                            mode = StudyMode.CRAM,
+                            imagesByCard = imagesByCard,
+                            imageFileProvider = vm::getImageFile,
+                            previewProvider = vm::previewIntervals,
+                            timerEnabled = timerEnabled,
+                            timerDurationSec = timerDurationSec,
+                            onToggleTimer = vm::setTimerEnabled,
+                            onSelectTimerDuration = vm::setTimerDurationSec,
+                            onRecordReview = vm::recordReview,
+                            onUpdateCramDifficulty = { c, d -> vm.updateCardCramDifficulty(c.id, d) },
                             onToggleFavorite = vm::toggleCardFavorite,
                             onFinish = { navController.popBackStack() }
                         )
@@ -477,10 +525,16 @@ fun RushAppShell(vm: RushViewModel) {
                     val favCards = remember(favHits.size) { favHits.map { it.card } }
                     ReviewerScreen(
                         cards = favCards,
+                        mode = StudyMode.RECALL,
                         imagesByCard = imagesByCard,
                         imageFileProvider = vm::getImageFile,
                         previewProvider = vm::previewIntervals,
+                        timerEnabled = timerEnabled,
+                        timerDurationSec = timerDurationSec,
+                        onToggleTimer = vm::setTimerEnabled,
+                        onSelectTimerDuration = vm::setTimerDurationSec,
                         onRecordReview = vm::recordReview,
+                        onUpdateCramDifficulty = { c, d -> vm.updateCardCramDifficulty(c.id, d) },
                         onToggleFavorite = vm::toggleCardFavorite,
                         onFinish = { navController.popBackStack() }
                     )

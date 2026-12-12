@@ -19,7 +19,7 @@ import com.rush.flashcards.data.local.entity.*
         ReviewHistoryEntity::class,
         AppSettingsEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
@@ -43,6 +43,13 @@ abstract class RushDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE cards ADD COLUMN cramDifficulty TEXT NOT NULL DEFAULT 'NONE'")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_cards_cramDifficulty ON cards(cramDifficulty)")
+            }
+        }
+
         fun getInstance(context: Context): RushDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -50,7 +57,7 @@ abstract class RushDatabase : RoomDatabase() {
                     RushDatabase::class.java,
                     "rush_flashcards.db"
                 )
-                    .addMigrations(MIGRATION_2_3)
+                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4)
                     .fallbackToDestructiveMigration()
                     .build()
                     .also { INSTANCE = it }

@@ -5,6 +5,7 @@ import com.rush.flashcards.data.local.CardImageStorage
 import com.rush.flashcards.data.local.entity.CardEntity
 import com.rush.flashcards.data.local.entity.CardImageEntity
 import com.rush.flashcards.data.local.entity.CardSide
+import com.rush.flashcards.domain.DeckOrganizer
 import com.rush.flashcards.data.local.entity.CardStatus
 import com.rush.flashcards.data.local.entity.DeckEntity
 import kotlinx.serialization.json.Json
@@ -47,7 +48,8 @@ data class ImportedApkgDeck(
     val fullPathName: String,
     val mainDeckTitle: String?,
     val title: String,
-    val cards: List<ImportedApkgCard>
+    val cards: List<ImportedApkgCard>,
+    val pathSegments: List<String> = emptyList()
 )
 
 class ApkgPackageManager(
@@ -106,8 +108,8 @@ class ApkgPackageManager(
                     put("1", buildDeckJson(1L, "Default", "", nowSec))
                     decks.forEachIndexed { idx, deck ->
                         val did = 1700000100000L + idx
-                        val parent = deck.parentDeckId?.let { decksById[it]?.title }
-                        val fullAnkiName = if (!parent.isNullOrBlank()) "$parent::${deck.title}" else deck.title
+                        val crumbs = DeckOrganizer.buildBreadcrumbs(deck.id, decks)
+                        val fullAnkiName = if (crumbs.isNotEmpty()) crumbs.joinToString("::") { it.title } else deck.title
                         put(did.toString(), buildDeckJson(did, fullAnkiName, deck.description, nowSec))
                     }
                 }
@@ -380,12 +382,13 @@ class ApkgPackageManager(
                 .map { (fullPath, cards) ->
                     val segments = fullPath.split("::").map { it.trim() }.filter { it.isNotBlank() }
                     val mainTitle = if (segments.size >= 2) segments.first() else null
-                    val leafTitle = if (segments.size >= 2) segments.drop(1).joinToString(" / ") else (segments.firstOrNull() ?: fullPath)
+                    val leafTitle = segments.lastOrNull() ?: fullPath
                     ImportedApkgDeck(
                         fullPathName = fullPath,
                         mainDeckTitle = mainTitle,
                         title = leafTitle,
-                        cards = cards
+                        cards = cards,
+                        pathSegments = if (segments.isNotEmpty()) segments else listOf(fullPath)
                     )
                 }
         } finally {

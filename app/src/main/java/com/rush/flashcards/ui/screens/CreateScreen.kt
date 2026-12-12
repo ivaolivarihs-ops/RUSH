@@ -15,6 +15,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.rush.flashcards.data.local.dao.DeckWithStats
 import com.rush.flashcards.data.local.entity.CategoryEntity
+import com.rush.flashcards.domain.DeckOrganizer
 
 @Composable
 fun CreateScreen(
@@ -32,8 +33,9 @@ fun CreateScreen(
     var selectedCatId by remember { mutableStateOf<String?>(null) }
     var showNewCatDialog by remember { mutableStateOf(false) }
 
-    val mainDecks = remember(allDecks) { allDecks.filter { it.deck.isMainDeck } }
-    val cardDecks = remember(allDecks) { allDecks.filter { !it.deck.isMainDeck } }
+    val allDeckEntities = remember(allDecks) { allDecks.map { it.deck } }
+    val mainDecks = allDecks
+    val cardDecks = allDecks
 
     var quickDeckId by remember(cardDecks) { mutableStateOf(cardDecks.firstOrNull()?.deck?.id) }
     var cardFront by remember { mutableStateOf("") }
@@ -86,7 +88,7 @@ fun CreateScreen(
                             FilterChip(
                                 selected = selectedParentId == m.deck.id,
                                 onClick = { selectedParentId = m.deck.id },
-                                label = { Text(m.deck.title) }
+                                label = { Text(DeckOrganizer.buildDeckPathLabel(m.deck.id, allDeckEntities)) }
                             )
                         }
                     }
@@ -159,7 +161,7 @@ fun CreateScreen(
                             FilterChip(
                                 selected = quickDeckId == d.deck.id,
                                 onClick = { quickDeckId = d.deck.id },
-                                label = { Text(d.deck.title) }
+                                label = { Text(DeckOrganizer.buildDeckPathLabel(d.deck.id, allDeckEntities)) }
                             )
                         }
                     }

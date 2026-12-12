@@ -16,9 +16,11 @@ object RushRoutes {
     const val DECK_DETAIL = "deck/{deckId}"
     const val REVIEWER = "review/{deckId}"
     const val REVIEW_MAIN_DECK = "review_main/{deckId}"
+    const val REVIEW_CRAM = "review_cram/{deckId}/{filter}"
     const val REVIEW_FAVORITES = "review_favorites"
 
     fun deckDetail(deckId: String) = "deck/$deckId"
     fun reviewer(deckId: String) = "review/$deckId"
     fun reviewMainDeck(deckId: String) = "review_main/$deckId"
+    fun reviewCram(deckId: String, filter: String = "ALL") = "review_cram/$deckId/$filter"
 }
