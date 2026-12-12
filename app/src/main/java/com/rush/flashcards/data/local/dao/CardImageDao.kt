@@ -9,11 +9,20 @@ interface CardImageDao {
     @Query("SELECT * FROM card_images WHERE cardId = :cardId ORDER BY sortOrder ASC")
     fun observeByCard(cardId: String): Flow<List<CardImageEntity>>
 
+    @Query("SELECT * FROM card_images ORDER BY sortOrder ASC")
+    fun observeAll(): Flow<List<CardImageEntity>>
+
     @Query("SELECT * FROM card_images WHERE cardId = :cardId ORDER BY sortOrder ASC")
     suspend fun getByCardOnce(cardId: String): List<CardImageEntity>
 
+    @Query("SELECT * FROM card_images WHERE cardId IN (:cardIds) ORDER BY sortOrder ASC")
+    suspend fun getByCardIdsOnce(cardIds: List<String>): List<CardImageEntity>
+
     @Query("SELECT * FROM card_images")
     suspend fun getAllOnce(): List<CardImageEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(image: CardImageEntity)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(images: List<CardImageEntity>)
@@ -23,4 +32,7 @@ interface CardImageDao {
 
     @Query("DELETE FROM card_images WHERE id = :id")
     suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM card_images WHERE cardId = :cardId")
+    suspend fun deleteByCardId(cardId: String)
 }

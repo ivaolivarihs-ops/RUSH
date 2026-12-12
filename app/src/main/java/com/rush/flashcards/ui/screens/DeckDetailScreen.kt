@@ -1,8 +1,12 @@
 package com.rush.flashcards.ui.screens
 
+import android.net.Uri
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.StarOutline
@@ -12,22 +16,37 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.rush.flashcards.data.export.ExportFormat
+import com.rush.flashcards.data.local.dao.DeckWithStats
 import com.rush.flashcards.data.local.entity.CardEntity
+import com.rush.flashcards.data.local.entity.CardImageEntity
+import com.rush.flashcards.data.local.entity.CardSide
 import com.rush.flashcards.data.local.entity.CategoryEntity
 import com.rush.flashcards.data.local.entity.DeckEntity
+import com.rush.flashcards.ui.components.CardEditorDialog
+import com.rush.flashcards.ui.components.FormattedCardText
+import com.rush.flashcards.ui.components.LocalCardImageRow
+import java.io.File
 
 @Composable
 fun DeckDetailScreen(
     deck: DeckEntity?,
     cards: List<CardEntity>,
+    allDecks: List<DeckWithStats>,
     categories: List<CategoryEntity>,
+    imagesByCard: Map<String, List<CardImageEntity>>,
+    imageFileProvider: (String) -> File?,
     onStudyDeck: () -> Unit,
-    onAddCard: (String, String) -> Unit,
+    onAddCardWithImages: (String, String, String, List<Uri>, List<Uri>) -> Unit,
+    onAutoSaveCard: (CardEntity, String, String, String, String, Boolean) -> Unit,
+    onAttachImageToCard: (String, CardSide, Uri) -> Unit,
+    onRemoveCardImage: (CardImageEntity) -> Unit,
+    onDuplicateCard: (CardEntity) -> Unit,
     onToggleCardFavorite: (String, Boolean) -> Unit,
     onDeleteCard: (String) -> Unit,
     onRenameDeck: (String) -> Unit,
     onAssignCategory: (String?) -> Unit,
-    onExportDeck: () -> Unit,
+    onExportDeckFormat: (ExportFormat, String) -> Unit,
     onDeleteDeck: () -> Unit
 ) {
     if (deck == null) {
@@ -35,12 +54,14 @@ fun DeckDetailScreen(
         return
     }
 
-    var showAddCard by remember { mutableStateOf(false) }
+    var showNewCardEditor by remember { mutableStateOf(false) }
+    var editingCard by remember { mutableStateOf<CardEntity?>(null) }
     var showRename by remember { mutableStateOf(false) }
+    var showExportMenu by remember { mutableStateOf(false) }
 
     Scaffold(
         floatingActionButton = {
-            FloatingActionButton(onClick = { showAddCard = true }) {
+            FloatingActionButton(onClick = { showNewCardEditor = true }) {
                 Icon(Icons.Filled.Add, contentDescription = "Add Card")
             }
         }
@@ -52,20 +73,51 @@ fun DeckDetailScreen(
         ) {
             item {
                 ElevatedCard(modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(deck.title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                        if (deck.description.isNotBlank()) Text(deck.description, style = MaterialTheme.typography.bodyMedium)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (deck.description.isNotBlank()) {
+                            Text(deck.description, style = MaterialTheme.typography.bodyMedium)
+                        }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                        ) {
                             Button(onClick = onStudyDeck, enabled = cards.isNotEmpty()) {
-                                Icon(Icons.Filled.PlayArrow, contentDescription = null)
+                                Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(4.dp))
                                 Text("Study (${cards.size})")
                             }
-                            OutlinedButton(onClick = { showRename = true }) { Text("Rename") }
-                            OutlinedButton(onClick = onExportDeck) { Text("Export .apkj") }
+                            OutlinedButton(onClick = { showRename = true }) {
+                                Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Rename")
+                            }
+                            Box {
+                                OutlinedButton(onClick = { showExportMenu = true }) {
+                                    Icon(Icons.Filled.Upload, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Export")
+                                }
+                                DropdownMenu(expanded = showExportMenu, onDismissRequest = { showExportMenu = false }) {
+                                    ExportFormat.entries.forEach { fmt ->
+                                        DropdownMenuItem(
+                                            text = { Text(fmt.label) },
+                                            onClick = {
+                                                showExportMenu = false
+                                                val safeName = deck.title.replace(Regex("[^a-zA-Z0-9_-]"), "_")
+                                                onExportDeckFormat(fmt, "$safeName.${fmt.extension}")
+                                            }
+                                        )
+                                    }
+                                }
+                            }
                         }
+
                         if (categories.isNotEmpty()) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                            ) {
                                 FilterChip(
                                     selected = deck.categoryId == null,
                                     onClick = { onAssignCategory(null) },
@@ -80,32 +132,77 @@ fun DeckDetailScreen(
                                 }
                             }
                         }
+
                         TextButton(onClick = onDeleteDeck) {
                             Icon(Icons.Filled.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error)
                             Spacer(Modifier.width(4.dp))
-                            Text("Delete Deck", color = MaterialTheme.colorScheme.error)
+                            Text("Delete", color = MaterialTheme.colorScheme.error)
                         }
                     }
                 }
             }
 
             items(cards, key = { it.id }) { card ->
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(12.dp)) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(card.front, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                            Text(card.back, style = MaterialTheme.typography.bodyMedium)
-                            Text("Status: ${card.status.name} • Reviews: ${card.reviewCount}", style = MaterialTheme.typography.labelSmall)
+                val imgs = imagesByCard[card.id].orEmpty()
+                val frontFiles = imgs.filter { it.side == CardSide.FRONT }.mapNotNull { imageFileProvider(it.fileName) }
+                val backFiles = imgs.filter { it.side == CardSide.BACK }.mapNotNull { imageFileProvider(it.fileName) }
+
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { editingCard = card }
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FormattedCardText(
+                            text = card.front,
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                        )
+                        if (frontFiles.isNotEmpty()) {
+                            LocalCardImageRow(files = frontFiles)
                         }
-                        IconButton(onClick = { onToggleCardFavorite(card.id, card.isFavorite) }) {
-                            Icon(
-                                if (card.isFavorite) Icons.Filled.Star else Icons.Outlined.StarOutline,
-                                contentDescription = "Favorite Card",
-                                tint = if (card.isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        HorizontalDivider()
+                        FormattedCardText(
+                            text = card.back,
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        if (backFiles.isNotEmpty()) {
+                            LocalCardImageRow(files = backFiles)
+                        }
+                        if (card.notes.isNotBlank()) {
+                            Text(
+                                card.notes,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        IconButton(onClick = { onDeleteCard(card.id) }) {
-                            Icon(Icons.Filled.Delete, contentDescription = "Delete Card")
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                "${card.status.name} • ${card.reviewCount} reviews",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row {
+                                IconButton(onClick = { editingCard = card }) {
+                                    Icon(Icons.Filled.Edit, contentDescription = "Edit")
+                                }
+                                IconButton(onClick = { onDuplicateCard(card) }) {
+                                    Icon(Icons.Filled.ContentCopy, contentDescription = "Duplicate")
+                                }
+                                IconButton(onClick = { onToggleCardFavorite(card.id, card.isFavorite) }) {
+                                    Icon(
+                                        if (card.isFavorite) Icons.Filled.Star else Icons.Outlined.StarOutline,
+                                        contentDescription = "Favorite",
+                                        tint = if (card.isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                IconButton(onClick = { onDeleteCard(card.id) }) {
+                                    Icon(Icons.Filled.Delete, contentDescription = "Delete")
+                                }
+                            }
                         }
                     }
                 }
@@ -113,22 +210,34 @@ fun DeckDetailScreen(
         }
     }
 
-    if (showAddCard) {
-        var front by remember { mutableStateOf("") }
-        var back by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { showAddCard = false },
-            title = { Text("Add Flashcard") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = front, onValueChange = { front = it }, label = { Text("Question / Front") })
-                    OutlinedTextField(value = back, onValueChange = { back = it }, label = { Text("Answer / Back") })
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { onAddCard(front, back); showAddCard = false }) { Text("Add") }
-            },
-            dismissButton = { TextButton(onClick = { showAddCard = false }) { Text("Cancel") } }
+    if (showNewCardEditor) {
+        CardEditorDialog(
+            existingCard = null,
+            currentDeckId = deck.id,
+            allDecks = allDecks,
+            cardImages = emptyList(),
+            imageFileProvider = imageFileProvider,
+            onSaveNew = { f, b, n, fUris, bUris -> onAddCardWithImages(f, b, n, fUris, bUris) },
+            onAutoSaveExisting = { _, _, _, _, _, _ -> },
+            onAttachImageToExisting = { _, _, _ -> },
+            onRemoveExistingImage = {},
+            onDismiss = { showNewCardEditor = false }
+        )
+    }
+
+    editingCard?.let { card ->
+        val liveCard = cards.firstOrNull { it.id == card.id } ?: card
+        CardEditorDialog(
+            existingCard = liveCard,
+            currentDeckId = deck.id,
+            allDecks = allDecks,
+            cardImages = imagesByCard[liveCard.id].orEmpty(),
+            imageFileProvider = imageFileProvider,
+            onSaveNew = { _, _, _, _, _ -> },
+            onAutoSaveExisting = onAutoSaveCard,
+            onAttachImageToExisting = onAttachImageToCard,
+            onRemoveExistingImage = onRemoveCardImage,
+            onDismiss = { editingCard = null }
         )
     }
 
@@ -137,7 +246,7 @@ fun DeckDetailScreen(
         AlertDialog(
             onDismissRequest = { showRename = false },
             title = { Text("Rename Deck") },
-            text = { OutlinedTextField(value = newTitle, onValueChange = { newTitle = it }) },
+            text = { OutlinedTextField(value = newTitle, onValueChange = { newTitle = it }, singleLine = true) },
             confirmButton = {
                 TextButton(onClick = { onRenameDeck(newTitle); showRename = false }) { Text("Save") }
             },

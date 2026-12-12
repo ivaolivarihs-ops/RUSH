@@ -1,0 +1,128 @@
+package com.rush.flashcards.ui.screens
+
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Upload
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.rush.flashcards.data.export.ExportFormat
+import com.rush.flashcards.data.local.dao.DeckWithStats
+
+@Composable
+fun ExportScreen(
+    allDecks: List<DeckWithStats>,
+    onTriggerExport: (format: ExportFormat, deckIds: Set<String>?, suggestedFileName: String) -> Unit
+) {
+    var selectedFormat by remember { mutableStateOf(ExportFormat.APKG) }
+    var exportAll by remember { mutableStateOf(true) }
+    var selectedDeckIds by remember(allDecks) { mutableStateOf(allDecks.map { it.deck.id }.toSet()) }
+
+    Column(
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp)
+    ) {
+        ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Format", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                ) {
+                    ExportFormat.entries.forEach { fmt ->
+                        FilterChip(
+                            selected = selectedFormat == fmt,
+                            onClick = { selectedFormat = fmt },
+                            label = { Text(fmt.label) }
+                        )
+                    }
+                }
+                Text(
+                    when (selectedFormat) {
+                        ExportFormat.APKG -> "Primary Anki & AnkiDroid package (decks, formatting, images, scheduling)."
+                        ExportFormat.APKJ -> "Full RUSH backup (categories, FSRS state, images, review history, settings)."
+                        ExportFormat.CSV -> "Comma-separated values for spreadsheets and flashcard apps."
+                        ExportFormat.TSV -> "Tab-separated values for Anki/Quizlet text import."
+                        ExportFormat.TXT -> "Plain text (Front [Tab] Back)."
+                        ExportFormat.JSON -> "Structured JSON card export."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Scope", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = exportAll,
+                        onClick = { exportAll = true },
+                        label = { Text("All (${allDecks.size})") }
+                    )
+                    FilterChip(
+                        selected = !exportAll,
+                        onClick = { exportAll = false },
+                        label = { Text("Select Decks") }
+                    )
+                }
+
+                if (!exportAll) {
+                    HorizontalDivider()
+                    if (allDecks.isEmpty()) {
+                        Text("No decks available.", style = MaterialTheme.typography.bodySmall)
+                    } else {
+                        allDecks.forEach { item ->
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Checkbox(
+                                    checked = item.deck.id in selectedDeckIds,
+                                    onCheckedChange = { checked ->
+                                        selectedDeckIds = if (checked) {
+                                            selectedDeckIds + item.deck.id
+                                        } else {
+                                            selectedDeckIds - item.deck.id
+                                        }
+                                    }
+                                )
+                                Text("${item.deck.title} (${item.totalCards})", style = MaterialTheme.typography.bodyMedium)
+                            }
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(4.dp))
+                Button(
+                    onClick = {
+                        val scopeIds = if (exportAll) null else selectedDeckIds
+                        val baseName = if (exportAll) {
+                            "rush-collection"
+                        } else {
+                            val first = allDecks.firstOrNull { it.deck.id in selectedDeckIds }?.deck?.title ?: "rush-decks"
+                            first.replace(Regex("[^a-zA-Z0-9_-]"), "_")
+                        }
+                        onTriggerExport(selectedFormat, scopeIds, "$baseName.${selectedFormat.extension}")
+                    },
+                    enabled = allDecks.isNotEmpty() && (exportAll || selectedDeckIds.isNotEmpty()),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Filled.Upload, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Export ${selectedFormat.label}")
+                }
+            }
+        }
+    }
+}

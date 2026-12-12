@@ -6,6 +6,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -24,7 +25,8 @@ fun HomeScreen(
     onStudyDeck: (String) -> Unit,
     onToggleFavorite: (String, Boolean) -> Unit,
     onNavigateImport: () -> Unit,
-    onNavigateAllDecks: () -> Unit
+    onNavigateCreate: () -> Unit,
+    onNavigateExport: () -> Unit
 ) {
     LazyColumn(
         contentPadding = PaddingValues(16.dp),
@@ -34,7 +36,7 @@ fun HomeScreen(
         item {
             ElevatedCard(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp)) {
-                    Text("Study Overview", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text("Overview", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.height(8.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
                         Column {
@@ -51,16 +53,21 @@ fun HomeScreen(
                         }
                     }
                     Spacer(Modifier.height(12.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = onNavigateImport) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        Button(onClick = onNavigateImport, modifier = Modifier.weight(1f)) {
                             Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Import Quizlet / .apkj")
+                            Spacer(Modifier.width(4.dp))
+                            Text("Import")
                         }
-                        OutlinedButton(onClick = onNavigateAllDecks) {
+                        FilledTonalButton(onClick = onNavigateCreate, modifier = Modifier.weight(1f)) {
                             Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Manage Decks")
+                            Spacer(Modifier.width(4.dp))
+                            Text("Create")
+                        }
+                        OutlinedButton(onClick = onNavigateExport, modifier = Modifier.weight(1f)) {
+                            Icon(Icons.Filled.Upload, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Export")
                         }
                     }
                 }
@@ -68,7 +75,7 @@ fun HomeScreen(
         }
 
         if (favoriteDecks.isNotEmpty()) {
-            item { Text("Favorite Decks", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold) }
+            item { Text("Favorites", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold) }
             items(favoriteDecks, key = { "fav_${it.deck.id}" }) { item ->
                 DeckCard(
                     item = item,
@@ -80,7 +87,7 @@ fun HomeScreen(
         }
 
         if (recentDecks.isNotEmpty()) {
-            item { Text("Recently Studied", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold) }
+            item { Text("Recent", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold) }
             items(recentDecks.take(5), key = { "rec_${it.deck.id}" }) { item ->
                 DeckCard(
                     item = item,
@@ -97,7 +104,7 @@ fun HomeScreen(
                     Column(modifier = Modifier.padding(20.dp)) {
                         Text("Welcome to RUSH", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.height(4.dp))
-                        Text("Create a deck, import a Quizlet study set, or restore an .apkj backup to begin studying offline.")
+                        Text("Tap Import or Create to start studying offline.")
                     }
                 }
             }

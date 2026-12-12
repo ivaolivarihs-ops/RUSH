@@ -9,7 +9,8 @@ import java.util.concurrent.TimeUnit
 
 data class ImportedCardPair(
     val front: String,
-    val back: String
+    val back: String,
+    val imageUrl: String? = null
 )
 
 data class ImportedStudySet(
@@ -20,13 +21,18 @@ data class ImportedStudySet(
 
 sealed class ImportResult {
     data class Success(val studySet: ImportedStudySet) : ImportResult()
+    data class RequiresWebView(
+        val url: String,
+        val setId: String,
+        val fallbackTitle: String
+    ) : ImportResult()
     data class Error(val message: String, val isAccessRestricted: Boolean = false) : ImportResult()
 }
 
 class QuizletImporter(
     private val client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
         .followRedirects(true)
         .build()
 ) {
@@ -35,70 +41,209 @@ class QuizletImporter(
     fun isValidQuizletUrl(url: String): Boolean {
         val trimmed = url.trim().lowercase()
         return (trimmed.startsWith("https://") || trimmed.startsWith("http://")) &&
-            trimmed.contains("quizlet.com/")
+            trimmed.contains("quizlet.com/") &&
+            extractSetId(url) != null
+    }
+
+    fun extractSetId(url: String): String? {
+        val match = Regex(
+            """quizlet\.com/(?:[a-z]{2}(?:-[a-z]{2})?/)?(\d+)(?:/|\?|$)""",
+            RegexOption.IGNORE_CASE
+        ).find(url.trim())
+        return match?.groupValues?.getOrNull(1)
+    }
+
+    fun extractFallbackTitle(url: String): String {
+        val slugMatch = Regex(
+            """quizlet\.com/(?:[a-z]{2}(?:-[a-z]{2})?/)?\d+/([^/?#]+)""",
+            RegexOption.IGNORE_CASE
+        ).find(url.trim())
+        val rawSlug = slugMatch?.groupValues?.getOrNull(1) ?: return "Imported Quizlet Set"
+        val cleaned = rawSlug
+            .removeSuffix("-flash-cards")
+            .removeSuffix("-flashcards")
+            .replace("-", " ")
+            .trim()
+        if (cleaned.isBlank()) return "Imported Quizlet Set"
+        return cleaned.split(Regex("\\s+")).joinToString(" ") { word ->
+            word.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+        }
     }
 
     suspend fun importFromUrl(rawUrl: String): ImportResult = withContext(Dispatchers.IO) {
         val url = rawUrl.trim()
-        if (!isValidQuizletUrl(url)) {
+        val setId = extractSetId(url)
+        if (!url.lowercase().startsWith("http") || !url.lowercase().contains("quizlet.com/") || setId == null) {
             return@withContext ImportResult.Error(
-                "Please enter a valid Quizlet study set URL (e.g., https://quizlet.com/123456789/set-name-flash-cards/)."
+                "Please enter a valid Quizlet study set URL (for example: https://quizlet.com/ph/1242110989/familiarize-all-flash-cards/)."
             )
         }
 
+        val fallbackTitle = extractFallbackTitle(url)
+        var hitBotProtection = false
+
+        // 1. Try Quizlet's paginated WebAPI 3.4 directly
         try {
-            val request = Request.Builder()
-                .url(url)
-                .header(
-                    "User-Agent",
-                    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
-                )
-                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+            val apiResult = fetchAllPagesFromWebApi(setId, fallbackTitle, url)
+            if (apiResult is ImportResult.Success) return@withContext apiResult
+            if (apiResult is ImportResult.RequiresWebView) hitBotProtection = true
+            if (apiResult is ImportResult.Error && apiResult.isAccessRestricted) hitBotProtection = true
+        } catch (_: Exception) {
+            // Fall through to HTML strategies
+        }
+
+        // 2. Try direct HTML fetch
+        try {
+            val htmlRes = fetchHtmlAndParse(url, url, setId, fallbackTitle)
+            if (htmlRes is ImportResult.Success) return@withContext htmlRes
+            if (htmlRes is ImportResult.RequiresWebView) hitBotProtection = true
+            if (htmlRes is ImportResult.Error && !htmlRes.isAccessRestricted) return@withContext htmlRes
+        } catch (e: Exception) {
+            // Fall through to embed URL
+        }
+
+        // 3. Try Quizlet embed endpoint (often lighter markup)
+        try {
+            val embedUrl = "https://quizlet.com/$setId/flashcards/embed"
+            val embedRes = fetchHtmlAndParse(embedUrl, url, setId, fallbackTitle)
+            if (embedRes is ImportResult.Success) return@withContext embedRes
+            if (embedRes is ImportResult.RequiresWebView) hitBotProtection = true
+        } catch (_: Exception) {
+            // Fall through
+        }
+
+        if (hitBotProtection) {
+            return@withContext ImportResult.RequiresWebView(
+                url = url,
+                setId = setId,
+                fallbackTitle = fallbackTitle
+            )
+        }
+
+        ImportResult.RequiresWebView(
+            url = url,
+            setId = setId,
+            fallbackTitle = fallbackTitle
+        )
+    }
+
+    private fun fetchAllPagesFromWebApi(setId: String, title: String, sourceUrl: String): ImportResult {
+        val allCards = mutableListOf<ImportedCardPair>()
+        var page = 1
+        var pagingToken: String? = null
+        val perPage = 200
+
+        while (page <= 50) {
+            val apiUrl = buildString {
+                append("https://quizlet.com/webapi/3.4/studiable-item-documents")
+                append("?filters%5BstudiableContainerId%5D=").append(setId)
+                append("&filters%5BstudiableContainerType%5D=1")
+                append("&perPage=").append(perPage)
+                append("&page=").append(page)
+                if (!pagingToken.isNullOrBlank()) {
+                    append("&pagingToken=").append(pagingToken)
+                }
+            }
+
+            val req = Request.Builder()
+                .url(apiUrl)
+                .header("User-Agent", MOBILE_CHROME_UA)
+                .header("Accept", "application/json, text/plain, */*")
                 .header("Accept-Language", "en-US,en;q=0.9")
+                .header("Referer", sourceUrl)
                 .build()
 
-            client.newCall(request).execute().use { response ->
-                when (response.code) {
-                    403, 429 -> return@withContext ImportResult.Error(
-                        "Quizlet blocked automated access (HTTP ${response.code}). You can copy-paste the terms below using Manual Text Import.",
-                        isAccessRestricted = true
-                    )
-                    404 -> return@withContext ImportResult.Error(
-                        "This Quizlet set was not found (404). Check that the link is correct and public."
-                    )
-                    !in 200..299 -> return@withContext ImportResult.Error(
-                        "Unable to fetch Quizlet set (HTTP ${response.code})."
-                    )
+            client.newCall(req).execute().use { resp ->
+                if (resp.code == 403 || resp.code == 429) {
+                    return ImportResult.RequiresWebView(sourceUrl, setId, title)
                 }
-
-                val html = response.body?.string().orEmpty()
-                if (html.isBlank()) {
-                    return@withContext ImportResult.Error("Received an empty response from Quizlet.")
+                if (resp.code == 404) {
+                    return ImportResult.Error("This Quizlet set was not found (HTTP 404). Verify the link is public and active.")
                 }
-
-                parseQuizletHtml(html, url)
+                if (resp.code !in 200..299) {
+                    return ImportResult.Error("Quizlet returned HTTP ${resp.code}.", isAccessRestricted = true)
+                }
+                val body = resp.body?.string().orEmpty()
+                if (looksLikeBotChallenge(body)) {
+                    return ImportResult.RequiresWebView(sourceUrl, setId, title)
+                }
+                val parsed = parseWebApiResponsePage(body)
+                allCards.addAll(parsed.cards)
+                if (parsed.cards.size < perPage || parsed.nextPagingToken.isNullOrBlank()) {
+                    return if (allCards.isNotEmpty()) {
+                        ImportResult.Success(
+                            ImportedStudySet(
+                                title = title,
+                                sourceUrl = sourceUrl,
+                                cards = allCards.distinctBy { it.front to it.back }
+                            )
+                        )
+                    } else {
+                        ImportResult.Error("No cards found in Quizlet API response.", isAccessRestricted = true)
+                    }
+                }
+                pagingToken = parsed.nextPagingToken
+                page++
             }
-        } catch (e: Exception) {
-            ImportResult.Error("Network error while importing Quizlet set: ${e.localizedMessage ?: "Unknown error"}")
+        }
+
+        return if (allCards.isNotEmpty()) {
+            ImportResult.Success(ImportedStudySet(title = title, sourceUrl = sourceUrl, cards = allCards.distinctBy { it.front to it.back }))
+        } else {
+            ImportResult.Error("Could not retrieve flashcards from Quizlet.", isAccessRestricted = true)
         }
     }
 
-    fun parseQuizletHtml(html: String, sourceUrl: String): ImportResult {
-        if (html.contains("cf-browser-verification", ignoreCase = true) ||
-            html.contains("Just a moment...", ignoreCase = true)
-        ) {
-            return ImportResult.Error(
-                "Quizlet is protected by anti-bot verification on this link. Use Manual Text Import below to paste your terms.",
-                isAccessRestricted = true
-            )
+    private fun fetchHtmlAndParse(
+        fetchUrl: String,
+        originalUrl: String,
+        setId: String,
+        fallbackTitle: String
+    ): ImportResult {
+        val request = Request.Builder()
+            .url(fetchUrl)
+            .header("User-Agent", MOBILE_CHROME_UA)
+            .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+            .header("Accept-Language", "en-US,en;q=0.9")
+            .build()
+
+        client.newCall(request).execute().use { response ->
+            when (response.code) {
+                403, 429 -> return ImportResult.RequiresWebView(originalUrl, setId, fallbackTitle)
+                404 -> return ImportResult.Error("This Quizlet set was not found (404). Check that the link is public.")
+                !in 200..299 -> return ImportResult.Error("Unable to fetch Quizlet set (HTTP ${response.code}).", isAccessRestricted = true)
+            }
+            val html = response.body?.string().orEmpty()
+            if (html.isBlank()) {
+                return ImportResult.Error("Received an empty response from Quizlet.", isAccessRestricted = true)
+            }
+            return parseQuizletHtml(html, originalUrl, fallbackTitle)
+        }
+    }
+
+    fun parseQuizletHtml(
+        html: String,
+        sourceUrl: String,
+        fallbackTitle: String = "Imported Quizlet Set"
+    ): ImportResult {
+        if (looksLikeBotChallenge(html)) {
+            val setId = extractSetId(sourceUrl)
+            return if (setId != null) {
+                ImportResult.RequiresWebView(sourceUrl, setId, fallbackTitle)
+            } else {
+                ImportResult.Error(
+                    "Quizlet is protected by anti-bot verification on this link. Use the built-in browser extractor or file/text import.",
+                    isAccessRestricted = true
+                )
+            }
         }
 
-        val title = extractTitle(html) ?: "Imported Quizlet Set"
+        val title = extractTitle(html) ?: fallbackTitle
 
         val nextDataRegex = Regex("""<script[^>]*id="__NEXT_DATA__"[^>]*>(.*?)</script>""", RegexOption.DOT_MATCHES_ALL)
         val nextDataMatch = nextDataRegex.find(html)
         if (nextDataMatch != null) {
-            val cards = extractCardsFromNextData(nextDataMatch.groupValues[1])
+            val cards = extractCardsFromAnyJson(nextDataMatch.groupValues[1])
             if (cards.isNotEmpty()) {
                 return ImportResult.Success(ImportedStudySet(title = title, sourceUrl = sourceUrl, cards = cards))
             }
@@ -118,10 +263,70 @@ class QuizletImporter(
             return ImportResult.Success(ImportedStudySet(title = title, sourceUrl = sourceUrl, cards = htmlPairs))
         }
 
-        return ImportResult.Error(
-            "Could not extract flashcards from this Quizlet page. The set may be private or use a restricted layout. Try Manual Text Import.",
-            isAccessRestricted = true
-        )
+        val setId = extractSetId(sourceUrl)
+        return if (setId != null) {
+            ImportResult.RequiresWebView(sourceUrl, setId, fallbackTitle)
+        } else {
+            ImportResult.Error(
+                "Could not extract flashcards from this Quizlet page. The set may be private or require sign-in.",
+                isAccessRestricted = true
+            )
+        }
+    }
+
+    /**
+     * Parses the JSON payload sent by our in-app WebView JS bridge.
+     */
+    fun parseWebViewPayload(payloadJson: String, sourceUrl: String, fallbackTitle: String): ImportResult {
+        return try {
+            val root = json.parseToJsonElement(payloadJson).jsonObject
+            val rawTitle = root["title"]?.jsonPrimitive?.contentOrNull?.trim()
+                ?.removeSuffix("| Quizlet")
+                ?.removeSuffix("Flashcards | Quizlet")
+                ?.trim()
+                ?.takeIf { it.isNotBlank() && !it.contains("Just a moment", ignoreCase = true) }
+            val title = rawTitle ?: fallbackTitle
+
+            val errorMsg = root["error"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+
+            val collected = mutableListOf<ImportedCardPair>()
+
+            // 1. Check WebAPI items array
+            root["apiItems"]?.let { collectTermPairs(it, collected) }
+
+            // 2. Check __NEXT_DATA__ string if present
+            if (collected.isEmpty()) {
+                val nextData = root["nextData"]?.jsonPrimitive?.contentOrNull
+                if (!nextData.isNullOrBlank()) {
+                    collected.addAll(extractCardsFromAnyJson(nextData))
+                }
+            }
+
+            // 3. Check DOM scraped pairs
+            if (collected.isEmpty()) {
+                val domPairs = root["domPairs"] as? JsonArray
+                domPairs?.forEach { elem ->
+                    val obj = elem as? JsonObject ?: return@forEach
+                    val f = obj["front"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    val b = obj["back"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    if (f.isNotBlank() && b.isNotBlank()) {
+                        collected.add(ImportedCardPair(f, b))
+                    }
+                }
+            }
+
+            val distinct = collected.distinctBy { it.front to it.back }
+            if (distinct.isNotEmpty()) {
+                ImportResult.Success(ImportedStudySet(title = title, sourceUrl = sourceUrl, cards = distinct))
+            } else {
+                ImportResult.Error(
+                    errorMsg ?: "No flashcards found yet. If Quizlet shows a verification check or login prompt, complete it in the browser view and tap Extract again.",
+                    isAccessRestricted = true
+                )
+            }
+        } catch (e: Exception) {
+            ImportResult.Error("Failed to parse Quizlet data: ${e.localizedMessage ?: "Unknown error"}")
+        }
     }
 
     fun parseManualText(title: String, rawText: String): ImportResult {
@@ -132,8 +337,9 @@ class QuizletImporter(
         for (line in lines) {
             val parts = when {
                 line.contains("\t") -> line.split("\t", limit = 2)
-                line.contains(" - ") -> line.split(" - ", limit = 2)
                 line.contains(" :: ") -> line.split(" :: ", limit = 2)
+                line.contains(" - ") -> line.split(" - ", limit = 2)
+                line.contains(";") -> line.split(";", limit = 2)
                 line.contains(",") -> line.split(",", limit = 2)
                 else -> emptyList()
             }
@@ -144,22 +350,36 @@ class QuizletImporter(
 
         if (pairs.isEmpty()) {
             return ImportResult.Error(
-                "No valid term/definition pairs found. Separate each question and answer with a Tab, comma, ' - ', or ' :: '."
+                "No valid term/definition pairs found. Separate each question and answer with Tab, ' :: ', ' - ', semicolon, or comma."
             )
         }
         return ImportResult.Success(ImportedStudySet(title = cleanTitle, sourceUrl = null, cards = pairs))
     }
 
-    private fun extractTitle(html: String): String? {
-        val ogTitle = Regex("<meta[^>]*property=\"og:title\"[^>]*content=\"([^\"]+)\"", RegexOption.IGNORE_CASE)
-            .find(html)?.groupValues?.getOrNull(1)
-        val tagTitle = Regex("""<title>(.*?)</title>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
-            .find(html)?.groupValues?.getOrNull(1)
-        val raw = (ogTitle ?: tagTitle)?.let { cleanHtmlText(it) } ?: return null
-        return raw.removeSuffix("| Quizlet").removeSuffix("Flashcards | Quizlet").trim().ifBlank { null }
+    private data class WebApiPage(
+        val cards: List<ImportedCardPair>,
+        val nextPagingToken: String?
+    )
+
+    private fun parseWebApiResponsePage(jsonStr: String): WebApiPage {
+        val cards = mutableListOf<ImportedCardPair>()
+        var nextToken: String? = null
+        runCatching {
+            val root = json.parseToJsonElement(jsonStr).jsonObject
+            val responses = root["responses"]?.jsonArray
+            val firstResp = responses?.firstOrNull()?.jsonObject
+            nextToken = firstResp?.get("paging")?.jsonObject?.get("token")?.jsonPrimitive?.contentOrNull
+            val models = firstResp?.get("models")
+            if (models != null) {
+                collectTermPairs(models, cards)
+            } else {
+                collectTermPairs(root, cards)
+            }
+        }
+        return WebApiPage(cards, nextToken)
     }
 
-    private fun extractCardsFromNextData(jsonStr: String): List<ImportedCardPair> {
+    fun extractCardsFromAnyJson(jsonStr: String): List<ImportedCardPair> {
         val results = mutableListOf<ImportedCardPair>()
         runCatching {
             val root = json.parseToJsonElement(jsonStr)
@@ -171,16 +391,67 @@ class QuizletImporter(
     private fun collectTermPairs(element: JsonElement, out: MutableList<ImportedCardPair>) {
         when (element) {
             is JsonObject -> {
+                // Format 1: Quizlet WebAPI 3.4 studiableItem with cardSides
+                val cardSides = element["cardSides"] as? JsonArray
+                if (cardSides != null && cardSides.size >= 2) {
+                    val frontSide = cardSides.firstOrNull { side ->
+                        val obj = side as? JsonObject ?: return@firstOrNull false
+                        obj["sideId"]?.jsonPrimitive?.intOrNull == 0 ||
+                            obj["label"]?.jsonPrimitive?.contentOrNull.equals("word", ignoreCase = true)
+                    } ?: cardSides.getOrNull(0)
+                    val backSide = cardSides.firstOrNull { side ->
+                        val obj = side as? JsonObject ?: return@firstOrNull false
+                        obj["sideId"]?.jsonPrimitive?.intOrNull == 1 ||
+                            obj["label"]?.jsonPrimitive?.contentOrNull.equals("definition", ignoreCase = true)
+                    } ?: cardSides.getOrNull(1)
+
+                    val frontText = extractSideText(frontSide)
+                    val backText = extractSideText(backSide)
+                    if (frontText.isNotBlank() && backText.isNotBlank()) {
+                        out.add(ImportedCardPair(frontText, backText))
+                        return
+                    }
+                }
+
+                // Format 2: Legacy / __NEXT_DATA__ word + definition
                 val word = element["word"]?.jsonPrimitive?.contentOrNull
                 val def = element["definition"]?.jsonPrimitive?.contentOrNull
                 if (!word.isNullOrBlank() && !def.isNullOrBlank()) {
                     out.add(ImportedCardPair(word.trim(), def.trim()))
                 }
+
                 element.values.forEach { collectTermPairs(it, out) }
             }
             is JsonArray -> element.forEach { collectTermPairs(it, out) }
             else -> Unit
         }
+    }
+
+    private fun extractSideText(sideElement: JsonElement?): String {
+        val obj = sideElement as? JsonObject ?: return ""
+        val mediaArr = obj["media"] as? JsonArray ?: return ""
+        val textParts = mediaArr.mapNotNull { m ->
+            val mObj = m as? JsonObject ?: return@mapNotNull null
+            mObj["plainText"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
+                ?: mObj["text"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
+        }
+        return textParts.joinToString("\n").trim()
+    }
+
+    private fun looksLikeBotChallenge(content: String): Boolean {
+        return content.contains("cf-browser-verification", ignoreCase = true) ||
+            content.contains("Just a moment...", ignoreCase = true) ||
+            content.contains("challenge-platform", ignoreCase = true) ||
+            content.contains("Enable JavaScript and cookies to continue", ignoreCase = true)
+    }
+
+    private fun extractTitle(html: String): String? {
+        val ogTitle = Regex("<meta[^>]*property=\"og:title\"[^>]*content=\"([^\"]+)\"", RegexOption.IGNORE_CASE)
+            .find(html)?.groupValues?.getOrNull(1)
+        val tagTitle = Regex("""<title>(.*?)</title>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+            .find(html)?.groupValues?.getOrNull(1)
+        val raw = (ogTitle ?: tagTitle)?.let { cleanHtmlText(it) } ?: return null
+        return raw.removeSuffix("| Quizlet").removeSuffix("Flashcards | Quizlet").trim().ifBlank { null }
     }
 
     private fun cleanHtmlText(raw: String): String {
@@ -194,5 +465,76 @@ class QuizletImporter(
             .replace("&nbsp;", " ")
             .replace(Regex("\\s+"), " ")
             .trim()
+    }
+
+    companion object {
+        const val MOBILE_CHROME_UA =
+            "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+
+        fun buildWebViewExtractionJs(setId: String): String {
+            return """
+                (async function() {
+                    try {
+                        var h1 = document.querySelector('h1');
+                        var og = document.querySelector('meta[property="og:title"]');
+                        var title = (h1 && h1.innerText ? h1.innerText.trim() : '') ||
+                                    (og ? og.getAttribute('content') : '') ||
+                                    document.title || '';
+                        var apiItems = [];
+                        var page = 1;
+                        var pagingToken = '';
+                        var perPage = 200;
+                        while (page <= 50) {
+                            var qs = 'filters%5BstudiableContainerId%5D=$setId&filters%5BstudiableContainerType%5D=1&perPage=' + perPage + '&page=' + page;
+                            if (pagingToken) qs += '&pagingToken=' + encodeURIComponent(pagingToken);
+                            var resp = await fetch('https://quizlet.com/webapi/3.4/studiable-item-documents?' + qs, { credentials: 'include' });
+                            if (!resp.ok) break;
+                            var data = await resp.json();
+                            var firstResp = data && data.responses && data.responses[0];
+                            var items = (firstResp && firstResp.models && firstResp.models.studiableItem) || [];
+                            if (items.length === 0) break;
+                            for (var i = 0; i < items.length; i++) apiItems.push(items[i]);
+                            pagingToken = (firstResp && firstResp.paging && firstResp.paging.token) || '';
+                            if (items.length < perPage || !pagingToken) break;
+                            page++;
+                        }
+                        var nextEl = document.getElementById('__NEXT_DATA__');
+                        var nextData = nextEl ? nextEl.textContent : '';
+                        var domPairs = [];
+                        if (apiItems.length === 0) {
+                            var words = document.querySelectorAll('.SetPageTerm-wordText');
+                            var defs = document.querySelectorAll('.SetPageTerm-definitionText');
+                            for (var j = 0; j < Math.min(words.length, defs.length); j++) {
+                                var f = (words[j].innerText || '').trim();
+                                var b = (defs[j].innerText || '').trim();
+                                if (f && b) domPairs.push({ front: f, back: b });
+                            }
+                            if (domPairs.length === 0) {
+                                var sides = document.querySelectorAll('[data-testid="set-page-card-side"]');
+                                for (var k = 0; k + 1 < sides.length; k += 2) {
+                                    var sf = (sides[k].innerText || '').trim();
+                                    var sb = (sides[k + 1].innerText || '').trim();
+                                    if (sf && sb) domPairs.push({ front: sf, back: sb });
+                                }
+                            }
+                        }
+                        window.RushQuizletBridge.onExtracted(JSON.stringify({
+                            title: title,
+                            apiItems: apiItems,
+                            nextData: nextData,
+                            domPairs: domPairs
+                        }));
+                    } catch (e) {
+                        window.RushQuizletBridge.onExtracted(JSON.stringify({
+                            title: document.title || '',
+                            apiItems: [],
+                            nextData: '',
+                            domPairs: [],
+                            error: String(e)
+                        }));
+                    }
+                })();
+            """.trimIndent()
+        }
     }
 }

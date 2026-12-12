@@ -14,13 +14,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.rush.flashcards.data.local.entity.CardEntity
+import com.rush.flashcards.data.local.entity.CardImageEntity
+import com.rush.flashcards.data.local.entity.CardSide
 import com.rush.flashcards.data.local.entity.ReviewRating
 import com.rush.flashcards.domain.SchedulingOutcome
+import com.rush.flashcards.ui.components.FormattedCardText
+import com.rush.flashcards.ui.components.LocalCardImageRow
+import java.io.File
 import java.util.UUID
 
 @Composable
 fun ReviewerScreen(
     cards: List<CardEntity>,
+    imagesByCard: Map<String, List<CardImageEntity>>,
+    imageFileProvider: (String) -> File?,
     previewProvider: (CardEntity) -> Map<ReviewRating, SchedulingOutcome>,
     onRecordReview: (CardEntity, ReviewRating, String) -> Unit,
     onToggleFavorite: (String, Boolean) -> Unit,
@@ -49,6 +56,9 @@ fun ReviewerScreen(
 
     val card = cards[index]
     val previews = remember(card.id, card.reviewCount) { previewProvider(card) }
+    val cardImgs = imagesByCard[card.id].orEmpty()
+    val frontFiles = cardImgs.filter { it.side == CardSide.FRONT }.mapNotNull { imageFileProvider(it.fileName) }
+    val backFiles = cardImgs.filter { it.side == CardSide.BACK }.mapNotNull { imageFileProvider(it.fileName) }
 
     Column(
         verticalArrangement = Arrangement.SpaceBetween,
@@ -89,10 +99,30 @@ fun ReviewerScreen(
                     .padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                Text(card.front, style = MaterialTheme.typography.titleLarge)
+                FormattedCardText(
+                    text = card.front,
+                    style = MaterialTheme.typography.titleLarge
+                )
+                if (frontFiles.isNotEmpty()) {
+                    LocalCardImageRow(files = frontFiles)
+                }
                 if (showAnswer) {
                     HorizontalDivider()
-                    Text(card.back, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.primary)
+                    FormattedCardText(
+                        text = card.back,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    if (backFiles.isNotEmpty()) {
+                        LocalCardImageRow(files = backFiles)
+                    }
+                    if (card.notes.isNotBlank()) {
+                        Text(
+                            card.notes,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 } else {
                     Spacer(Modifier.height(16.dp))
                     Text("Tap card to reveal", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

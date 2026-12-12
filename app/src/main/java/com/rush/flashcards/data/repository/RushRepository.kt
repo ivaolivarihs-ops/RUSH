@@ -1,8 +1,14 @@
 package com.rush.flashcards.data.repository
 
+import android.net.Uri
 import androidx.room.withTransaction
 import com.rush.flashcards.data.backup.*
+import com.rush.flashcards.data.export.ApkgPackageManager
+import com.rush.flashcards.data.export.DeckExporter
+import com.rush.flashcards.data.export.ExportFormat
+import com.rush.flashcards.data.importer.BulkRowPreview
 import com.rush.flashcards.data.importer.ImportedStudySet
+import com.rush.flashcards.data.local.CardImageStorage
 import com.rush.flashcards.data.local.RushDatabase
 import com.rush.flashcards.data.local.dao.CardSearchHit
 import com.rush.flashcards.data.local.dao.DeckWithStats
@@ -10,6 +16,7 @@ import com.rush.flashcards.data.local.dao.ReviewHistoryItem
 import com.rush.flashcards.data.local.entity.*
 import com.rush.flashcards.domain.*
 import kotlinx.coroutines.flow.Flow
+import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
 import java.util.UUID
@@ -17,6 +24,10 @@ import java.util.UUID
 class RushRepository(
     private val db: RushDatabase,
     private val backupManager: ApkjBackupManager = ApkjBackupManager(),
+    private val apkgManager: ApkgPackageManager = ApkgPackageManager(),
+    private val deckExporter: DeckExporter = DeckExporter(),
+    private val imageStorage: CardImageStorage? = null,
+    private val cacheDir: File? = null,
     private val studyHook: StudyEventHook = NoOpStudyEventHook
 ) {
     private val categoryDao = db.categoryDao()
@@ -35,12 +46,15 @@ class RushRepository(
     fun observeDeletedCategories(): Flow<List<CategoryEntity>> = categoryDao.observeDeleted()
     fun observeDeck(deckId: String): Flow<DeckEntity?> = deckDao.observeById(deckId)
     fun observeCards(deckId: String): Flow<List<CardEntity>> = cardDao.observeByDeck(deckId)
+    fun observeAllCardImages(): Flow<List<CardImageEntity>> = cardImageDao.observeAll()
     fun observeFavoriteCards(query: String = ""): Flow<List<CardSearchHit>> = cardDao.observeFavoriteHits(query)
     fun observeCategories(): Flow<List<CategoryEntity>> = categoryDao.observeAll()
     fun observeRecentHistory(): Flow<List<ReviewHistoryItem>> = historyDao.observeRecentHistory()
     fun observeTotalReviews(): Flow<Int> = historyDao.observeTotalReviewsCount()
     fun observeKnownReviews(): Flow<Int> = historyDao.observeKnownReviewsCount()
     fun observeSettings(): Flow<List<AppSettingsEntity>> = settingsDao.observeAll()
+
+    fun getImageFile(fileName: String): File? = imageStorage?.getFile(fileName)
 
     suspend fun createDeck(
         title: String,
@@ -64,14 +78,19 @@ class RushRepository(
         return deck
     }
 
-    suspend fun saveImportedStudySet(studySet: ImportedStudySet, customTitle: String? = null): DeckEntity {
+    suspend fun saveImportedStudySet(
+        studySet: ImportedStudySet,
+        customTitle: String? = null,
+        categoryId: String? = null
+    ): DeckEntity {
         return db.withTransaction {
             val now = System.currentTimeMillis()
             val deck = DeckEntity(
                 id = UUID.randomUUID().toString(),
                 title = (customTitle?.trim()?.takeIf { it.isNotBlank() } ?: studySet.title),
-                description = if (studySet.sourceUrl != null) "Imported from Quizlet" else "Imported text set",
-                sourceType = DeckSourceType.QUIZLET,
+                description = if (studySet.sourceUrl != null) "Imported from Quizlet" else "Imported study set",
+                categoryId = categoryId,
+                sourceType = if (studySet.sourceUrl != null) DeckSourceType.QUIZLET else DeckSourceType.LOCAL,
                 sourceUrl = studySet.sourceUrl,
                 createdAt = now,
                 updatedAt = now
@@ -88,9 +107,128 @@ class RushRepository(
                     updatedAt = now
                 )
             }
-            cardDao.upsertAll(cards)
+            cards.chunked(500).forEach { chunk ->
+                cardDao.upsertAll(chunk)
+            }
             deck
         }
+    }
+
+    suspend fun saveBulkImport(
+        rows: List<BulkRowPreview>,
+        targetDeckId: String?,
+        newDeckTitle: String,
+        categoryId: String?,
+        skipDuplicates: Boolean
+    ): Pair<DeckEntity, Int> {
+        val filtered = if (skipDuplicates) rows.filterNot { it.isDuplicate } else rows
+        return db.withTransaction {
+            val now = System.currentTimeMillis()
+            val deck = if (targetDeckId != null) {
+                deckDao.getById(targetDeckId) ?: createDeck(newDeckTitle.ifBlank { "Imported Deck" }, categoryId = categoryId)
+            } else {
+                val created = DeckEntity(
+                    id = UUID.randomUUID().toString(),
+                    title = newDeckTitle.trim().ifBlank { "Imported Deck" },
+                    description = "Bulk imported (${filtered.size} cards)",
+                    categoryId = categoryId,
+                    sourceType = DeckSourceType.LOCAL,
+                    createdAt = now,
+                    updatedAt = now
+                )
+                deckDao.upsert(created)
+                created
+            }
+
+            val startOrder = cardDao.getByDeckOnce(deck.id).size
+            val entities = filtered.mapIndexed { idx, row ->
+                CardEntity(
+                    id = UUID.randomUUID().toString(),
+                    deckId = deck.id,
+                    front = row.front,
+                    back = row.back,
+                    notes = row.notes,
+                    sortOrder = startOrder + idx,
+                    createdAt = now,
+                    updatedAt = now
+                )
+            }
+            entities.chunked(500).forEach { chunk ->
+                cardDao.upsertAll(chunk)
+            }
+            deck to entities.size
+        }
+    }
+
+    suspend fun importApkg(inputStream: InputStream): Pair<Int, Int> {
+        val dir = cacheDir ?: error("Cache directory unavailable")
+        val importedDecks = apkgManager.importFromApkg(inputStream, imageStorage, dir)
+        if (importedDecks.isEmpty()) return 0 to 0
+
+        var totalDecks = 0
+        var totalCards = 0
+        db.withTransaction {
+            val now = System.currentTimeMillis()
+            importedDecks.forEach { impDeck ->
+                val deck = DeckEntity(
+                    id = UUID.randomUUID().toString(),
+                    title = impDeck.title,
+                    description = "Imported from Anki (.apkg)",
+                    sourceType = DeckSourceType.LOCAL,
+                    createdAt = now,
+                    updatedAt = now
+                )
+                deckDao.upsert(deck)
+                totalDecks++
+
+                val cardEntities = mutableListOf<CardEntity>()
+                val imageEntities = mutableListOf<CardImageEntity>()
+                impDeck.cards.forEachIndexed { idx, c ->
+                    val cardId = UUID.randomUUID().toString()
+                    cardEntities.add(
+                        CardEntity(
+                            id = cardId,
+                            deckId = deck.id,
+                            front = c.front,
+                            back = c.back,
+                            sortOrder = idx,
+                            createdAt = now,
+                            updatedAt = now
+                        )
+                    )
+                    c.frontImageFiles.forEachIndexed { imgIdx, fileName ->
+                        imageEntities.add(
+                            CardImageEntity(
+                                id = UUID.randomUUID().toString(),
+                                cardId = cardId,
+                                side = CardSide.FRONT,
+                                fileName = fileName,
+                                sortOrder = imgIdx,
+                                createdAt = now
+                            )
+                        )
+                    }
+                    c.backImageFiles.forEachIndexed { imgIdx, fileName ->
+                        imageEntities.add(
+                            CardImageEntity(
+                                id = UUID.randomUUID().toString(),
+                                cardId = cardId,
+                                side = CardSide.BACK,
+                                fileName = fileName,
+                                sortOrder = imgIdx,
+                                createdAt = now
+                            )
+                        )
+                    }
+                }
+                cardEntities.chunked(500).forEach { cardDao.upsertAll(it) }
+                if (imageEntities.isNotEmpty()) {
+                    imageEntities.chunked(500).forEach { cardImageDao.upsertAll(it) }
+                }
+                totalCards += cardEntities.size
+            }
+        }
+        return totalDecks to totalCards
     }
 
     suspend fun renameDeck(deckId: String, newTitle: String) {
@@ -120,29 +258,30 @@ class RushRepository(
 
     suspend fun permanentlyDeleteDeck(deckId: String) = deckDao.deleteById(deckId)
 
-    suspend fun addCard(deckId: String, front: String, back: String, notes: String = "") {
+    suspend fun addCard(deckId: String, front: String, back: String, notes: String = ""): CardEntity {
         val now = System.currentTimeMillis()
         val existingCount = cardDao.getByDeckOnce(deckId).size
-        cardDao.upsert(
-            CardEntity(
-                id = UUID.randomUUID().toString(),
-                deckId = deckId,
-                front = front.trim(),
-                back = back.trim(),
-                notes = notes.trim(),
-                sortOrder = existingCount,
-                createdAt = now,
-                updatedAt = now
-            )
+        val card = CardEntity(
+            id = UUID.randomUUID().toString(),
+            deckId = deckId,
+            front = front.trim(),
+            back = back.trim(),
+            notes = notes.trim(),
+            sortOrder = existingCount,
+            createdAt = now,
+            updatedAt = now
         )
+        cardDao.upsert(card)
+        return card
     }
 
     suspend fun updateCardContent(
         card: CardEntity,
         newFront: String,
         newBack: String,
-        newDeckId: String,
-        resetScheduling: Boolean
+        newNotes: String = card.notes,
+        newDeckId: String = card.deckId,
+        resetScheduling: Boolean = false
     ) {
         val now = System.currentTimeMillis()
         val updated = if (resetScheduling) {
@@ -150,6 +289,7 @@ class RushRepository(
                 deckId = newDeckId,
                 front = newFront.trim(),
                 back = newBack.trim(),
+                notes = newNotes.trim(),
                 status = CardStatus.NEW,
                 difficulty = 5.0,
                 stability = 0.0,
@@ -168,10 +308,66 @@ class RushRepository(
                 deckId = newDeckId,
                 front = newFront.trim(),
                 back = newBack.trim(),
+                notes = newNotes.trim(),
                 updatedAt = now
             )
         }
         cardDao.upsert(updated)
+    }
+
+    suspend fun duplicateCard(card: CardEntity): CardEntity {
+        return db.withTransaction {
+            val now = System.currentTimeMillis()
+            val count = cardDao.getByDeckOnce(card.deckId).size
+            val newId = UUID.randomUUID().toString()
+            val copy = CardEntity(
+                id = newId,
+                deckId = card.deckId,
+                front = card.front,
+                back = card.back,
+                notes = card.notes,
+                sortOrder = count,
+                createdAt = now,
+                updatedAt = now
+            )
+            cardDao.upsert(copy)
+            val imgs = cardImageDao.getByCardOnce(card.id)
+            if (imgs.isNotEmpty()) {
+                cardImageDao.upsertAll(
+                    imgs.map {
+                        it.copy(
+                            id = UUID.randomUUID().toString(),
+                            cardId = newId,
+                            createdAt = now
+                        )
+                    }
+                )
+            }
+            copy
+        }
+    }
+
+    suspend fun attachImageToCard(cardId: String, side: CardSide, uri: Uri): CardImageEntity {
+        val storage = imageStorage ?: error("Image storage unavailable")
+        val fileName = storage.saveFromUri(uri)
+        val existing = cardImageDao.getByCardOnce(cardId).filter { it.side == side }
+        val entity = CardImageEntity(
+            id = UUID.randomUUID().toString(),
+            cardId = cardId,
+            side = side,
+            fileName = fileName,
+            sortOrder = existing.size
+        )
+        cardImageDao.upsert(entity)
+        return entity
+    }
+
+    suspend fun removeCardImage(image: CardImageEntity) {
+        cardImageDao.deleteById(image.id)
+        val stillReferenced = cardImageDao.getAllOnce().any { it.fileName == image.fileName }
+        if (!stillReferenced) {
+            imageStorage?.deleteFile(image.fileName)
+        }
     }
 
     suspend fun toggleCardFavorite(cardId: String, isFavorite: Boolean) = cardDao.setFavorite(cardId, isFavorite)
@@ -309,6 +505,50 @@ class RushRepository(
         )
     }
 
+    suspend fun exportDecks(
+        format: ExportFormat,
+        deckIds: Set<String>?,
+        outputStream: OutputStream
+    ): String {
+        val targetDecks = if (deckIds == null) {
+            deckDao.getAllOnce()
+        } else {
+            deckDao.getByIds(deckIds.toList())
+        }
+        val targetIds = targetDecks.map { it.id }
+        val cards = if (targetIds.isEmpty()) emptyList() else cardDao.getByDeckIdsOnce(targetIds)
+        val cardsByDeck = cards.groupBy { it.deckId }
+
+        return when (format) {
+            ExportFormat.APKJ -> {
+                val manifest = if (deckIds == null) {
+                    exportAllToApkj(outputStream)
+                } else {
+                    exportDecksToApkj(deckIds, outputStream)
+                }
+                "Exported ${manifest.deckCount} deck(s), ${manifest.cardCount} card(s) to .apkj"
+            }
+            ExportFormat.APKG -> {
+                val dir = cacheDir ?: error("Cache directory unavailable")
+                val cardIds = cards.map { it.id }
+                val images = if (cardIds.isEmpty()) emptyList() else cardImageDao.getByCardIdsOnce(cardIds)
+                val summary = apkgManager.exportToApkg(
+                    decks = targetDecks,
+                    cardsByDeck = cardsByDeck,
+                    imagesByCard = images.groupBy { it.cardId },
+                    imageStorage = imageStorage,
+                    cacheDir = dir,
+                    outputStream = outputStream
+                )
+                "Exported ${summary.deckCount} deck(s), ${summary.cardCount} card(s) to .apkg"
+            }
+            ExportFormat.CSV, ExportFormat.TSV, ExportFormat.TXT, ExportFormat.JSON -> {
+                val count = deckExporter.exportTextFormat(format, targetDecks, cardsByDeck, outputStream)
+                "Exported ${targetDecks.size} deck(s), $count card(s) to ${format.label}"
+            }
+        }
+    }
+
     suspend fun exportAllToApkj(outputStream: OutputStream): ApkjManifest {
         val payload = ApkjPayload(
             categories = categoryDao.getAllOnce(),
@@ -318,7 +558,7 @@ class RushRepository(
             reviewHistory = historyDao.getAllOnce(),
             settings = settingsDao.getAllOnce()
         )
-        return backupManager.writeArchive(payload, ExportScope.FULL, outputStream)
+        return backupManager.writeArchive(payload, ExportScope.FULL, outputStream, imageStorage)
     }
 
     suspend fun exportDecksToApkj(deckIds: Set<String>, outputStream: OutputStream): ApkjManifest {
@@ -336,10 +576,11 @@ class RushRepository(
             reviewHistory = historyDao.getByDeckIdsOnce(idList),
             settings = emptyList()
         )
-        return backupManager.writeArchive(payload, ExportScope.SELECTED_DECKS, outputStream)
+        return backupManager.writeArchive(payload, ExportScope.SELECTED_DECKS, outputStream, imageStorage)
     }
 
-    fun inspectApkj(inputStream: InputStream): ApkjInspectResult = backupManager.readArchive(inputStream)
+    fun inspectApkj(inputStream: InputStream): ApkjInspectResult =
+        backupManager.readArchive(inputStream, imageStorage)
 
     suspend fun restoreFromPayload(
         payload: ApkjPayload,
@@ -364,13 +605,14 @@ class RushRepository(
 
             val newDeckIds = newDecks.map { it.id }.toSet()
             val cardsToInsert = scoped.cards.filter { it.deckId in newDeckIds }
-            cardDao.insertIgnore(cardsToInsert)
+            cardsToInsert.chunked(500).forEach { cardDao.insertIgnore(it) }
 
             val cardIds = cardsToInsert.map { it.id }.toSet()
-            cardImageDao.insertIgnore(scoped.cardImages.filter { it.cardId in cardIds })
+            val imgs = scoped.cardImages.filter { it.cardId in cardIds }
+            imgs.chunked(500).forEach { cardImageDao.insertIgnore(it) }
 
             val historyToInsert = scoped.reviewHistory.filter { it.deckId in newDeckIds }
-            historyDao.insertIgnore(historyToInsert)
+            historyToInsert.chunked(500).forEach { historyDao.insertIgnore(it) }
 
             if (restoreSettings && scoped.settings.isNotEmpty()) {
                 settingsDao.insertIgnore(scoped.settings)

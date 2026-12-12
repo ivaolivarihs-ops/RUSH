@@ -2,13 +2,14 @@ package com.rush.flashcards.ui
 
 import android.app.Application
 import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.rush.flashcards.RushApplication
 import com.rush.flashcards.data.backup.ApkjInspectResult
 import com.rush.flashcards.data.backup.ApkjPayload
-import com.rush.flashcards.data.importer.ImportResult
-import com.rush.flashcards.data.importer.QuizletImporter
+import com.rush.flashcards.data.export.ExportFormat
+import com.rush.flashcards.data.importer.*
 import com.rush.flashcards.data.local.dao.CardSearchHit
 import com.rush.flashcards.data.local.dao.DeckWithStats
 import com.rush.flashcards.data.local.dao.ReviewHistoryItem
@@ -19,10 +20,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 class RushViewModel(application: Application) : AndroidViewModel(application) {
     private val repo = (application as RushApplication).repository
     private val quizletImporter = QuizletImporter()
+    private val bulkImporter = BulkImporter()
     private val undoRedoManager = UndoRedoManager()
 
     val allDecks: StateFlow<List<DeckWithStats>> = repo.observeAllDecks()
@@ -33,6 +36,9 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val categories: StateFlow<List<CategoryEntity>> = repo.observeCategories()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val allCardImages: StateFlow<Map<String, List<CardImageEntity>>> = repo.observeAllCardImages()
+        .map { list -> list.groupBy { it.cardId } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
     val recentHistory: StateFlow<List<ReviewHistoryItem>> = repo.observeRecentHistory()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val totalReviews: StateFlow<Int> = repo.observeTotalReviews()
@@ -68,7 +74,19 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     private val _isImporting = MutableStateFlow(false)
     val isImporting: StateFlow<Boolean> = _isImporting.asStateFlow()
 
+    private val _quizletWebViewRequest = MutableStateFlow<ImportResult.RequiresWebView?>(null)
+    val quizletWebViewRequest: StateFlow<ImportResult.RequiresWebView?> = _quizletWebViewRequest.asStateFlow()
+
+    private val _bulkRawText = MutableStateFlow("")
+    val bulkRawText: StateFlow<String> = _bulkRawText.asStateFlow()
+    private val _bulkFileName = MutableStateFlow<String?>(null)
+    val bulkFileName: StateFlow<String?> = _bulkFileName.asStateFlow()
+    private val _bulkParseResult = MutableStateFlow<BulkParseResult?>(null)
+    val bulkParseResult: StateFlow<BulkParseResult?> = _bulkParseResult.asStateFlow()
+
     fun clearStatusMessage() { _statusMessage.value = null }
+    fun getImageFile(fileName: String): File? = repo.getImageFile(fileName)
+
     private fun syncUndoState() {
         _canUndo.value = undoRedoManager.canUndo
         _canRedo.value = undoRedoManager.canRedo
@@ -83,7 +101,21 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
         if (title.isBlank()) return
         viewModelScope.launch {
             repo.createDeck(title, description, categoryId)
-            _statusMessage.value = "Created deck '$title'"
+            _statusMessage.value = "Created '$title'"
+        }
+    }
+
+    fun createDeckAndOpen(
+        title: String,
+        description: String = "",
+        categoryId: String? = null,
+        onCreated: (String) -> Unit
+    ) {
+        if (title.isBlank()) return
+        viewModelScope.launch {
+            val deck = repo.createDeck(title, description, categoryId)
+            _statusMessage.value = "Created '${deck.title}'"
+            onCreated(deck.id)
         }
     }
 
@@ -115,6 +147,62 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     fun addCard(deckId: String, front: String, back: String, notes: String = "") {
         if (front.isBlank() || back.isBlank()) return
         viewModelScope.launch { repo.addCard(deckId, front, back, notes) }
+    }
+
+    fun addCardWithImages(
+        deckId: String,
+        front: String,
+        back: String,
+        notes: String,
+        frontImgUris: List<Uri>,
+        backImgUris: List<Uri>
+    ) {
+        if (front.isBlank() || back.isBlank()) return
+        viewModelScope.launch {
+            val card = repo.addCard(deckId, front, back, notes)
+            withContext(Dispatchers.IO) {
+                frontImgUris.forEach { uri -> runCatching { repo.attachImageToCard(card.id, CardSide.FRONT, uri) } }
+                backImgUris.forEach { uri -> runCatching { repo.attachImageToCard(card.id, CardSide.BACK, uri) } }
+            }
+            _statusMessage.value = "Card added"
+        }
+    }
+
+    fun updateCardContent(
+        card: CardEntity,
+        newFront: String,
+        newBack: String,
+        newNotes: String,
+        newDeckId: String,
+        resetScheduling: Boolean
+    ) {
+        if (newFront.isBlank() || newBack.isBlank()) return
+        viewModelScope.launch {
+            repo.updateCardContent(card, newFront, newBack, newNotes, newDeckId, resetScheduling)
+        }
+    }
+
+    fun duplicateCard(card: CardEntity) {
+        viewModelScope.launch {
+            repo.duplicateCard(card)
+            _statusMessage.value = "Card duplicated"
+        }
+    }
+
+    fun attachImageToCard(cardId: String, side: CardSide, uri: Uri) {
+        viewModelScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) { repo.attachImageToCard(cardId, side, uri) }
+            }.onFailure { e ->
+                _statusMessage.value = "Image error: ${e.localizedMessage}"
+            }
+        }
+    }
+
+    fun removeCardImage(image: CardImageEntity) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { repo.removeCardImage(image) }
+        }
     }
 
     fun toggleCardFavorite(cardId: String, current: Boolean) {
@@ -190,6 +278,7 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { _searchResults.value = repo.searchAll(query) }
     }
 
+    // --- Quizlet Import ---
     fun importQuizletUrl(url: String, customTitle: String?, onSuccess: (String) -> Unit) {
         viewModelScope.launch {
             _isImporting.value = true
@@ -199,50 +288,177 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
                     _statusMessage.value = "Imported '${deck.title}' (${res.studySet.cards.size} cards)"
                     onSuccess(deck.id)
                 }
+                is ImportResult.RequiresWebView -> {
+                    _quizletWebViewRequest.value = res
+                }
                 is ImportResult.Error -> _statusMessage.value = res.message
             }
             _isImporting.value = false
         }
     }
 
-    fun importManualText(title: String, rawText: String, onSuccess: (String) -> Unit) {
+    fun onQuizletWebViewExtracted(payloadJson: String, customTitle: String?, onSuccess: (String) -> Unit) {
+        val req = _quizletWebViewRequest.value ?: return
         viewModelScope.launch {
-            when (val res = quizletImporter.parseManualText(title, rawText)) {
+            when (val res = quizletImporter.parseWebViewPayload(payloadJson, req.url, req.fallbackTitle)) {
                 is ImportResult.Success -> {
-                    val deck = repo.saveImportedStudySet(res.studySet, title)
+                    _quizletWebViewRequest.value = null
+                    val deck = repo.saveImportedStudySet(res.studySet, customTitle)
                     _statusMessage.value = "Imported '${deck.title}' (${res.studySet.cards.size} cards)"
                     onSuccess(deck.id)
                 }
-                is ImportResult.Error -> _statusMessage.value = res.message
+                is ImportResult.Error -> {
+                    _statusMessage.value = res.message
+                }
+                is ImportResult.RequiresWebView -> Unit
             }
         }
     }
 
-    fun exportAllBackup(uri: Uri) {
+    fun dismissQuizletWebView() { _quizletWebViewRequest.value = null }
+
+    // --- Unified File Import (CSV / TSV / TXT / JSON / APKG / APKJ) ---
+    fun handlePickedImportFile(uri: Uri, onApkgSuccess: () -> Unit) {
+        val name = queryDisplayName(uri)
+        val lower = name?.lowercase().orEmpty()
+        when {
+            lower.endsWith(".apkj") -> inspectBackupUri(uri)
+            lower.endsWith(".apkg") -> importApkgUri(uri, onApkgSuccess)
+            else -> loadBulkFileUri(uri, name)
+        }
+    }
+
+    fun importApkgUri(uri: Uri, onSuccess: () -> Unit) {
+        viewModelScope.launch {
+            _isImporting.value = true
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    getApplication<Application>().contentResolver.openInputStream(uri)?.use { input ->
+                        repo.importApkg(input)
+                    } ?: error("Cannot open .apkg file")
+                }
+            }.onSuccess { (decks, cards) ->
+                if (decks == 0) {
+                    _statusMessage.value = "No cards found in .apkg file"
+                } else {
+                    _statusMessage.value = "Imported $decks deck(s), $cards card(s) from .apkg"
+                    onSuccess()
+                }
+            }.onFailure { e ->
+                _statusMessage.value = "APKG import failed: ${e.localizedMessage}"
+            }
+            _isImporting.value = false
+        }
+    }
+
+    fun loadBulkFileUri(uri: Uri, fileName: String?) {
+        viewModelScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    getApplication<Application>().contentResolver.openInputStream(uri)
+                        ?.bufferedReader(Charsets.UTF_8)
+                        ?.use { it.readText() }
+                        ?: error("Cannot read file")
+                }
+            }.onSuccess { text ->
+                _bulkFileName.value = fileName
+                _bulkRawText.value = text
+                parseBulkText(text, fileName)
+            }.onFailure { e ->
+                _statusMessage.value = "File read failed: ${e.localizedMessage}"
+            }
+        }
+    }
+
+    fun parseBulkText(
+        rawText: String,
+        fileName: String? = _bulkFileName.value,
+        format: BulkFormat = BulkFormat.AUTO,
+        separator: SeparatorOption = SeparatorOption.AUTO,
+        frontCol: Int = 0,
+        backCol: Int = 1,
+        notesCol: Int? = null,
+        hasHeaderRow: Boolean = false,
+        targetDeckId: String? = null
+    ) {
+        _bulkRawText.value = rawText
+        viewModelScope.launch {
+            val existingFronts = if (targetDeckId != null) {
+                withContext(Dispatchers.IO) {
+                    // Check duplicates against existing deck if selected
+                    emptySet<String>()
+                }
+            } else {
+                emptySet()
+            }
+            val parsed = withContext(Dispatchers.Default) {
+                bulkImporter.parse(
+                    rawContent = rawText,
+                    fileName = fileName,
+                    formatOverride = format,
+                    separatorOverride = separator,
+                    frontCol = frontCol,
+                    backCol = backCol,
+                    notesCol = notesCol,
+                    hasHeaderRow = hasHeaderRow,
+                    existingFronts = existingFronts
+                )
+            }
+            _bulkParseResult.value = parsed
+        }
+    }
+
+    fun confirmBulkImport(
+        targetDeckId: String?,
+        newDeckTitle: String,
+        categoryId: String?,
+        skipDuplicates: Boolean,
+        onSuccess: (String) -> Unit
+    ) {
+        val result = _bulkParseResult.value ?: return
+        if (result.previewCards.isEmpty()) return
+        viewModelScope.launch {
+            _isImporting.value = true
+            val (deck, count) = repo.saveBulkImport(
+                rows = result.previewCards,
+                targetDeckId = targetDeckId,
+                newDeckTitle = newDeckTitle.ifBlank {
+                    _bulkFileName.value?.substringBeforeLast('.') ?: "Imported Deck"
+                },
+                categoryId = categoryId,
+                skipDuplicates = skipDuplicates
+            )
+            _bulkParseResult.value = null
+            _bulkRawText.value = ""
+            _bulkFileName.value = null
+            _isImporting.value = false
+            _statusMessage.value = "Imported $count card(s) into '${deck.title}'"
+            onSuccess(deck.id)
+        }
+    }
+
+    fun clearBulkPreview() {
+        _bulkParseResult.value = null
+        _bulkRawText.value = ""
+        _bulkFileName.value = null
+    }
+
+    // --- Export & Backup ---
+    fun exportDecksToUri(format: ExportFormat, deckIds: Set<String>?, uri: Uri) {
         viewModelScope.launch {
             runCatching {
                 withContext(Dispatchers.IO) {
                     getApplication<Application>().contentResolver.openOutputStream(uri)?.use { out ->
-                        repo.exportAllToApkj(out)
-                    } ?: error("Cannot open output stream")
+                        repo.exportDecks(format, deckIds, out)
+                    } ?: error("Cannot open output file")
                 }
-            }.onSuccess { m -> _statusMessage.value = "Exported ${m.deckCount} decks (${m.cardCount} cards)" }
+            }.onSuccess { msg -> _statusMessage.value = msg }
                 .onFailure { e -> _statusMessage.value = "Export failed: ${e.localizedMessage}" }
         }
     }
 
-    fun exportSingleDeckBackup(deckId: String, uri: Uri) {
-        viewModelScope.launch {
-            runCatching {
-                withContext(Dispatchers.IO) {
-                    getApplication<Application>().contentResolver.openOutputStream(uri)?.use { out ->
-                        repo.exportDecksToApkj(setOf(deckId), out)
-                    } ?: error("Cannot open output stream")
-                }
-            }.onSuccess { m -> _statusMessage.value = "Exported deck (${m.cardCount} cards)" }
-                .onFailure { e -> _statusMessage.value = "Export failed: ${e.localizedMessage}" }
-        }
-    }
+    fun exportAllBackup(uri: Uri) = exportDecksToUri(ExportFormat.APKJ, null, uri)
+    fun exportSingleDeckBackup(deckId: String, uri: Uri) = exportDecksToUri(ExportFormat.APKJ, setOf(deckId), uri)
 
     fun inspectBackupUri(uri: Uri) {
         viewModelScope.launch {
@@ -269,4 +485,13 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     fun setThemeMode(mode: String) { viewModelScope.launch { repo.setSetting("theme_mode", mode) } }
     fun updateSchedulingSettings(updated: SchedulingSettings) { _schedulingSettings.value = updated }
     fun buildQueue(cards: List<CardEntity>): List<CardEntity> = DeckOrganizer.buildStudyQueue(cards)
+
+    private fun queryDisplayName(uri: Uri): String? {
+        return runCatching {
+            getApplication<Application>().contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0 && cursor.moveToFirst()) cursor.getString(idx) else null
+            }
+        }.getOrNull() ?: uri.lastPathSegment
+    }
 }

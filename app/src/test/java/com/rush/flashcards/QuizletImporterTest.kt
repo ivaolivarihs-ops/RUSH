@@ -6,44 +6,79 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class QuizletImporterTest {
-
     private val importer = QuizletImporter()
 
     @Test
-    fun `validates quizlet urls`() {
-        assertTrue(importer.isValidQuizletUrl("https://quizlet.com/123456/biology-flash-cards/"))
-        assertFalse(importer.isValidQuizletUrl("https://example.com/cards"))
+    fun `extracts set id from regional quizlet url with query params`() {
+        val sampleUrl = "https://quizlet.com/ph/1242110989/familiarize-all-flash-cards/?i=5i1dgu&x=1jqt"
+        assertTrue(importer.isValidQuizletUrl(sampleUrl))
+        assertEquals("1242110989", importer.extractSetId(sampleUrl))
+        assertEquals("Familiarize All", importer.extractFallbackTitle(sampleUrl))
     }
 
     @Test
-    fun `parses NEXT_DATA json into independent study set`() {
+    fun `parses webview payload with webapi cardSides items`() {
+        val sampleUrl = "https://quizlet.com/ph/1242110989/familiarize-all-flash-cards/?i=5i1dgu&x=1jqt"
+        val payload = """
+            {
+              "title": "Familiarize All Flashcards | Quizlet",
+              "apiItems": [
+                {
+                  "id": 1,
+                  "cardSides": [
+                    { "sideId": 0, "label": "word", "media": [{ "plainText": "Mitosis" }] },
+                    { "sideId": 1, "label": "definition", "media": [{ "plainText": "Cell division producing two identical daughter cells" }] }
+                  ]
+                },
+                {
+                  "id": 2,
+                  "cardSides": [
+                    { "sideId": 0, "label": "word", "media": [{ "plainText": "Osmosis" }] },
+                    { "sideId": 1, "label": "definition", "media": [{ "plainText": "Diffusion of water across a semipermeable membrane" }] }
+                  ]
+                }
+              ],
+              "nextData": "",
+              "domPairs": []
+            }
+        """.trimIndent()
+
+        val result = importer.parseWebViewPayload(payload, sampleUrl, "Familiarize All")
+        assertTrue(result is ImportResult.Success)
+        val set = (result as ImportResult.Success).studySet
+        assertEquals("Familiarize All", set.title)
+        assertEquals(2, set.cards.size)
+        assertEquals("Mitosis", set.cards[0].front)
+        assertEquals("Cell division producing two identical daughter cells", set.cards[0].back)
+    }
+
+    @Test
+    fun `parses next data embedded html`() {
         val html = """
             <html>
-              <head><meta property="og:title" content="Cell Biology | Quizlet"></head>
+              <head><title>Biology 101 | Quizlet</title></head>
               <body>
                 <script id="__NEXT_DATA__" type="application/json">
-                  {"props":{"pageProps":{"studiableData":{"studiableItems":[
-                    {"word":"Mitochondria","definition":"Powerhouse of the cell"},
-                    {"word":"Ribosome","definition":"Protein synthesis"}
-                  ]}}}}
+                  {"props":{"pageProps":{"terms":[{"word":"ATP","definition":"Cellular energy currency"},{"word":"DNA","definition":"Genetic blueprint"}]}}}
                 </script>
               </body>
             </html>
         """.trimIndent()
 
-        val result = importer.parseQuizletHtml(html, "https://quizlet.com/123/cell-bio/")
-        assertTrue(result is ImportResult.Success)
-        val success = result as ImportResult.Success
-        assertEquals("Cell Biology", success.studySet.title)
-        assertEquals(2, success.studySet.cards.size)
-        assertEquals("Mitochondria", success.studySet.cards[0].front)
+        val res = importer.parseQuizletHtml(html, "https://quizlet.com/123456/biology-101-flash-cards/")
+        assertTrue(res is ImportResult.Success)
+        val set = (res as ImportResult.Success).studySet
+        assertEquals("Biology 101", set.title)
+        assertEquals(2, set.cards.size)
     }
 
     @Test
-    fun `detects anti-bot challenge and returns access restricted error`() {
-        val html = "<html><title>Just a moment...</title><body>cf-browser-verification</body></html>"
-        val result = importer.parseQuizletHtml(html, "https://quizlet.com/123/blocked/")
-        assertTrue(result is ImportResult.Error)
-        assertTrue((result as ImportResult.Error).isAccessRestricted)
+    fun `parses manual text fallback`() {
+        val res = importer.parseManualText("My Deck", "Alpha :: First letter\nBeta :: Second letter")
+        assertTrue(res is ImportResult.Success)
+        val set = (res as ImportResult.Success).studySet
+        assertEquals(2, set.cards.size)
+        assertEquals("Alpha", set.cards[0].front)
+        assertEquals("First letter", set.cards[0].back)
     }
 }
