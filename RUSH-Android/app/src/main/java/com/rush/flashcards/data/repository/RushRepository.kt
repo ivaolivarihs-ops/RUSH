@@ -910,7 +910,7 @@ class RushRepository(
         }
 
         val count = deckExporter.exportTextFormat(format, targetDecks, cardsByDeck, outputStream)
-        return "Exported ${targetDecks.size} deck(s), $count card(s) to ${format.label}" 
+        return "Exported ${targetDecks.size} deck(s), $count card(s) to${format.label}" 
     }
 
     suspend fun exportAllToApkj(outputStream: OutputStream): ApkjManifest {
@@ -1188,7 +1188,4 @@ data class LocalDataSummary(
 )
 
 data class GlobalSearchResults(
-    val decks: List<DeckWithStats> = emptyList(),
-    val cards: List<CardSearchHit> = emptyList(),
-    val categories: List<CategoryEntity> = emptyList()
-)
+    val decks:
