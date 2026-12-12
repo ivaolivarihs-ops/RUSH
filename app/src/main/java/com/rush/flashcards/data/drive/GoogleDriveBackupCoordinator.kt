@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import com.rush.flashcards.data.local.entity.ActivityType
 import com.rush.flashcards.data.repository.RushRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -18,7 +19,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.File
-import java.io.FileInputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -41,17 +41,18 @@ class GoogleDriveBackupCoordinator(
         private const val KEY_LAST_SHA256 = "gdrive_last_uploaded_sha256"
         private const val KEY_PENDING_CHANGES = "gdrive_pending_changes"
         private const val KEY_SYNC_FILE_ID = "gdrive_sync_file_id"
+        private const val KEY_SYNC_META_FILE_ID = "gdrive_sync_meta_file_id"
 
-        const val ROLLING_SYNC_FILENAME = "rush_sync_latest.apkj"
+        const val ROLLING_SYNC_FILENAME = "rush_sync_latest.apkg"
         private const val DATED_BACKUP_PREFIX = "RUSH_Backup_"
         private const val AUTO_SYNC_DEBOUNCE_MS = 8_000L
 
         fun buildDatedBackupFilename(nowMs: Long, existingNames: Set<String> = emptySet()): String {
             val baseFmt = SimpleDateFormat("yyyy-MM-dd_HH-mm", Locale.US)
-            val baseName = "${DATED_BACKUP_PREFIX}${baseFmt.format(Date(nowMs))}.apkj"
+            val baseName = "${DATED_BACKUP_PREFIX}${baseFmt.format(Date(nowMs))}.apkg"
             if (baseName !in existingNames) return baseName
             val secFmt = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.US)
-            return "${DATED_BACKUP_PREFIX}${secFmt.format(Date(nowMs))}.apkj"
+            return "${DATED_BACKUP_PREFIX}${secFmt.format(Date(nowMs))}.apkg"
         }
     }
 
@@ -68,6 +69,7 @@ class GoogleDriveBackupCoordinator(
     val events: StateFlow<String?> = _events.asStateFlow()
 
     private var lastDownloadedRestoreFile: File? = null
+    private var lastDownloadedMetaFile: File? = null
 
     init {
         repo.onDataMutated = { notifyDataChanged() }
@@ -164,7 +166,7 @@ class GoogleDriveBackupCoordinator(
                 it.copy(
                     lastSyncError = "Invalid Google Drive folder link. Paste a Drive folder URL (e.g. drive.google.com/drive/folders/...).",
                     syncState = SyncState.ERROR,
-                    statusText = "Invalid folder link"
+                    statusText = "Synchronization failed"
                 )
             }
             return
@@ -225,6 +227,7 @@ class GoogleDriveBackupCoordinator(
                         repo.setSetting(KEY_FOLDER_URL, canonicalUrl)
                         repo.setSetting(KEY_ACCOUNT_NAME, tokenResult.accountName)
                         repo.setSetting(KEY_SYNC_FILE_ID, "")
+                        repo.setSetting(KEY_SYNC_META_FILE_ID, "")
 
                         _status.update { st ->
                             st.copy(
@@ -241,14 +244,14 @@ class GoogleDriveBackupCoordinator(
                                 statusText = computeStatusText(true, st.isOnline, false, st.hasPendingChanges, null, st.lastSyncedAt)
                             )
                         }
-                        _events.value = "Connected to '${folder.name}' (${files.size} backup(s) found)"
+                        _events.value = "Connected to '${folder.name}' (${files.size} APKG backup(s) found)"
                     }.onFailure { e ->
                         _status.update {
                             it.copy(
                                 isConnecting = false,
                                 lastSyncError = e.localizedMessage ?: "Failed to connect to Google Drive folder",
                                 syncState = SyncState.ERROR,
-                                statusText = "Connection failed"
+                                statusText = "Synchronization failed"
                             )
                         }
                     }
@@ -262,7 +265,7 @@ class GoogleDriveBackupCoordinator(
             debounceJob?.cancel()
             listOf(
                 KEY_FOLDER_ID, KEY_FOLDER_NAME, KEY_FOLDER_URL,
-                KEY_SYNC_FILE_ID, KEY_LAST_SHA256, KEY_PENDING_CHANGES
+                KEY_SYNC_FILE_ID, KEY_SYNC_META_FILE_ID, KEY_LAST_SHA256, KEY_PENDING_CHANGES
             ).forEach { repo.setSetting(it, "") }
             _status.update {
                 it.copy(
@@ -274,7 +277,7 @@ class GoogleDriveBackupCoordinator(
                     lastSyncError = null,
                     availableBackups = emptyList(),
                     syncState = SyncState.SAVED,
-                    statusText = "Saved locally (Drive not connected)"
+                    statusText = "Saved locally"
                 )
             }
             _events.value = "Disconnected Google Drive folder"
@@ -316,7 +319,7 @@ class GoogleDriveBackupCoordinator(
     }
 
     /**
-     * Manual dated backup: always creates a separate dated snapshot file (never overwrites prior dated backups).
+     * Manual dated backup: always creates a separate dated APKG + metadata snapshot file.
      */
     fun backupNow() {
         syncNow(isAuto = false)
@@ -346,7 +349,7 @@ class GoogleDriveBackupCoordinator(
                     it.copy(
                         lastSyncError = e.localizedMessage,
                         syncState = SyncState.ERROR,
-                        statusText = "Sync error"
+                        statusText = "Synchronization failed"
                     )
                 }
             }
@@ -365,10 +368,10 @@ class GoogleDriveBackupCoordinator(
                 it.copy(
                     isOnline = false,
                     syncState = if (it.hasPendingChanges) SyncState.PENDING else SyncState.SAVED,
-                    statusText = if (it.hasPendingChanges) "Offline — changes pending sync" else "Offline"
+                    statusText = if (it.hasPendingChanges) "Waiting to sync" else "Offline"
                 )
             }
-            if (!isAuto) _events.value = "Offline — backup will sync automatically when connected."
+            if (!isAuto) _events.value = "Offline — APKG backup will sync automatically when connected."
             return
         }
 
@@ -379,62 +382,119 @@ class GoogleDriveBackupCoordinator(
                         isSyncing = true,
                         lastSyncError = null,
                         syncState = SyncState.SYNCING,
-                        statusText = if (isAuto) "Syncing changes to Google Drive..." else "Creating dated backup on Google Drive..."
+                        statusText = if (isAuto) "Syncing APKG & progress to Google Drive..." else "Creating dated APKG backup..."
                     )
                 }
                 val syncDir = File(cacheDir, "gdrive_sync").apply { mkdirs() }
-                val tempArchive = File(syncDir, "rush_upload_stage.apkj")
+                val tempApkg = File(syncDir, "rush_upload_stage.apkg")
+                val tempMeta = File(syncDir, "rush_upload_stage.rushmeta.json")
 
                 val outcome = runCatching {
-                    val manifest = repo.exportAllToApkjFile(tempArchive)
+                    val syncMeta = repo.exportAllToApkgWithMetadata(tempApkg, tempMeta)
+                    require(tempApkg.exists() && tempApkg.length() > 0L) {
+                        "Failed to stage APKG archive for upload."
+                    }
+                    require(tempMeta.exists() && tempMeta.length() > 0L) {
+                        "Failed to stage RUSH sync metadata for upload."
+                    }
                     val lastSha = repo.getSettingValue(KEY_LAST_SHA256)
 
                     withDriveToken(_status.value.accountName) { token ->
                         val remoteFiles = apiClient.listBackupFiles(folderId, token)
+                        val companionMap = apiClient.listCompanionMetaFiles(folderId, token)
+                        val uploadedFileId: String
+
                         if (isAuto) {
-                            // Routine automatic sync: update single rolling sync file without touching dated snapshots
                             val existingSyncId = repo.getSettingValue(KEY_SYNC_FILE_ID)?.takeIf { id ->
                                 id.isNotBlank() && remoteFiles.any { it.id == id }
                             } ?: remoteFiles.firstOrNull { it.name == ROLLING_SYNC_FILENAME }?.id
 
-                            if (existingSyncId == null || manifest.payloadSha256 != lastSha) {
-                                val uploaded = apiClient.uploadOrUpdateFile(
+                            val rollingMetaName = RushSyncMetadata.companionFilenameFor(ROLLING_SYNC_FILENAME)
+                            val existingMetaId = repo.getSettingValue(KEY_SYNC_META_FILE_ID)?.takeIf { id ->
+                                id.isNotBlank() && companionMap.values.contains(id)
+                            } ?: companionMap[rollingMetaName]
+
+                            if (existingSyncId == null || existingMetaId == null || syncMeta.apkgSha256 != lastSha) {
+                                val uploadedApkg = apiClient.uploadOrUpdateFile(
                                     folderId = folderId,
                                     existingFileId = existingSyncId,
                                     fileName = ROLLING_SYNC_FILENAME,
-                                    localFile = tempArchive,
+                                    localFile = tempApkg,
                                     accessToken = token
                                 )
-                                repo.setSetting(KEY_SYNC_FILE_ID, uploaded.id)
+                                require(uploadedApkg.id.isNotBlank() && uploadedApkg.sizeBytes == tempApkg.length()) {
+                                    "APKG upload verification failed (size mismatch)."
+                                }
+                                val uploadedMeta = apiClient.uploadOrUpdateFile(
+                                    folderId = folderId,
+                                    existingFileId = existingMetaId,
+                                    fileName = rollingMetaName,
+                                    localFile = tempMeta,
+                                    accessToken = token,
+                                    mediaType = "application/json"
+                                )
+                                require(uploadedMeta.id.isNotBlank() && uploadedMeta.sizeBytes == tempMeta.length()) {
+                                    "Metadata upload verification failed."
+                                }
+                                repo.setSetting(KEY_SYNC_FILE_ID, uploadedApkg.id)
+                                repo.setSetting(KEY_SYNC_META_FILE_ID, uploadedMeta.id)
+                                uploadedFileId = uploadedApkg.id
+                            } else {
+                                uploadedFileId = existingSyncId
                             }
                         } else {
-                            // Manual dated backup: always create a new dated file and never overwrite older snapshots
                             val existingNames = remoteFiles.map { it.name }.toSet()
                             val datedName = buildDatedBackupFilename(System.currentTimeMillis(), existingNames)
-                            apiClient.uploadOrUpdateFile(
+                            val datedMetaName = RushSyncMetadata.companionFilenameFor(datedName)
+
+                            val uploadedApkg = apiClient.uploadOrUpdateFile(
                                 folderId = folderId,
                                 existingFileId = null,
                                 fileName = datedName,
-                                localFile = tempArchive,
+                                localFile = tempApkg,
                                 accessToken = token
                             )
+                            require(uploadedApkg.id.isNotBlank() && uploadedApkg.sizeBytes == tempApkg.length()) {
+                                "Dated APKG backup upload verification failed."
+                            }
+                            val uploadedMeta = apiClient.uploadOrUpdateFile(
+                                folderId = folderId,
+                                existingFileId = null,
+                                fileName = datedMetaName,
+                                localFile = tempMeta,
+                                accessToken = token,
+                                mediaType = "application/json"
+                            )
+                            require(uploadedMeta.id.isNotBlank() && uploadedMeta.sizeBytes == tempMeta.length()) {
+                                "Dated backup metadata upload verification failed."
+                            }
+                            uploadedFileId = uploadedApkg.id
                         }
 
                         val updatedList = apiClient.listBackupFiles(folderId, token)
-                        manifest.payloadSha256 to updatedList
+                        require(updatedList.any { it.id == uploadedFileId }) {
+                            "Remote verification failed: uploaded APKG not visible in Drive folder."
+                        }
+                        syncMeta to updatedList
                     }
                 }
 
-                tempArchive.delete()
+                tempApkg.delete()
+                tempMeta.delete()
 
-                outcome.onSuccess { (sha, files) ->
+                outcome.onSuccess { (syncMeta, files) ->
                     val now = System.currentTimeMillis()
                     repo.setSetting(KEY_LAST_SYNCED_AT, now.toString())
                     if (!isAuto) {
                         repo.setSetting(KEY_LAST_BACKUP_AT, now.toString())
                     }
-                    repo.setSetting(KEY_LAST_SHA256, sha)
+                    repo.setSetting(KEY_LAST_SHA256, syncMeta.apkgSha256)
                     repo.setSetting(KEY_PENDING_CHANGES, "false")
+                    repo.logActivity(
+                        type = ActivityType.BACKUP_SYNCED,
+                        itemName = if (isAuto) ROLLING_SYNC_FILENAME else "Dated APKG Backup",
+                        details = "${syncMeta.deckCount} deck(s), ${syncMeta.cardCount} card(s), ${syncMeta.historyCount} review(s)"
+                    )
                     _status.update { cur ->
                         val backupTime = if (!isAuto) now else cur.lastSuccessfulBackupAt
                         cur.copy(
@@ -448,7 +508,7 @@ class GoogleDriveBackupCoordinator(
                             statusText = computeStatusText(true, cur.isOnline, false, false, null, now)
                         )
                     }
-                    if (!isAuto) _events.value = "Dated Google Drive backup created"
+                    if (!isAuto) _events.value = "Dated APKG backup created & verified on Google Drive"
                 }.onFailure { e ->
                     val errMsg = e.localizedMessage ?: "Google Drive sync failed"
                     _status.update { cur ->
@@ -456,7 +516,7 @@ class GoogleDriveBackupCoordinator(
                             isSyncing = false,
                             lastSyncError = errMsg,
                             syncState = SyncState.ERROR,
-                            statusText = "Sync error: $errMsg"
+                            statusText = "Synchronization failed"
                         )
                     }
                     if (!isAuto) _events.value = "Backup failed: $errMsg"
@@ -468,7 +528,7 @@ class GoogleDriveBackupCoordinator(
     fun prepareRestoreFromDrive(file: DriveBackupFile) {
         scope.launch {
             if (!checkCurrentlyOnline()) {
-                _events.value = "Internet connection required to download backup from Google Drive."
+                _events.value = "Internet connection required to download APKG backup from Google Drive."
                 return@launch
             }
             syncMutex.withLock {
@@ -481,40 +541,58 @@ class GoogleDriveBackupCoordinator(
                     )
                 }
                 val restoreDir = File(cacheDir, "gdrive_restore").apply { mkdirs() }
-                val localFile = File(restoreDir, file.name)
+                val localApkg = File(restoreDir, file.name)
+                val localMeta = file.companionMetaFileId?.let {
+                    File(restoreDir, RushSyncMetadata.companionFilenameFor(file.name))
+                }
 
                 val outcome = runCatching {
                     withDriveToken(_status.value.accountName) { token ->
-                        apiClient.downloadFile(file.id, localFile, token)
+                        apiClient.downloadFile(file.id, localApkg, token)
+                        if (file.companionMetaFileId != null && localMeta != null) {
+                            apiClient.downloadFile(file.companionMetaFileId, localMeta, token)
+                        }
                     }
-                    lastDownloadedRestoreFile = localFile
-                    val localSummary = repo.getLocalDataSummary()
+                    lastDownloadedRestoreFile = localApkg
+                    lastDownloadedMetaFile = localMeta
 
-                    // Validate integrity (ZIP + manifest + SHA-256 checksum)
-                    val inspected = FileInputStream(localFile).use { repo.inspectApkj(it) }
-                    val isOlder = localSummary.cardCount > 0 &&
-                        localSummary.latestActivityAt > inspected.manifest.exportedAt
+                    val localSummary = repo.getLocalDataSummary()
+                    val validated = repo.validateAndInspectApkgBackup(localApkg, localMeta)
+                    val meta = validated.rushMetadata
+                    val backupTimestampMs = meta?.exportedAt
+                        ?: file.modifiedAtMs.takeIf { it > 0L }
+                        ?: validated.inspection.collectionCreatedAtMs
+                    val backupDecks = meta?.deckCount ?: validated.inspection.deckCount
+                    val backupCards = meta?.cardCount ?: validated.inspection.cardCount
+                    val backupReviews = meta?.historyCount ?: validated.inspection.reviewLogCount
+                    val isOlder = localSummary.cardCount > 0 && localSummary.latestActivityAt > backupTimestampMs
+
                     if (localSummary.deckCount == 0 && localSummary.cardCount == 0) {
-                        repo.restoreFullBackup(inspected.payload, replaceExisting = true)
-                        null to inspected
+                        val restoredSummary = repo.restoreFromApkgSyncBackup(
+                            apkgFile = localApkg,
+                            rushMetadata = meta,
+                            replaceExisting = true
+                        )
+                        null to Triple(backupDecks, backupCards, restoredSummary.historyEntriesRestored)
                     } else {
                         RestoreConflictInfo(
                             driveFile = file,
-                            inspectedApkj = inspected,
+                            validatedSyncMeta = meta,
+                            apkgOnlyFallback = (meta == null),
                             localDeckCount = localSummary.deckCount,
                             localCardCount = localSummary.cardCount,
                             localReviewCount = localSummary.reviewCount,
                             localLatestActivityAt = localSummary.latestActivityAt,
-                            backupDeckCount = inspected.manifest.deckCount,
-                            backupCardCount = inspected.manifest.cardCount,
-                            backupReviewCount = inspected.manifest.historyCount,
-                            backupTimestampMs = inspected.manifest.exportedAt,
+                            backupDeckCount = backupDecks,
+                            backupCardCount = backupCards,
+                            backupReviewCount = backupReviews,
+                            backupTimestampMs = backupTimestampMs,
                             isBackupOlderThanLocal = isOlder
-                        ) to inspected
+                        ) to Triple(backupDecks, backupCards, backupReviews)
                     }
                 }
 
-                outcome.onSuccess { (conflict, inspected) ->
+                outcome.onSuccess { (conflict, counts) ->
                     if (conflict != null) {
                         _status.update { cur ->
                             cur.copy(
@@ -525,8 +603,11 @@ class GoogleDriveBackupCoordinator(
                             )
                         }
                     } else {
-                        localFile.delete()
-                        _events.value = "Restored ${inspected.manifest.deckCount} deck(s), ${inspected.manifest.cardCount} card(s), and study history"
+                        localApkg.delete()
+                        localMeta?.delete()
+                        lastDownloadedRestoreFile = null
+                        lastDownloadedMetaFile = null
+                        _events.value = "Restored ${counts.first} deck(s), ${counts.second} card(s), and ${counts.third} review(s)"
                         _status.update { cur ->
                             cur.copy(
                                 isRestoring = false,
@@ -538,14 +619,17 @@ class GoogleDriveBackupCoordinator(
                         }
                     }
                 }.onFailure { e ->
-                    localFile.delete()
-                    val msg = e.localizedMessage ?: "Backup validation or restore failed"
+                    localApkg.delete()
+                    localMeta?.delete()
+                    lastDownloadedRestoreFile = null
+                    lastDownloadedMetaFile = null
+                    val msg = e.localizedMessage ?: "APKG backup validation or restore failed"
                     _status.update {
                         it.copy(
                             isRestoring = false,
                             lastSyncError = msg,
                             syncState = SyncState.ERROR,
-                            statusText = "Restore failed: $msg"
+                            statusText = "Synchronization failed"
                         )
                     }
                     _events.value = "Restore failed: $msg"
@@ -556,6 +640,12 @@ class GoogleDriveBackupCoordinator(
 
     fun confirmRestoreConflict(replaceExisting: Boolean) {
         val conflict = _status.value.pendingRestoreConflict ?: return
+        val localApkg = lastDownloadedRestoreFile
+        if (localApkg == null || !localApkg.exists()) {
+            _events.value = "Downloaded APKG file is no longer available. Please try restoring again."
+            cancelRestoreConflict()
+            return
+        }
         scope.launch {
             syncMutex.withLock {
                 _status.update {
@@ -563,16 +653,21 @@ class GoogleDriveBackupCoordinator(
                         isRestoring = true,
                         pendingRestoreConflict = null,
                         syncState = SyncState.SYNCING,
-                        statusText = "Restoring backup..."
+                        statusText = "Restoring APKG backup..."
                     )
                 }
                 runCatching {
-                    val inspected = conflict.inspectedApkj ?: error("Validated backup payload missing")
-                    val summary = repo.restoreFullBackup(inspected.payload, replaceExisting = replaceExisting)
+                    val summary = repo.restoreFromApkgSyncBackup(
+                        apkgFile = localApkg,
+                        rushMetadata = conflict.validatedSyncMeta,
+                        replaceExisting = replaceExisting
+                    )
                     "Restored ${summary.decksAdded} deck(s), ${summary.cardsAdded} card(s), ${summary.historyEntriesRestored} review(s)"
                 }.onSuccess { msg ->
                     lastDownloadedRestoreFile?.delete()
+                    lastDownloadedMetaFile?.delete()
                     lastDownloadedRestoreFile = null
+                    lastDownloadedMetaFile = null
                     _events.value = msg
                     _status.update { cur ->
                         cur.copy(
@@ -590,7 +685,7 @@ class GoogleDriveBackupCoordinator(
                             isRestoring = false,
                             lastSyncError = msg,
                             syncState = SyncState.ERROR,
-                            statusText = "Restore failed: $msg"
+                            statusText = "Synchronization failed"
                         )
                     }
                     _events.value = "Restore failed: $msg"
@@ -601,7 +696,9 @@ class GoogleDriveBackupCoordinator(
 
     fun cancelRestoreConflict() {
         lastDownloadedRestoreFile?.delete()
+        lastDownloadedMetaFile?.delete()
         lastDownloadedRestoreFile = null
+        lastDownloadedMetaFile = null
         _status.update { cur ->
             cur.copy(
                 pendingRestoreConflict = null,
@@ -698,7 +795,7 @@ class GoogleDriveBackupCoordinator(
             isSyncing -> SyncState.SYNCING
             lastError != null && isConnected -> SyncState.ERROR
             !isConnected -> SyncState.SAVED
-            hasPending || (!isOnline && hasPending) -> SyncState.PENDING
+            hasPending -> SyncState.PENDING
             lastSyncedAt != null -> SyncState.SYNCED
             else -> SyncState.SAVED
         }
@@ -714,12 +811,12 @@ class GoogleDriveBackupCoordinator(
     ): String {
         return when {
             !isConnected -> "Saved locally"
-            isSyncing -> "Syncing to Google Drive..."
-            !isOnline && hasPending -> "Offline — changes pending sync"
+            isSyncing -> "Syncing..."
+            !isOnline && hasPending -> "Waiting to sync (offline)"
             !isOnline -> "Offline"
-            lastError != null -> "Sync error"
-            hasPending -> "Changes pending sync"
-            lastSyncedAt != null -> "Synced with Google Drive"
+            lastError != null -> "Synchronization failed"
+            hasPending -> "Waiting to sync"
+            lastSyncedAt != null -> "Successfully synced"
             else -> "Connected (no backup yet)"
         }
     }

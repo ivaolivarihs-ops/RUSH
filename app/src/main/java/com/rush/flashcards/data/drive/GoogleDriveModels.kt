@@ -1,18 +1,17 @@
 package com.rush.flashcards.data.drive
 
 import android.content.Intent
-import com.rush.flashcards.data.backup.ApkjInspectResult
 
 enum class SyncState(val label: String) {
-    SAVED("Saved"),
+    SAVED("Saved locally"),
     SYNCING("Syncing"),
-    SYNCED("Synced"),
-    PENDING("Pending"),
-    ERROR("Error")
+    SYNCED("Successfully synced"),
+    PENDING("Waiting to sync"),
+    ERROR("Synchronization failed")
 }
 
 enum class DriveBackupFileType {
-    APKJ
+    APKG
 }
 
 data class DriveFolderInfo(
@@ -27,12 +26,14 @@ data class DriveBackupFile(
     val type: DriveBackupFileType,
     val sizeBytes: Long,
     val modifiedAtMs: Long,
-    val md5Checksum: String? = null
+    val md5Checksum: String? = null,
+    val companionMetaFileId: String? = null
 )
 
 data class RestoreConflictInfo(
     val driveFile: DriveBackupFile,
-    val inspectedApkj: ApkjInspectResult?,
+    val validatedSyncMeta: RushSyncMetadata?,
+    val apkgOnlyFallback: Boolean = false,
     val localDeckCount: Int,
     val localCardCount: Int,
     val localReviewCount: Int,

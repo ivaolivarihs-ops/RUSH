@@ -3,6 +3,9 @@ package com.rush.flashcards.data.repository
 import android.net.Uri
 import androidx.room.withTransaction
 import com.rush.flashcards.data.backup.*
+import com.rush.flashcards.data.drive.RushSyncMetadata
+import com.rush.flashcards.data.drive.RushSyncPayload
+import com.rush.flashcards.data.export.ApkgArchiveInspection
 import com.rush.flashcards.data.export.ApkgExportSummary
 import com.rush.flashcards.data.export.ApkgPackageManager
 import com.rush.flashcards.data.export.DeckExporter
@@ -1016,6 +1019,218 @@ class RushRepository(
         )
     }
 
+
+    suspend fun exportAllToApkgWithMetadata(
+        targetApkgFile: File,
+        targetMetaFile: File
+    ): RushSyncMetadata {
+        val dir = cacheDir ?: error("Cache directory unavailable")
+        val now = System.currentTimeMillis()
+        val categories = categoryDao.getAllOnce()
+        val decks = deckDao.getAllOnce()
+        val cards = cardDao.getAllOnce()
+        val cardImages = cardImageDao.getAllOnce()
+        val reviewHistory = historyDao.getAllOnce()
+        val settings = settingsDao.getAllOnce().filterNot { it.key.startsWith("gdrive_") }
+        val activityLogs = activityLogDao.getAllOnce()
+
+        val payload = RushSyncPayload(
+            categories = categories,
+            decks = decks,
+            cards = cards,
+            cardImages = cardImages,
+            reviewHistory = reviewHistory,
+            settings = settings,
+            activityLogs = activityLogs
+        )
+        val payloadSha = RushSyncMetadata.computePayloadSha256(payload)
+        val embeddedMeta = RushSyncMetadata(
+            exportedAt = now,
+            deckCount = decks.size,
+            cardCount = cards.size,
+            historyCount = reviewHistory.size,
+            payloadSha256 = payloadSha,
+            apkgSha256 = "",
+            payload = payload
+        )
+        val embeddedJson = RushSyncMetadata.encode(embeddedMeta)
+
+        val cardsByDeck = cards.groupBy { it.deckId }
+        val imagesByCard = cardImages.groupBy { it.cardId }
+        val historyByCard = reviewHistory.groupBy { it.cardId }
+
+        val tempApkg = File(targetApkgFile.parentFile ?: dir, "${targetApkgFile.name}.tmp")
+        FileOutputStream(tempApkg).use { fos ->
+            apkgManager.exportToApkg(
+                decks = decks,
+                cardsByDeck = cardsByDeck,
+                imagesByCard = imagesByCard,
+                imageStorage = imageStorage,
+                cacheDir = dir,
+                outputStream = fos,
+                includeProgress = true,
+                historyByCard = historyByCard,
+                embeddedRushMetaJson = embeddedJson
+            )
+        }
+        val apkgSha = RushSyncMetadata.sha256Hex(tempApkg.readBytes())
+        if (targetApkgFile.exists()) targetApkgFile.delete()
+        if (!tempApkg.renameTo(targetApkgFile)) {
+            tempApkg.copyTo(targetApkgFile, overwrite = true)
+            tempApkg.delete()
+        }
+
+        val finalMeta = embeddedMeta.copy(apkgSha256 = apkgSha)
+        val tempMeta = File(targetMetaFile.parentFile ?: dir, "${targetMetaFile.name}.tmp")
+        tempMeta.writeText(RushSyncMetadata.encode(finalMeta), Charsets.UTF_8)
+        if (targetMetaFile.exists()) targetMetaFile.delete()
+        if (!tempMeta.renameTo(targetMetaFile)) {
+            tempMeta.copyTo(targetMetaFile, overwrite = true)
+            tempMeta.delete()
+        }
+        return finalMeta
+    }
+
+    fun validateAndInspectApkgBackup(
+        apkgFile: File,
+        companionMetaFile: File?
+    ): ValidatedApkgBackup {
+        val dir = cacheDir ?: error("Cache directory unavailable")
+        val inspection = java.io.FileInputStream(apkgFile).use {
+            apkgManager.inspectApkgArchive(it, dir)
+        }
+        val actualApkgSha = RushSyncMetadata.sha256Hex(apkgFile.readBytes())
+        val rushMeta = when {
+            companionMetaFile != null && companionMetaFile.exists() -> {
+                val decoded = RushSyncMetadata.decode(companionMetaFile.readText(Charsets.UTF_8))
+                if (decoded.apkgSha256.isNotBlank()) {
+                    require(decoded.apkgSha256 == actualApkgSha) {
+                        "APKG checksum mismatch against companion metadata."
+                    }
+                }
+                decoded
+            }
+            !inspection.embeddedRushMetaJson.isNullOrBlank() -> {
+                RushSyncMetadata.decode(inspection.embeddedRushMetaJson)
+            }
+            else -> null
+        }
+        return ValidatedApkgBackup(
+            inspection = inspection,
+            rushMetadata = rushMeta,
+            apkgSha256 = actualApkgSha
+        )
+    }
+
+    suspend fun restoreFromApkgSyncBackup(
+        apkgFile: File,
+        rushMetadata: RushSyncMetadata?,
+        replaceExisting: Boolean = true
+    ): ApkjRestoreSummary {
+        val dir = cacheDir ?: error("Cache directory unavailable")
+        if (rushMetadata != null) {
+            imageStorage?.let { storage ->
+                java.io.FileInputStream(apkgFile).use {
+                    apkgManager.extractNamedMediaToStorage(it, storage, dir)
+                }
+            }
+            return restoreFromRushSyncPayload(rushMetadata.payload, replaceExisting = replaceExisting)
+        } else {
+            val summary = java.io.FileInputStream(apkgFile).use {
+                importApkg(it, includeProgress = true)
+            }
+            return ApkjRestoreSummary(
+                decksAdded = summary.decksAdded,
+                cardsAdded = summary.cardsAdded,
+                decksSkippedDuplicate = summary.duplicatesSkipped,
+                historyEntriesRestored = summary.reviewsImported,
+                categoriesAdded = 0
+            )
+        }
+    }
+
+    suspend fun restoreFromRushSyncPayload(
+        payload: RushSyncPayload,
+        replaceExisting: Boolean = true
+    ): ApkjRestoreSummary {
+        val summary = db.withTransaction {
+            val userSettings = payload.settings.filterNot { it.key.startsWith("gdrive_") }
+            if (replaceExisting) {
+                historyDao.deleteAll()
+                cardImageDao.deleteAll()
+                cardDao.deleteAll()
+                deckDao.deleteAll()
+                categoryDao.deleteAll()
+                activityLogDao.clearAll()
+
+                categoryDao.upsertAll(payload.categories)
+                deckDao.upsertAll(payload.decks)
+                payload.cards.chunked(500).forEach { cardDao.upsertAll(it) }
+                payload.cardImages.chunked(500).forEach { cardImageDao.upsertAll(it) }
+                payload.reviewHistory.chunked(500).forEach { historyDao.upsertAll(it) }
+                if (userSettings.isNotEmpty()) {
+                    settingsDao.upsertAll(userSettings)
+                }
+                if (payload.activityLogs.isNotEmpty()) {
+                    payload.activityLogs.chunked(500).forEach { activityLogDao.upsertAll(it) }
+                }
+
+                ApkjRestoreSummary(
+                    decksAdded = payload.decks.size,
+                    decksSkippedDuplicate = 0,
+                    cardsAdded = payload.cards.size,
+                    historyEntriesRestored = payload.reviewHistory.size,
+                    categoriesAdded = payload.categories.size
+                )
+            } else {
+                val existingCats = categoryDao.getAllOnce().map { it.id }.toSet()
+                val existingDecks = deckDao.getAllOnce().associateBy { it.id }
+                val existingCards = cardDao.getAllOnce().associateBy { it.id }
+                val existingHistoryIds = historyDao.getAllOnce().map { it.id }.toSet()
+
+                val newCats = payload.categories.filter { it.id !in existingCats }
+                categoryDao.insertIgnore(payload.categories)
+
+                val decksToInsert = payload.decks.filter { it.id !in existingDecks }
+                val decksToUpdate = payload.decks.filter { incoming ->
+                    val cur = existingDecks[incoming.id]
+                    cur != null && incoming.updatedAt > cur.updatedAt
+                }
+                if (decksToInsert.isNotEmpty()) deckDao.insertIgnore(decksToInsert)
+                if (decksToUpdate.isNotEmpty()) deckDao.upsertAll(decksToUpdate)
+
+                val cardsToInsert = payload.cards.filter { it.id !in existingCards }
+                val cardsToUpdate = payload.cards.filter { incoming ->
+                    val cur = existingCards[incoming.id]
+                    cur != null && incoming.updatedAt > cur.updatedAt
+                }
+                cardsToInsert.chunked(500).forEach { cardDao.insertIgnore(it) }
+                cardsToUpdate.chunked(500).forEach { cardDao.upsertAll(it) }
+
+                payload.cardImages.chunked(500).forEach { cardImageDao.insertIgnore(it) }
+
+                val newHistory = payload.reviewHistory.filter { it.id !in existingHistoryIds }
+                newHistory.chunked(500).forEach { historyDao.insertIgnore(it) }
+
+                if (userSettings.isNotEmpty()) {
+                    settingsDao.insertIgnore(userSettings)
+                }
+                if (payload.activityLogs.isNotEmpty()) {
+                    payload.activityLogs.chunked(500).forEach { activityLogDao.insertIgnore(it) }
+                }
+
+                ApkjRestoreSummary(
+                    decksAdded = decksToInsert.size,
+                    decksSkippedDuplicate = payload.decks.size - decksToInsert.size,
+                    cardsAdded = cardsToInsert.size,
+                    historyEntriesRestored = newHistory.size,
+                    categoriesAdded = newCats.size
+                )
+            }
+        }
+        return summary
+    }
+
     suspend fun exportAllToApkjFile(targetFile: File): ApkjManifest {
         val tempFile = File(targetFile.parentFile ?: cacheDir, "${targetFile.name}.tmp")
         val payload = ApkjPayload(
@@ -1191,4 +1406,10 @@ data class GlobalSearchResults(
     val decks: List<DeckWithStats> = emptyList(),
     val cards: List<CardSearchHit> = emptyList(),
     val categories: List<CategoryEntity> = emptyList()
+)
+
+data class ValidatedApkgBackup(
+    val inspection: ApkgArchiveInspection,
+    val rushMetadata: RushSyncMetadata?,
+    val apkgSha256: String
 )

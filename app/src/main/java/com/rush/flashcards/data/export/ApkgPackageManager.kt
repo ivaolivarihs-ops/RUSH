@@ -42,6 +42,14 @@ data class ApkgExportSummary(
     val reviewLogCount: Int = 0
 )
 
+data class ApkgArchiveInspection(
+    val deckCount: Int,
+    val cardCount: Int,
+    val reviewLogCount: Int,
+    val collectionCreatedAtMs: Long,
+    val embeddedRushMetaJson: String? = null
+)
+
 data class ImportedApkgRevLog(
     val reviewedAtMs: Long,
     val rating: ReviewRating,
@@ -112,7 +120,8 @@ class ApkgPackageManager(
         cacheDir: File,
         outputStream: OutputStream,
         includeProgress: Boolean = true,
-        historyByCard: Map<String, List<ReviewHistoryEntity>> = emptyMap()
+        historyByCard: Map<String, List<ReviewHistoryEntity>> = emptyMap(),
+        embeddedRushMetaJson: String? = null
     ): ApkgExportSummary {
         val tempDbFile = File.createTempFile("rush_apkg_", ".anki2", cacheDir)
         val nowMs = System.currentTimeMillis()
@@ -293,6 +302,12 @@ class ApkgPackageManager(
                 mediaEntries.forEachIndexed { idx, (_, file) ->
                     zos.putNextEntry(ZipEntry(idx.toString()))
                     file.inputStream().use { it.copyTo(zos) }
+                    zos.closeEntry()
+                }
+
+                if (!embeddedRushMetaJson.isNullOrBlank()) {
+                    zos.putNextEntry(ZipEntry("rush_sync_meta.json"))
+                    zos.write(embeddedRushMetaJson.toByteArray(Charsets.UTF_8))
                     zos.closeEntry()
                 }
             }
@@ -564,6 +579,138 @@ class ApkgPackageManager(
                         pathSegments = if (segments.isNotEmpty()) segments else listOf(fullPath)
                     )
                 }
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+
+
+    fun extractNamedMediaToStorage(
+        inputStream: InputStream,
+        imageStorage: CardImageStorage,
+        cacheDir: File
+    ): Int {
+        val tempDir = File(cacheDir, "rush_apkg_media_${UUID.randomUUID()}").apply { mkdirs() }
+        try {
+            var mediaJsonStr = "{}"
+            val numberedMedia = mutableMapOf<String, File>()
+            ZipInputStream(inputStream).use { zis ->
+                var entry = zis.nextEntry
+                while (entry != null) {
+                    val name = entry.name
+                    if (name == "media") {
+                        mediaJsonStr = zis.readBytes().toString(Charsets.UTF_8)
+                    } else if (name.isNotEmpty() && name.all { it.isDigit() }) {
+                        val out = File(tempDir, "m_$name")
+                        out.outputStream().use { zis.copyTo(it) }
+                        numberedMedia[name] = out
+                    }
+                    zis.closeEntry()
+                    entry = zis.nextEntry
+                }
+            }
+            val map = runCatching {
+                json.parseToJsonElement(mediaJsonStr).jsonObject.mapValues { it.value.jsonPrimitive.content }
+            }.getOrDefault(emptyMap())
+            var restored = 0
+            map.forEach { (idxKey, origName) ->
+                val src = numberedMedia[idxKey] ?: return@forEach
+                if (origName.isBlank() || origName.contains("..") || origName.contains("/") || origName.contains("\\")) {
+                    return@forEach
+                }
+                val dest = imageStorage.getFile(origName)
+                if (!dest.exists() || dest.length() == 0L) {
+                    src.copyTo(dest, overwrite = true)
+                    restored++
+                }
+            }
+            return restored
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    fun inspectApkgArchive(
+        inputStream: InputStream,
+        cacheDir: File
+    ): ApkgArchiveInspection {
+        val tempDir = File(cacheDir, "rush_apkg_inspect_${UUID.randomUUID()}").apply { mkdirs() }
+        try {
+            var db2File: File? = null
+            var db21File: File? = null
+            var has21b = false
+            var embeddedMetaJson: String? = null
+
+            ZipInputStream(inputStream).use { zis ->
+                var entry = zis.nextEntry
+                while (entry != null) {
+                    when (entry.name) {
+                        "collection.anki21" -> {
+                            val out = File(tempDir, "collection.anki21")
+                            out.outputStream().use { zis.copyTo(it) }
+                            db21File = out
+                        }
+                        "collection.anki2" -> {
+                            val out = File(tempDir, "collection.anki2")
+                            out.outputStream().use { zis.copyTo(it) }
+                            db2File = out
+                        }
+                        "collection.anki21b" -> has21b = true
+                        "rush_sync_meta.json" -> {
+                            embeddedMetaJson = zis.readBytes().toString(Charsets.UTF_8)
+                        }
+                    }
+                    zis.closeEntry()
+                    entry = zis.nextEntry
+                }
+            }
+
+            val chosenDb = listOfNotNull(db21File, db2File).firstOrNull { it.exists() && it.length() > 16_384L }
+                ?: db21File?.takeIf { it.exists() && it.length() > 0L }
+                ?: db2File?.takeIf { it.exists() && it.length() > 0L }
+                ?: if (has21b) {
+                    throw IllegalArgumentException(
+                        "This .apkg uses Anki's newer compressed collection.anki21b format."
+                    )
+                } else {
+                    throw IllegalArgumentException("Invalid .apkg package: missing Anki collection database.")
+                }
+
+            var deckCount = 0
+            var cardCount = 0
+            var revLogCount = 0
+            var colCrtMs = 0L
+
+            val db = SQLiteDatabase.openDatabase(chosenDb.path, null, SQLiteDatabase.OPEN_READONLY)
+            try {
+                db.rawQuery("SELECT crt, decks FROM col LIMIT 1", null).use { c ->
+                    if (c.moveToFirst()) {
+                        colCrtMs = c.getLong(0) * 1000L
+                        val decksStr = c.getString(1)
+                        val obj = json.parseToJsonElement(decksStr).jsonObject
+                        deckCount = obj.keys.count { it != "1" }.coerceAtLeast(1)
+                    }
+                }
+                db.rawQuery("SELECT COUNT(*) FROM notes", null).use { c ->
+                    if (c.moveToFirst()) cardCount = c.getInt(0)
+                }
+                runCatching {
+                    db.rawQuery("SELECT COUNT(*) FROM revlog", null).use { c ->
+                        if (c.moveToFirst()) revLogCount = c.getInt(0)
+                    }
+                }
+            } finally {
+                db.close()
+            }
+
+            return ApkgArchiveInspection(
+                deckCount = deckCount,
+                cardCount = cardCount,
+                reviewLogCount = revLogCount,
+                collectionCreatedAtMs = colCrtMs,
+                embeddedRushMetaJson = embeddedMetaJson
+            )
         } finally {
             tempDir.deleteRecursively()
         }

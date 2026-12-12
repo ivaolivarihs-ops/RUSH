@@ -2,6 +2,7 @@ package com.rush.flashcards.data.local.entity
 
 import androidx.room.Entity
 import androidx.room.PrimaryKey
+import kotlinx.serialization.Serializable
 import java.util.UUID
 
 enum class ActivityType(val label: String) {
@@ -19,6 +20,7 @@ enum class ActivityType(val label: String) {
     BACKUP_SYNCED("Backup / Sync Completed")
 }
 
+@Serializable
 @Entity(tableName = "activity_logs")
 data class ActivityLogEntity(
     @PrimaryKey val id: String = UUID.randomUUID().toString(),

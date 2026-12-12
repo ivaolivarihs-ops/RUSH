@@ -7,7 +7,6 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import okhttp3.MediaType.Companion.toMediaType
@@ -72,7 +71,7 @@ class GoogleDriveApiClient(
             "?q=${encode(query)}" +
             "&fields=${encode("files(id,name,mimeType,size,modifiedTime,md5Checksum)")}" +
             "&orderBy=${encode("modifiedTime desc")}" +
-            "&pageSize=50" +
+            "&pageSize=100" +
             "&supportsAllDrives=true&includeItemsFromAllDrives=true"
 
         val request = Request.Builder()
@@ -85,28 +84,64 @@ class GoogleDriveApiClient(
         val root = json.parseToJsonElement(body).jsonObject
         val filesArr = root["files"]?.jsonArray ?: return emptyList()
 
+        val metaFileIdsByName = mutableMapOf<String, String>()
+        filesArr.forEach { el ->
+            val obj = el.jsonObject
+            val id = obj["id"]?.jsonPrimitive?.contentOrNull ?: return@forEach
+            val name = obj["name"]?.jsonPrimitive?.contentOrNull ?: return@forEach
+            if (name.lowercase().endsWith(RushSyncMetadata.COMPANION_SUFFIX)) {
+                metaFileIdsByName[name] = id
+            }
+        }
+
         return filesArr.mapNotNull { el ->
             val obj = el.jsonObject
             val id = obj["id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
             val name = obj["name"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
-            val lower = name.lowercase()
-            val type = when {
-                lower.endsWith(".apkj") -> DriveBackupFileType.APKJ
-                else -> return@mapNotNull null
-            }
+            if (!name.lowercase().endsWith(".apkg")) return@mapNotNull null
+
             val size = obj["size"]?.jsonPrimitive?.contentOrNull?.toLongOrNull() ?: 0L
             val modStr = obj["modifiedTime"]?.jsonPrimitive?.contentOrNull
             val modMs = modStr?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() } ?: 0L
             val md5 = obj["md5Checksum"]?.jsonPrimitive?.contentOrNull
+            val companionName = RushSyncMetadata.companionFilenameFor(name)
             DriveBackupFile(
                 id = id,
                 name = name,
-                type = type,
+                type = DriveBackupFileType.APKG,
                 sizeBytes = size,
                 modifiedAtMs = modMs,
-                md5Checksum = md5
+                md5Checksum = md5,
+                companionMetaFileId = metaFileIdsByName[companionName]
             )
         }
+    }
+
+    fun listCompanionMetaFiles(folderId: String, accessToken: String): Map<String, String> {
+        val query = "'$folderId' in parents and trashed = false"
+        val url = "$DRIVE_API_BASE/files" +
+            "?q=${encode(query)}" +
+            "&fields=${encode("files(id,name)")}" +
+            "&pageSize=100" +
+            "&supportsAllDrives=true&includeItemsFromAllDrives=true"
+        val request = Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer $accessToken")
+            .get()
+            .build()
+        val body = executeForString(request)
+        val root = json.parseToJsonElement(body).jsonObject
+        val filesArr = root["files"]?.jsonArray ?: return emptyMap()
+        val map = mutableMapOf<String, String>()
+        filesArr.forEach { el ->
+            val obj = el.jsonObject
+            val id = obj["id"]?.jsonPrimitive?.contentOrNull ?: return@forEach
+            val name = obj["name"]?.jsonPrimitive?.contentOrNull ?: return@forEach
+            if (name.lowercase().endsWith(RushSyncMetadata.COMPANION_SUFFIX)) {
+                map[name] = id
+            }
+        }
+        return map
     }
 
     fun uploadOrUpdateFile(
@@ -114,7 +149,8 @@ class GoogleDriveApiClient(
         existingFileId: String?,
         fileName: String,
         localFile: File,
-        accessToken: String
+        accessToken: String,
+        mediaType: String = "application/octet-stream"
     ): DriveBackupFile {
         val metadataJson = if (existingFileId == null) {
             buildJsonObject {
@@ -127,10 +163,11 @@ class GoogleDriveApiClient(
             }.toString()
         }
 
+        val bodyMediaType = if (mediaType.contains("json")) JSON_MEDIA_TYPE else OCTET_MEDIA_TYPE
         val multipart = MultipartBody.Builder()
             .setType("multipart/related".toMediaType())
             .addPart(metadataJson.toRequestBody(JSON_MEDIA_TYPE))
-            .addPart(localFile.asRequestBody(OCTET_MEDIA_TYPE))
+            .addPart(localFile.asRequestBody(bodyMediaType))
             .build()
 
         val fields = encode("id,name,size,modifiedTime,md5Checksum")
@@ -158,11 +195,10 @@ class GoogleDriveApiClient(
         val modMs = modStr?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() }
             ?: System.currentTimeMillis()
         val md5 = obj["md5Checksum"]?.jsonPrimitive?.contentOrNull
-        val type = DriveBackupFileType.APKJ
         return DriveBackupFile(
             id = id,
             name = name,
-            type = type,
+            type = DriveBackupFileType.APKG,
             sizeBytes = size,
             modifiedAtMs = modMs,
             md5Checksum = md5

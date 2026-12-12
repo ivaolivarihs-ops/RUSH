@@ -287,7 +287,7 @@ fun SettingsScreen(
 
                 Text(
                     "Create a folder in Google Drive, copy its folder link, and paste it below. " +
-                        "RUSH automatically backs up decks, flashcards, images, FSRS/Cram scheduling, and study history.",
+                        "RUSH automatically synchronizes decks, flashcards, cloze cards, images, FSRS/Cram scheduling, and study history in APKG format.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -502,10 +502,10 @@ fun SettingsScreen(
                                             Text(file.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                                             val kind = if (file.name.startsWith("RUSH_Backup_")) {
                                                 "Dated snapshot"
-                                            } else if (file.name == "rush_sync_latest.apkj") {
+                                            } else if (file.name == "rush_sync_latest.apkg") {
                                                 "Auto-sync snapshot"
                                             } else {
-                                                "Full RUSH backup"
+                                                "APKG backup"
                                             }
                                             Text(
                                                 "$kind • ${formatSize(file.sizeBytes)} • ${
@@ -568,7 +568,7 @@ fun SettingsScreen(
                             "Last activity: ${if (conflict.localLatestActivityAt > 0L) formatTimestamp(conflict.localLatestActivityAt) else "None"}",
                         style = MaterialTheme.typography.bodySmall
                     )
-                    if (conflict.inspectedApkj != null) {
+                    if (conflict.validatedSyncMeta != null) {
                         Text(
                             "Backup (${conflict.driveFile.name}): ${conflict.backupDeckCount} deck(s), " +
                                 "${conflict.backupCardCount} card(s), ${conflict.backupReviewCount} review(s)\n" +
@@ -600,7 +600,7 @@ fun SettingsScreen(
             },
             dismissButton = {
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (conflict.inspectedApkj != null) {
+                    if (conflict.validatedSyncMeta != null) {
                         TextButton(onClick = { onConfirmRestoreConflict(false) }) {
                             Text("Merge")
                         }
