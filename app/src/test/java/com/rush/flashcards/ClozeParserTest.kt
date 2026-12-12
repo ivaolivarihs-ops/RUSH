@@ -16,7 +16,7 @@ class ClozeParserTest {
 
         assertEquals("The [...] produces ATP.", ClozeParser.renderPrompt(text, 1))
         assertEquals("The mitochondria produces [energy].", ClozeParser.renderPrompt(text, 2))
-        assertEquals("The mitochondria produces ATP.", ClozeParser.renderRevealed(text))
+        assertEquals("The **mitochondria** produces **ATP**.", ClozeParser.renderRevealed(text))
     }
 
     @Test
@@ -29,7 +29,7 @@ class ClozeParserTest {
         )
         val expanded = ClozeParser.expandCardsForStudy(listOf(card))
         assertEquals(2, expanded.size)
-        assertEquals(1, expanded[0].clozeIndex)
-        assertEquals(2, expanded[1].clozeIndex)
+        assertEquals(1, expanded[0].activeClozeIndex)
+        assertEquals(2, expanded[1].activeClozeIndex)
     }
 }
