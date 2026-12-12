@@ -281,8 +281,10 @@ class QuizletImporter(
         return try {
             val root = json.parseToJsonElement(payloadJson).jsonObject
             val rawTitle = root["title"]?.jsonPrimitive?.contentOrNull?.trim()
-                ?.removeSuffix("| Quizlet")
                 ?.removeSuffix("Flashcards | Quizlet")
+                ?.removeSuffix("| Quizlet")
+                ?.trim()
+                ?.removeSuffix("Flashcards")
                 ?.trim()
                 ?.takeIf { it.isNotBlank() && !it.contains("Just a moment", ignoreCase = true) }
             val title = rawTitle ?: fallbackTitle
@@ -451,7 +453,7 @@ class QuizletImporter(
         val tagTitle = Regex("""<title>(.*?)</title>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
             .find(html)?.groupValues?.getOrNull(1)
         val raw = (ogTitle ?: tagTitle)?.let { cleanHtmlText(it) } ?: return null
-        return raw.removeSuffix("| Quizlet").removeSuffix("Flashcards | Quizlet").trim().ifBlank { null }
+        return raw.removeSuffix("Flashcards | Quizlet").removeSuffix("| Quizlet").trim().removeSuffix("Flashcards").trim().ifBlank { null }
     }
 
     private fun cleanHtmlText(raw: String): String {
