@@ -25,6 +25,9 @@ import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.HelpOutline
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -529,7 +532,7 @@ fun SettingsScreen(
             }
         }
 
-
+        GuidesSectionCard()
     }
 
     val conflict = driveStatus.pendingRestoreConflict
@@ -720,5 +723,59 @@ private fun ThemeVisualPreviewCard(theme: RushAppTheme) {
                 }
             }
         }
+    }
+}
+
+
+@Composable
+private fun GuidesSectionCard() {
+    var expanded by remember { mutableStateOf(false) }
+    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded }
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Filled.HelpOutline, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Text("Guides & Tips", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                }
+                Icon(
+                    if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                    contentDescription = if (expanded) "Collapse" else "Expand"
+                )
+            }
+
+            if (expanded) {
+                HorizontalDivider()
+                GuideItem(
+                    title = "Cloze Deletions (Highlight-to-Cloze)",
+                    body = "In the card editor, highlight any word or phrase in the Question field and tap Cloze to wrap it as {{c1::text}}. Multiple clozes are auto-numbered and tested separately in Recall and Cram."
+                )
+                GuideItem(
+                    title = "Formatting & Swap Front/Back",
+                    body = "Use **bold**, *italic*, __underline__, `code`, or • lists in Question and Answer. Tap the swap icon between Question and Answer to flip text and images without resetting study progress."
+                )
+                GuideItem(
+                    title = "APKG Import & Export",
+                    body = "Import or export Anki (.apkg) packages with or without study progress. Importing with progress maps SM-2 intervals and due dates into FSRS-6 while preserving existing RUSH cards."
+                )
+                GuideItem(
+                    title = "Deck Organization & Quizlet Folders",
+                    body = "Main Decks act as folders for Subdecks. Import a Quizlet folder link to create a Main Deck with each set as a Subdeck, or move decks and categorize them via search."
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun GuideItem(title: String, body: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(title, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+        Text(body, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }

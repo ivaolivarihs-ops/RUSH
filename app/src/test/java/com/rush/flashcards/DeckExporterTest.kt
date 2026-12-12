@@ -38,4 +38,10 @@ class DeckExporterTest {
         assertTrue(tsv.contains("Ubiquitous\tPresent everywhere"))
         assertTrue(txt.contains("Ubiquitous\tPresent everywhere"))
     }
+
+    @Test
+    fun `export format includes APKG`() {
+        assertTrue(ExportFormat.entries.contains(ExportFormat.APKG))
+        assertEquals("apkg", ExportFormat.APKG.extension)
+    }
 }

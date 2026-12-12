@@ -1,6 +1,7 @@
 package com.rush.flashcards.domain
 
 import com.rush.flashcards.data.local.entity.CardEntity
+import com.rush.flashcards.data.local.entity.CategoryEntity
 import com.rush.flashcards.data.local.entity.CardStatus
 import com.rush.flashcards.data.local.entity.DeckEntity
 import com.rush.flashcards.data.local.entity.ReviewHistoryEntity
@@ -68,6 +69,12 @@ data class DeckDetailAnalytics(
     val challengingCards: List<CardChallengeItem>
 )
 
+enum class CardMasteryBucket {
+    LEARNED,
+    DIFFICULT,
+    NEEDS_REVIEW
+}
+
 data class ReviewRecommendation(
     val deck: DeckEntity,
     val pathLabel: String,
@@ -75,7 +82,26 @@ data class ReviewRecommendation(
     val reason: String,
     val dueCount: Int,
     val avgFsrsDifficulty: Double,
-    val accuracyPercent: Int
+    val accuracyPercent: Int,
+    val totalCards: Int = 0,
+    val learnedCount: Int = 0,
+    val difficultCount: Int = 0,
+    val learnedPercent: Int = 0,
+    val difficultPercent: Int = 0
+)
+
+data class CategoryLearningProgress(
+    val categoryId: String?,
+    val categoryName: String,
+    val totalCards: Int,
+    val learnedCards: Int,
+    val difficultCards: Int,
+    val needsReviewCards: Int,
+    val learnedPercent: Int,
+    val difficultPercent: Int,
+    val needsReviewPercent: Int,
+    val overallPercent: Int,
+    val deckCount: Int
 )
 
 data class StudyAnalyticsDashboard(
@@ -85,7 +111,8 @@ data class StudyAnalyticsDashboard(
     val performanceTrend: PerformanceTrendSummary,
     val attentionDecks: List<DeckAnalyticsSummary>,
     val strongDecks: List<DeckAnalyticsSummary>,
-    val recommendations: List<ReviewRecommendation> = emptyList()
+    val recommendations: List<ReviewRecommendation> = emptyList(),
+    val categoryProgress: List<CategoryLearningProgress> = emptyList()
 )
 
 object AnalyticsEngine {
@@ -95,7 +122,8 @@ object AnalyticsEngine {
         cards: List<CardEntity>,
         history: List<ReviewHistoryEntity>,
         today: LocalDate = LocalDate.now(),
-        zoneId: ZoneId = ZoneId.systemDefault()
+        zoneId: ZoneId = ZoneId.systemDefault(),
+        categories: List<CategoryEntity> = emptyList()
     ): StudyAnalyticsDashboard {
         val majorDeckEntities = decks.filter { it.isMainDeck || it.parentDeckId == null }
         val subdeckEntities = decks.filter { !it.isMainDeck && it.parentDeckId != null }
@@ -127,6 +155,7 @@ object AnalyticsEngine {
 
         val nowMs = today.atStartOfDay(zoneId).toInstant().toEpochMilli() + 86_400_000L - 1L
         val recommendations = buildRecommendations(decks, cards, history, nowMs = nowMs)
+        val categoryProgress = buildCategoryProgress(categories, decks, cards, history)
 
         return StudyAnalyticsDashboard(
             majorDecks = majorSummaries,
@@ -135,7 +164,8 @@ object AnalyticsEngine {
             performanceTrend = overallTrend,
             attentionDecks = attentionDecks,
             strongDecks = strongDecks,
-            recommendations = recommendations
+            recommendations = recommendations,
+            categoryProgress = categoryProgress
         )
     }
 
@@ -388,6 +418,20 @@ object AnalyticsEngine {
 
             if (score <= 0.5 || reasons.isEmpty()) return@mapNotNull null
 
+            val historyByCard = deckHistory.groupBy { it.cardId }
+            var learnedCount = 0
+            var difficultCount = 0
+            deckCards.forEach { card ->
+                when (classifyCardBucket(card, historyByCard[card.id].orEmpty())) {
+                    CardMasteryBucket.LEARNED -> learnedCount++
+                    CardMasteryBucket.DIFFICULT -> difficultCount++
+                    CardMasteryBucket.NEEDS_REVIEW -> Unit
+                }
+            }
+            val totalDeckCards = deckCards.size.coerceAtLeast(1)
+            val learnedPct = ((learnedCount.toDouble() / totalDeckCards) * 100.0).roundToInt()
+            val difficultPct = ((difficultCount.toDouble() / totalDeckCards) * 100.0).roundToInt()
+
             ReviewRecommendation(
                 deck = deck,
                 pathLabel = DeckOrganizer.buildDeckPathLabel(deck.id, decks),
@@ -395,10 +439,86 @@ object AnalyticsEngine {
                 reason = reasons.take(3).joinToString(" • "),
                 dueCount = dueCards,
                 avgFsrsDifficulty = avgDifficulty,
-                accuracyPercent = accuracyPercent
+                accuracyPercent = accuracyPercent,
+                totalCards = deckCards.size,
+                learnedCount = learnedCount,
+                difficultCount = difficultCount,
+                learnedPercent = learnedPct,
+                difficultPercent = difficultPct
             )
         }
             .sortedByDescending { it.priorityScore }
             .take(5)
+    }
+
+    fun classifyCardBucket(
+        card: CardEntity,
+        cardHistory: List<ReviewHistoryEntity>
+    ): CardMasteryBucket {
+        val againCount = cardHistory.count { it.rating == ReviewRating.AGAIN }
+        return when {
+            againCount >= 2 || (card.lapses >= 2 && card.difficulty >= 5.5) -> CardMasteryBucket.DIFFICULT
+            card.reviewCount > 0 && card.status == CardStatus.REVIEW && card.stability >= 3.0 && againCount < 2 ->
+                CardMasteryBucket.LEARNED
+            else -> CardMasteryBucket.NEEDS_REVIEW
+        }
+    }
+
+    fun buildCategoryProgress(
+        categories: List<CategoryEntity>,
+        decks: List<DeckEntity>,
+        cards: List<CardEntity>,
+        history: List<ReviewHistoryEntity>
+    ): List<CategoryLearningProgress> {
+        if (decks.isEmpty() || cards.isEmpty()) return emptyList()
+        val decksById = decks.associateBy { it.id }
+        val catById = categories.associateBy { it.id }
+        val historyByCard = history.groupBy { it.cardId }
+
+        fun effectiveCategoryId(deckId: String): String? {
+            var cur: DeckEntity? = decksById[deckId]
+            val visited = HashSet<String>()
+            while (cur != null && visited.add(cur.id)) {
+                if (cur.categoryId != null) return cur.categoryId
+                cur = cur.parentDeckId?.let { decksById[it] }
+            }
+            return null
+        }
+
+        val cardsByCatId = cards.groupBy { card -> effectiveCategoryId(card.deckId) }
+        val decksByCatId = decks.groupBy { deck -> effectiveCategoryId(deck.id) }
+
+        return cardsByCatId.entries.mapNotNull { (catId, catCards) ->
+            if (catCards.isEmpty()) return@mapNotNull null
+            var learned = 0
+            var difficult = 0
+            var needsReview = 0
+            catCards.forEach { card ->
+                when (classifyCardBucket(card, historyByCard[card.id].orEmpty())) {
+                    CardMasteryBucket.LEARNED -> learned++
+                    CardMasteryBucket.DIFFICULT -> difficult++
+                    CardMasteryBucket.NEEDS_REVIEW -> needsReview++
+                }
+            }
+            val total = catCards.size
+            val learnedPct = ((learned.toDouble() / total) * 100.0).roundToInt()
+            val difficultPct = ((difficult.toDouble() / total) * 100.0).roundToInt()
+            val needsReviewPct = (100 - learnedPct - difficultPct).coerceAtLeast(0)
+            val catName = catId?.let { catById[it]?.name } ?: "Uncategorized"
+
+            CategoryLearningProgress(
+                categoryId = catId,
+                categoryName = catName,
+                totalCards = total,
+                learnedCards = learned,
+                difficultCards = difficult,
+                needsReviewCards = needsReview,
+                learnedPercent = learnedPct,
+                difficultPercent = difficultPct,
+                needsReviewPercent = needsReviewPct,
+                overallPercent = learnedPct,
+                deckCount = decksByCatId[catId]?.size ?: 0
+            )
+        }.sortedByDescending { it.totalCards }
     }
 }

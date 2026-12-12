@@ -30,6 +30,7 @@ import java.util.Locale
 fun StudyHeatmap(
     dailyCounts: Map<LocalDate, Int>,
     totalCardsInCollection: Int = 0,
+    onTitleClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val today = remember { LocalDate.now() }
@@ -82,17 +83,38 @@ fun StudyHeatmap(
 
     ElevatedCard(modifier = modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            // Header + Year selector
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text(
-                    "Study Activity",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    modifier = if (onTitleClick != null) {
+                        Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onTitleClick)
+                            .padding(horizontal = 4.dp, vertical = 2.dp)
+                    } else {
+                        Modifier
+                    }
+                ) {
+                    Text(
+                        "Study Activity",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = if (onTitleClick != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                    )
+                    if (onTitleClick != null) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = "Open Statistics",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(2.dp)
@@ -128,7 +150,6 @@ fun StudyHeatmap(
                 }
             }
 
-            // 5 Yearly Study Statistics: Year, How Many Cards, Active Study Days, Current Streak, Cards Studied
             Row(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier.fillMaxWidth()
@@ -160,9 +181,7 @@ fun StudyHeatmap(
                 )
             }
 
-            // GitHub-style Contribution Heatmap Calendar for the selected year
             Row(modifier = Modifier.fillMaxWidth()) {
-                // Day-of-week labels
                 Column(
                     verticalArrangement = Arrangement.spacedBy(3.dp),
                     modifier = Modifier.padding(top = 18.dp, end = 6.dp)
@@ -189,7 +208,6 @@ fun StudyHeatmap(
                         .weight(1f)
                         .horizontalScroll(scrollState)
                 ) {
-                    // Month header row
                     Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                         var lastMonth = -1
                         weekMondays.forEach { weekMonday ->
@@ -222,7 +240,6 @@ fun StudyHeatmap(
 
                     Spacer(Modifier.height(3.dp))
 
-                    // 7 rows x ~53 week columns
                     Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                         weekMondays.forEach { weekMonday ->
                             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -270,7 +287,6 @@ fun StudyHeatmap(
                 }
             }
 
-            // Selected date + intensity legend
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,

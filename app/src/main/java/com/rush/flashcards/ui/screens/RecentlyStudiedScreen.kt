@@ -1,32 +1,42 @@
 package com.rush.flashcards.ui.screens
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CleaningServices
-import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.rush.flashcards.data.local.dao.DeckWithStats
+import com.rush.flashcards.data.local.entity.ActivityLogEntity
+import com.rush.flashcards.data.local.entity.ActivityType
 import com.rush.flashcards.ui.components.DeckCard
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun RecentlyStudiedScreen(
     recentDecks: List<DeckWithStats>,
+    activityLogs: List<ActivityLogEntity> = emptyList(),
     onOpenDeck: (String) -> Unit,
     onStudyDeck: (String) -> Unit,
     onToggleFavorite: (String, Boolean) -> Unit,
     onClearActivity: () -> Unit = {}
 ) {
     var showConfirmClear by remember { mutableStateOf(false) }
+    val dateFormatter = remember { SimpleDateFormat("MMM d, yyyy • h:mm a", Locale.getDefault()) }
+    val hasAnyActivity = activityLogs.isNotEmpty() || recentDecks.isNotEmpty()
 
     Column(modifier = Modifier.fillMaxSize()) {
-        if (recentDecks.isNotEmpty()) {
+        if (hasAnyActivity) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -37,9 +47,9 @@ fun RecentlyStudiedScreen(
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Icon(Icons.Filled.History, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                     Text(
-                        "${recentDecks.size} recently studied",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold
+                        "Recent Activity",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
                     )
                 }
                 OutlinedButton(onClick = { showConfirmClear = true }) {
@@ -50,10 +60,10 @@ fun RecentlyStudiedScreen(
             }
         }
 
-        if (recentDecks.isEmpty()) {
+        if (!hasAnyActivity) {
             Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize().padding(24.dp)) {
                 Text(
-                    "No recent study activity shown. Open any deck and tap Study to begin — your Statistics and Heatmap remain preserved.",
+                    "No recent activity yet.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -61,16 +71,36 @@ fun RecentlyStudiedScreen(
         } else {
             LazyColumn(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
-                items(recentDecks, key = { it.deck.id }) { item ->
-                    DeckCard(
-                        item = item,
-                        onOpenDeck = { onOpenDeck(item.deck.id) },
-                        onStudyDeck = { onStudyDeck(item.deck.id) },
-                        onToggleFavorite = { onToggleFavorite(item.deck.id, item.deck.isFavorite) }
-                    )
+                if (activityLogs.isNotEmpty()) {
+                    items(activityLogs, key = { "log_${it.id}" }) { log ->
+                        ActivityLogCard(
+                            log = log,
+                            formattedTime = dateFormatter.format(Date(log.createdAt)),
+                            onOpenDeck = log.deckId?.let { id -> { onOpenDeck(id) } }
+                        )
+                    }
+                }
+
+                if (recentDecks.isNotEmpty()) {
+                    item {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "Recently Studied Decks (${recentDecks.size})",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    items(recentDecks, key = { "rd_${it.deck.id}" }) { item ->
+                        DeckCard(
+                            item = item,
+                            onOpenDeck = { onOpenDeck(item.deck.id) },
+                            onStudyDeck = { onStudyDeck(item.deck.id) },
+                            onToggleFavorite = { onToggleFavorite(item.deck.id, item.deck.isFavorite) }
+                        )
+                    }
                 }
             }
         }
@@ -79,10 +109,10 @@ fun RecentlyStudiedScreen(
     if (showConfirmClear) {
         AlertDialog(
             onDismissRequest = { showConfirmClear = false },
-            title = { Text("Clear Study Activity?") },
+            title = { Text("Clear Recent Activity?") },
             text = {
                 Text(
-                    "This clears the Recent Activity list. All Statistics, Heatmap streaks, review history, and FSRS/Cram scheduling remain completely intact."
+                    "This clears the Recent Activity feed. All Statistics, Heatmap streaks, review history, and FSRS/Cram scheduling remain intact."
                 )
             },
             confirmButton = {
@@ -97,5 +127,102 @@ fun RecentlyStudiedScreen(
                 TextButton(onClick = { showConfirmClear = false }) { Text("Cancel") }
             }
         )
+    }
+}
+
+@Composable
+private fun ActivityLogCard(
+    log: ActivityLogEntity,
+    formattedTime: String,
+    onOpenDeck: (() -> Unit)?
+) {
+    val (icon, typeLabel) = when (log.type) {
+        ActivityType.CARD_ADDED -> Icons.Filled.AddBox to "Card Added"
+        ActivityType.CARD_EDITED -> Icons.Filled.Edit to "Card Edited"
+        ActivityType.CARD_DELETED -> Icons.Filled.Delete to "Card Deleted"
+        ActivityType.CARD_MOVED -> Icons.Filled.DriveFileMove to "Card Moved"
+        ActivityType.DECK_CREATED -> Icons.Filled.CreateNewFolder to "Deck Created"
+        ActivityType.SUBDECK_CREATED -> Icons.Filled.FolderCopy to "Subdeck Created"
+        ActivityType.DECK_MOVED -> Icons.Filled.DriveFileMove to "Deck Moved"
+        ActivityType.DECK_RENAMED -> Icons.Filled.DriveFileRenameOutline to "Deck Renamed"
+        ActivityType.IMPORTED -> Icons.Filled.Download to "Imported"
+        ActivityType.APKG_IMPORTED -> Icons.Filled.Archive to "APKG Imported"
+        ActivityType.APKG_EXPORTED -> Icons.Filled.UploadFile to "APKG Exported"
+        ActivityType.BACKUP_SYNCED -> Icons.Filled.CloudDone to "Backup Synced"
+    }
+
+    ElevatedCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (onOpenDeck != null) Modifier.clickable(onClick = onOpenDeck) else Modifier)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.padding(12.dp)
+        ) {
+            Surface(
+                color = MaterialTheme.colorScheme.primaryContainer,
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier.size(36.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = typeLabel,
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+
+            Column(
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = typeLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = formattedTime,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Text(
+                    text = log.title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (!log.deckPath.isNullOrBlank()) {
+                    Text(
+                        text = log.deckPath,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (!log.details.isNullOrBlank()) {
+                    Text(
+                        text = log.details,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
     }
 }

@@ -15,7 +15,8 @@ enum class ExportFormat(
     CSV("CSV", "csv", "text/csv"),
     TSV("TSV", "tsv", "text/tab-separated-values"),
     TXT("TXT", "txt", "text/plain"),
-    JSON("JSON", "json", "application/json")
+    JSON("JSON", "json", "application/json"),
+    APKG("Anki (.apkg)", "apkg", "application/octet-stream")
 }
 
 @Serializable
@@ -100,6 +101,7 @@ class DeckExporter(
                 }
                 sb.append(json.encodeToString(list))
             }
+            ExportFormat.APKG -> Unit
         }
         return sb.toString()
     }

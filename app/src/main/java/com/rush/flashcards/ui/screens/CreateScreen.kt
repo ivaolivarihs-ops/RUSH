@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddCircleOutline
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material3.*
@@ -22,9 +21,7 @@ fun CreateScreen(
     allDecks: List<DeckWithStats>,
     categories: List<CategoryEntity>,
     onCreateDeck: (title: String, description: String, categoryId: String?, parentDeckId: String?, isMainDeck: Boolean) -> Unit,
-    onCreateCategory: (String) -> Unit,
-    onAddCardToDeck: (deckId: String, front: String, back: String, notes: String) -> Unit,
-    onOpenDeck: (String) -> Unit
+    onCreateCategory: (String) -> Unit
 ) {
     var deckTitle by remember { mutableStateOf("") }
     var deckDesc by remember { mutableStateOf("") }
@@ -35,12 +32,6 @@ fun CreateScreen(
 
     val allDeckEntities = remember(allDecks) { allDecks.map { it.deck } }
     val mainDecks = allDecks
-    val cardDecks = remember(allDecks) { allDecks.filterNot { it.deck.isMainDeck } }
-
-    var quickDeckId by remember(cardDecks) { mutableStateOf(cardDecks.firstOrNull()?.deck?.id) }
-    var cardFront by remember { mutableStateOf("") }
-    var cardBack by remember { mutableStateOf("") }
-    var cardNotes by remember { mutableStateOf("") }
 
     Column(
         verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -75,6 +66,13 @@ fun CreateScreen(
                 }
 
                 if (!isMainDeck && mainDecks.isNotEmpty()) {
+                    Text(
+                        text = selectedParentId?.let {
+                            "Destination: ${DeckOrganizer.buildDeckPathLabel(it, allDeckEntities)}"
+                        } ?: "Destination: Top-level",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
@@ -97,7 +95,7 @@ fun CreateScreen(
                 OutlinedTextField(
                     value = deckTitle,
                     onValueChange = { deckTitle = it },
-                    label = { Text(if (isMainDeck) "Main Deck Title (e.g. NURSING)" else "Deck Title") },
+                    label = { Text(if (isMainDeck) "Main Deck Title" else "Deck Title") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -145,71 +143,6 @@ fun CreateScreen(
                     Icon(Icons.Filled.AddCircleOutline, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
                     Text("Create")
-                }
-            }
-        }
-
-        if (cardDecks.isNotEmpty()) {
-            ElevatedCard(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Quick Add Card", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
-                    ) {
-                        cardDecks.forEach { d ->
-                            FilterChip(
-                                selected = quickDeckId == d.deck.id,
-                                onClick = { quickDeckId = d.deck.id },
-                                label = { Text(DeckOrganizer.buildDeckPathLabel(d.deck.id, allDeckEntities)) }
-                            )
-                        }
-                    }
-                    OutlinedTextField(
-                        value = cardFront,
-                        onValueChange = { cardFront = it },
-                        label = { Text("Front (Question)") },
-                        minLines = 2,
-                        maxLines = 8,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = cardBack,
-                        onValueChange = { cardBack = it },
-                        label = { Text("Back (Answer)") },
-                        minLines = 3,
-                        maxLines = 10,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = cardNotes,
-                        onValueChange = { cardNotes = it },
-                        label = { Text("Notes (optional)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        Button(
-                            onClick = {
-                                val target = quickDeckId ?: return@Button
-                                onAddCardToDeck(target, cardFront, cardBack, cardNotes)
-                                cardFront = ""
-                                cardBack = ""
-                                cardNotes = ""
-                            },
-                            enabled = quickDeckId != null && cardFront.isNotBlank() && cardBack.isNotBlank(),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Add Card")
-                        }
-                        quickDeckId?.let { id ->
-                            OutlinedButton(onClick = { onOpenDeck(id) }) {
-                                Text("Open")
-                            }
-                        }
-                    }
                 }
             }
         }

@@ -1,6 +1,7 @@
 package com.rush.flashcards
 
 import com.rush.flashcards.data.local.entity.CardEntity
+import com.rush.flashcards.data.local.entity.CategoryEntity
 import com.rush.flashcards.data.local.entity.CardStatus
 import com.rush.flashcards.data.local.entity.DeckEntity
 import com.rush.flashcards.data.local.entity.ReviewHistoryEntity
@@ -31,7 +32,7 @@ class AnalyticsEngineTest {
         val now = 1_700_000_000_000L
         val dayMs = 86_400_000L
         val history = mutableListOf<ReviewHistoryEntity>()
-        // s1: 16 high-accuracy GOOD reviews
+        // s1: 8 high-accuracy GOOD reviews
         repeat(16) { idx ->
             history.add(
                 ReviewHistoryEntity(
@@ -89,5 +90,51 @@ class AnalyticsEngineTest {
         assertEquals(DeckPerformanceCategory.NEEDS_ATTENTION, s2Summary.category)
         assertTrue(dashboard.attentionDecks.any { it.deck.id == "s2" })
         assertTrue(dashboard.strongDecks.any { it.deck.id == "s1" })
+    }
+
+    @Test
+    fun `buildCategoryProgress classifies unique cards into learned difficult and needsReview`() {
+        val cat = CategoryEntity(id = "cat1", name = "Nursing")
+        val deck = DeckEntity(id = "d1", title = "Med-Surg", categoryId = "cat1")
+        val learnedCard = CardEntity(
+            id = "c_learned", deckId = "d1", front = "Q1", back = "A1",
+            status = CardStatus.REVIEW, intervalDays = 10.0, reviewCount = 3, lapses = 0, difficulty = 3.0
+        )
+        val difficultCard = CardEntity(
+            id = "c_diff", deckId = "d1", front = "Q2", back = "A2",
+            status = CardStatus.RELEARNING, intervalDays = 0.1, reviewCount = 4, lapses = 2, difficulty = 7.5
+        )
+        val unreviewedCard = CardEntity(
+            id = "c_new", deckId = "d1", front = "Q3", back = "A3",
+            status = CardStatus.NEW, intervalDays = 0.0, reviewCount = 0
+        )
+        val history = listOf(
+            ReviewHistoryEntity(
+                id = "h1", cardId = "c_diff", deckId = "d1", rating = ReviewRating.AGAIN,
+                previousIntervalDays = 1.0, newIntervalDays = 0.01, dueAt = 0L,
+                difficultyAfter = 7.5, stabilityAfter = 0.5, reviewedAt = 1000L, sessionId = "s1"
+            ),
+            ReviewHistoryEntity(
+                id = "h2", cardId = "c_diff", deckId = "d1", rating = ReviewRating.AGAIN,
+                previousIntervalDays = 0.5, newIntervalDays = 0.01, dueAt = 0L,
+                difficultyAfter = 7.8, stabilityAfter = 0.4, reviewedAt = 2000L, sessionId = "s1"
+            )
+        )
+
+        val dashboard = AnalyticsEngine.buildDashboard(
+            decks = listOf(deck),
+            cards = listOf(learnedCard, difficultCard, unreviewedCard),
+            history = history,
+            categories = listOf(cat)
+        )
+
+        assertEquals(1, dashboard.categoryProgress.size)
+        val progress = dashboard.categoryProgress.first()
+        assertEquals("Nursing", progress.categoryName)
+        assertEquals(3, progress.totalCards)
+        assertEquals(1, progress.learnedCards)
+        assertEquals(1, progress.difficultCards)
+        assertEquals(1, progress.needsReviewCards)
+        assertEquals(100, progress.learnedPercent + progress.difficultPercent + progress.needsReviewPercent)
     }
 }

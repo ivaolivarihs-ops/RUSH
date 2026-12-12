@@ -24,6 +24,14 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.util.UUID
 
+data class ApkgImportSummary(
+    val decksAdded: Int,
+    val cardsAdded: Int,
+    val duplicatesSkipped: Int,
+    val reviewsImported: Int,
+    val progressNote: String? = null
+)
+
 class RushRepository(
     private val db: RushDatabase,
     private val backupManager: ApkjBackupManager = ApkjBackupManager(),
@@ -39,6 +47,7 @@ class RushRepository(
     private val cardImageDao = db.cardImageDao()
     private val historyDao = db.reviewHistoryDao()
     private val settingsDao = db.settingsDao()
+    private val activityLogDao = db.activityLogDao()
 
     @Volatile
     var onDataMutated: (() -> Unit)? = null
@@ -69,9 +78,32 @@ class RushRepository(
     fun observeTotalReviews(): Flow<Int> = historyDao.observeTotalReviewsCount()
     fun observeKnownReviews(): Flow<Int> = historyDao.observeKnownReviewsCount()
     fun observeSettings(): Flow<List<AppSettingsEntity>> = settingsDao.observeAll()
+    fun observeActivityLogs(limit: Int = 150): Flow<List<ActivityLogEntity>> = activityLogDao.observeRecent(limit)
 
     fun getImageFile(fileName: String): File? = imageStorage?.getFile(fileName)
     fun detectPackageType(inputStream: InputStream): DetectedPackageType = apkgManager.detectPackageType(inputStream)
+
+
+    suspend fun logActivity(
+        type: ActivityType,
+        itemName: String,
+        deckId: String? = null,
+        deckPath: String? = null,
+        details: String = ""
+    ) {
+        val resolvedPath = deckPath ?: deckId?.let { id ->
+            runCatching { DeckOrganizer.buildDeckPathLabel(id, deckDao.getAllOnce()) }.getOrNull()
+        }
+        activityLogDao.insert(
+            ActivityLogEntity(
+                type = type,
+                itemName = itemName.take(120),
+                deckId = deckId,
+                deckPath = resolvedPath,
+                details = details
+            )
+        )
+    }
 
     suspend fun getCardsBySubdeckForMainDeck(mainDeckId: String): Map<String, List<CardEntity>> {
         val allDecks = deckDao.getAllOnce()
@@ -111,6 +143,11 @@ class RushRepository(
             updatedAt = now
         )
         deckDao.upsert(deck)
+        logActivity(
+            type = if (parentDeckId != null && !isMainDeck) ActivityType.SUBDECK_CREATED else ActivityType.DECK_CREATED,
+            itemName = deck.title,
+            deckId = deck.id
+        )
         notifyMutated()
         return deck
     }
@@ -249,15 +286,26 @@ class RushRepository(
         }
     }
 
-    suspend fun importApkg(inputStream: InputStream): Pair<Int, Int> {
+    suspend fun importApkg(
+        inputStream: InputStream,
+        includeProgress: Boolean = true
+    ): ApkgImportSummary {
         val dir = cacheDir ?: error("Cache directory unavailable")
-        val importedDecks = apkgManager.importFromApkg(inputStream, imageStorage, dir)
-        if (importedDecks.isEmpty()) return 0 to 0
+        val importedDecks = apkgManager.importFromApkg(inputStream, imageStorage, dir, includeProgress = includeProgress)
+        if (importedDecks.isEmpty()) {
+            return ApkgImportSummary(0, 0, 0, 0, null)
+        }
 
         var totalDecks = 0
         var totalCards = 0
+        var duplicatesSkipped = 0
+        var reviewsImported = 0
+        var firstDeckId: String? = null
+        var firstDeckTitle = "Anki Package"
+
         db.withTransaction {
             val now = System.currentTimeMillis()
+            val existingDecks = deckDao.getAllOnce().toMutableList()
             val createdByPath = mutableMapOf<String, DeckEntity>()
 
             importedDecks.forEach { impDeck ->
@@ -270,34 +318,60 @@ class RushRepository(
                 segments.forEachIndexed { segIdx, segTitle ->
                     val pathKey = segments.take(segIdx + 1).joinToString("::")
                     val isLeaf = segIdx == segments.lastIndex
-                    val existing = createdByPath[pathKey]
-                    if (existing != null) {
-                        currentParentId = existing.id
-                        if (isLeaf) leafDeck = existing
+                    val cached = createdByPath[pathKey]
+                    if (cached != null) {
+                        currentParentId = cached.id
+                        if (isLeaf) leafDeck = cached
                     } else {
-                        val created = DeckEntity(
-                            id = UUID.randomUUID().toString(),
-                            title = segTitle,
-                            description = if (isLeaf) "Imported from Anki (.apkg)" else "Imported Anki Deck",
-                            parentDeckId = currentParentId,
-                            isMainDeck = !isLeaf,
-                            sourceType = DeckSourceType.LOCAL,
-                            createdAt = now,
-                            updatedAt = now
-                        )
-                        deckDao.upsert(created)
-                        createdByPath[pathKey] = created
-                        totalDecks++
-                        currentParentId = created.id
-                        if (isLeaf) leafDeck = created
+                        val matchingExisting = existingDecks.firstOrNull {
+                            it.parentDeckId == currentParentId && it.title.equals(segTitle, ignoreCase = true)
+                        }
+                        if (matchingExisting != null) {
+                            createdByPath[pathKey] = matchingExisting
+                            currentParentId = matchingExisting.id
+                            if (isLeaf) leafDeck = matchingExisting
+                        } else {
+                            val created = DeckEntity(
+                                id = UUID.randomUUID().toString(),
+                                title = segTitle,
+                                description = if (isLeaf) "Imported from Anki (.apkg)" else "Imported Anki Deck",
+                                parentDeckId = currentParentId,
+                                isMainDeck = !isLeaf,
+                                sourceType = DeckSourceType.LOCAL,
+                                createdAt = now,
+                                updatedAt = now
+                            )
+                            deckDao.upsert(created)
+                            existingDecks.add(created)
+                            createdByPath[pathKey] = created
+                            totalDecks++
+                            currentParentId = created.id
+                            if (isLeaf) leafDeck = created
+                        }
                     }
                 }
 
                 val deck = leafDeck ?: return@forEach
+                if (firstDeckId == null) {
+                    firstDeckId = deck.id
+                    firstDeckTitle = deck.title
+                }
+
+                val existingPairs = cardDao.getByDeckOnce(deck.id)
+                    .map { it.front.trim().lowercase() to it.back.trim().lowercase() }
+                    .toMutableSet()
 
                 val cardEntities = mutableListOf<CardEntity>()
                 val imageEntities = mutableListOf<CardImageEntity>()
+                val historyEntities = mutableListOf<ReviewHistoryEntity>()
+
                 impDeck.cards.forEachIndexed { idx, c ->
+                    val key = c.front.trim().lowercase() to c.back.trim().lowercase()
+                    if (!existingPairs.add(key)) {
+                        duplicatesSkipped++
+                        return@forEachIndexed
+                    }
+
                     val cardId = UUID.randomUUID().toString()
                     cardEntities.add(
                         CardEntity(
@@ -305,6 +379,13 @@ class RushRepository(
                             deckId = deck.id,
                             front = c.front,
                             back = c.back,
+                            status = if (includeProgress) c.status else CardStatus.NEW,
+                            intervalDays = if (includeProgress) c.intervalDays else 0.0,
+                            stability = if (includeProgress) c.stability else 0.0,
+                            difficulty = if (includeProgress) c.difficulty else 5.0,
+                            dueAt = if (includeProgress) c.dueAt else null,
+                            reviewCount = if (includeProgress) c.reviewCount else 0,
+                            lapses = if (includeProgress) c.lapses else 0,
                             sortOrder = idx,
                             createdAt = now,
                             updatedAt = now
@@ -334,16 +415,57 @@ class RushRepository(
                             )
                         )
                     }
+                    if (includeProgress) {
+                        c.revLogs.forEach { rl ->
+                            historyEntities.add(
+                                ReviewHistoryEntity(
+                                    id = UUID.randomUUID().toString(),
+                                    cardId = cardId,
+                                    deckId = deck.id,
+                                    rating = rl.rating,
+                                    previousStatus = c.status,
+                                    newStatus = c.status,
+                                    previousIntervalDays = rl.previousIntervalDays,
+                                    newIntervalDays = rl.newIntervalDays,
+                                    difficultyAfter = rl.difficultyAfter,
+                                    stabilityAfter = rl.stabilityAfter,
+                                    reviewedAt = rl.reviewedAtMs
+                                )
+                            )
+                            reviewsImported++
+                        }
+                    }
                 }
                 cardEntities.chunked(500).forEach { cardDao.upsertAll(it) }
                 if (imageEntities.isNotEmpty()) {
                     imageEntities.chunked(500).forEach { cardImageDao.upsertAll(it) }
                 }
+                if (historyEntities.isNotEmpty()) {
+                    historyEntities.chunked(500).forEach { historyDao.insertAll(it) }
+                }
                 totalCards += cardEntities.size
             }
         }
+        val modeLabel = if (includeProgress) "with progress" else "without progress"
+        logActivity(
+            type = ActivityType.APKG_IMPORTED,
+            itemName = firstDeckTitle,
+            deckId = firstDeckId,
+            details = "$totalCards card(s) ($modeLabel)"
+        )
         notifyMutated()
-        return totalDecks to totalCards
+        val note = if (includeProgress && reviewsImported == 0 && totalCards > 0) {
+            "Anki scheduling intervals were mapped to FSRS; no revlog entries were present in this .apkg."
+        } else if (includeProgress) {
+            "Anki SM-2 ease & intervals were converted to FSRS scheduling."
+        } else null
+        return ApkgImportSummary(
+            decksAdded = totalDecks,
+            cardsAdded = totalCards,
+            duplicatesSkipped = duplicatesSkipped,
+            reviewsImported = reviewsImported,
+            progressNote = note
+        )
     }
 
     suspend fun renameDeck(deckId: String, newTitle: String) {
@@ -440,6 +562,7 @@ class RushRepository(
             updatedAt = now
         )
         cardDao.upsert(card)
+        logActivity(ActivityType.CARD_ADDED, card.front, deckId = deckId)
         notifyMutated()
         return card
     }
@@ -482,6 +605,7 @@ class RushRepository(
             )
         }
         cardDao.upsert(updated)
+        logActivity(ActivityType.CARD_EDITED, updated.front, deckId = newDeckId)
         notifyMutated()
     }
 
@@ -733,7 +857,8 @@ class RushRepository(
     suspend fun exportDecks(
         format: ExportFormat,
         deckIds: Set<String>?,
-        outputStream: OutputStream
+        outputStream: OutputStream,
+        includeProgress: Boolean = true
     ): String {
         val expandedIds = if (deckIds == null) {
             null
@@ -754,6 +879,35 @@ class RushRepository(
         val targetIds = targetDecks.map { it.id }
         val cards = if (targetIds.isEmpty()) emptyList() else cardDao.getByDeckIdsOnce(targetIds)
         val cardsByDeck = cards.groupBy { it.deckId }
+
+        if (format == ExportFormat.APKG) {
+            val dir = cacheDir ?: error("Cache directory unavailable")
+            val cardIds = cards.map { it.id }
+            val imagesByCard = if (cardIds.isEmpty()) emptyMap() else {
+                cardImageDao.getByCardIdsOnce(cardIds).groupBy { it.cardId }
+            }
+            val historyByCard = if (includeProgress && cardIds.isNotEmpty()) {
+                historyDao.getAllOnce().filter { it.cardId in cardIds.toSet() }.groupBy { it.cardId }
+            } else emptyMap()
+            val summary = apkgManager.exportToApkg(
+                decks = targetDecks,
+                cardsByDeck = cardsByDeck,
+                imagesByCard = imagesByCard,
+                imageStorage = imageStorage,
+                cacheDir = dir,
+                outputStream = outputStream,
+                includeProgress = includeProgress,
+                historyByCard = historyByCard
+            )
+            val modeText = if (includeProgress) "with progress" else "without progress"
+            logActivity(
+                type = ActivityType.APKG_EXPORTED,
+                itemName = targetDecks.firstOrNull()?.title ?: "Collection",
+                deckId = targetDecks.firstOrNull()?.id,
+                details = "${summary.cardCount} card(s) ($modeText)"
+            )
+            return "Exported ${summary.deckCount} deck(s), ${summary.cardCount} card(s) ($modeText) to .apkg"
+        }
 
         val count = deckExporter.exportTextFormat(format, targetDecks, cardsByDeck, outputStream)
         return "Exported ${targetDecks.size} deck(s), $count card(s) to ${format.label}" 
@@ -885,6 +1039,7 @@ class RushRepository(
 
     suspend fun clearStudyActivityDisplay() {
         deckDao.clearStudyActivityDisplay(System.currentTimeMillis())
+        activityLogDao.clearAll()
     }
 
     suspend fun updateDeckOrders(orderedDeckIds: List<String>) {

@@ -1,5 +1,6 @@
 package com.rush.flashcards.ui.screens
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -18,11 +19,12 @@ import com.rush.flashcards.data.local.dao.DeckWithStats
 @Composable
 fun ExportScreen(
     allDecks: List<DeckWithStats>,
-    onTriggerExport: (format: ExportFormat, deckIds: Set<String>?, suggestedFileName: String) -> Unit
+    onTriggerExport: (format: ExportFormat, deckIds: Set<String>?, suggestedFileName: String, includeProgress: Boolean) -> Unit
 ) {
     var selectedFormat by remember { mutableStateOf(ExportFormat.CSV) }
     var exportAll by remember { mutableStateOf(true) }
     var selectedDeckIds by remember(allDecks) { mutableStateOf(allDecks.map { it.deck.id }.toSet()) }
+    var pendingApkgExport by remember { mutableStateOf<Pair<Set<String>?, String>?>(null) }
 
     Column(
         verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -52,6 +54,7 @@ fun ExportScreen(
                         ExportFormat.TSV -> "Tab-separated values for text import."
                         ExportFormat.TXT -> "Plain text (Front [Tab] Back)."
                         ExportFormat.JSON -> "Structured JSON card export."
+                        ExportFormat.APKG -> "Anki package (.apkg) with decks, media, cloze cards, and optional progress."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -111,7 +114,12 @@ fun ExportScreen(
                             val first = allDecks.firstOrNull { it.deck.id in selectedDeckIds }?.deck?.title ?: "rush-decks"
                             first.replace(Regex("[^a-zA-Z0-9_-]"), "_")
                         }
-                        onTriggerExport(selectedFormat, scopeIds, "$baseName.${selectedFormat.extension}")
+                        val fileName = "$baseName.${selectedFormat.extension}"
+                        if (selectedFormat == ExportFormat.APKG) {
+                            pendingApkgExport = scopeIds to fileName
+                        } else {
+                            onTriggerExport(selectedFormat, scopeIds, fileName, true)
+                        }
                     },
                     enabled = allDecks.isNotEmpty() && (exportAll || selectedDeckIds.isNotEmpty()),
                     modifier = Modifier.fillMaxWidth()
@@ -122,5 +130,61 @@ fun ExportScreen(
                 }
             }
         }
+    }
+
+    pendingApkgExport?.let { (scopeIds, fileName) ->
+        var includeProgress by remember { mutableStateOf(true) }
+        AlertDialog(
+            onDismissRequest = { pendingApkgExport = null },
+            title = { Text("APKG Export Options") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.Top,
+                        modifier = Modifier.fillMaxWidth().clickable { includeProgress = true }
+                    ) {
+                        RadioButton(selected = includeProgress, onClick = { includeProgress = true })
+                        Column {
+                            Text("Export with Progress", fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "Includes review history, intervals, due dates, learning progress, media, and cloze cards.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Row(
+                        verticalAlignment = Alignment.Top,
+                        modifier = Modifier.fillMaxWidth().clickable { includeProgress = false }
+                    ) {
+                        RadioButton(selected = !includeProgress, onClick = { includeProgress = false })
+                        Column {
+                            Text("Export without Progress", fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "Exports flashcard content, formatting, media, and cloze cards only (excludes review history).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Text(
+                        "Selected: ${if (includeProgress) "Export with Progress" else "Export without Progress"}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingApkgExport = null
+                        onTriggerExport(ExportFormat.APKG, scopeIds, fileName, includeProgress)
+                    }
+                ) { Text("Continue") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingApkgExport = null }) { Text("Cancel") }
+            }
+        )
     }
 }

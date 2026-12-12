@@ -8,8 +8,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Shuffle
-import androidx.compose.material.icons.filled.Star
-import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -47,7 +45,6 @@ fun ReviewerScreen(
     onSelectTimerDuration: (Int) -> Unit = {},
     onRecordReview: (CardEntity, ReviewRating, String) -> Unit,
     onRecordCramPractice: (CardEntity) -> Unit = {},
-    onToggleFavorite: (String, Boolean) -> Unit,
     onFinish: () -> Unit
 ) {
     val sessionId = remember { UUID.randomUUID().toString() }
@@ -55,7 +52,6 @@ fun ReviewerScreen(
     var index by remember(cards) { mutableIntStateOf(0) }
     var showAnswer by remember { mutableStateOf(false) }
 
-    // When session finishes, check if any newly-due cards became ready, and auto-refresh when nextDueAtMs arrives
     LaunchedEffect(activeQueue.size, index, nextDueAtMs, mode) {
         if (mode == StudyMode.RECALL && (activeQueue.isEmpty() || index >= activeQueue.size)) {
             if (activeQueue.isNotEmpty() && index >= activeQueue.size) {
@@ -195,24 +191,15 @@ fun ReviewerScreen(
                     Text("${index + 1} / ${activeQueue.size}", style = MaterialTheme.typography.labelLarge)
                 }
 
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (mode == StudyMode.CRAM && activeQueue.size - index > 1) {
-                        IconButton(
-                            onClick = {
-                                val remaining = activeQueue.subList(index, activeQueue.size).shuffled()
-                                activeQueue = activeQueue.subList(0, index) + remaining
-                                showAnswer = false
-                            }
-                        ) {
-                            Icon(Icons.Filled.Shuffle, contentDescription = "Shuffle Remaining")
+                if (mode == StudyMode.CRAM && activeQueue.size - index > 1) {
+                    IconButton(
+                        onClick = {
+                            val remaining = activeQueue.subList(index, activeQueue.size).shuffled()
+                            activeQueue = activeQueue.subList(0, index) + remaining
+                            showAnswer = false
                         }
-                    }
-                    IconButton(onClick = { onToggleFavorite(card.id, card.isFavorite) }) {
-                        Icon(
-                            if (card.isFavorite) Icons.Filled.Star else Icons.Outlined.StarOutline,
-                            contentDescription = "Favorite",
-                            tint = if (card.isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                    ) {
+                        Icon(Icons.Filled.Shuffle, contentDescription = "Shuffle Remaining")
                     }
                 }
             }

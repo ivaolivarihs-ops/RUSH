@@ -17,9 +17,10 @@ import com.rush.flashcards.data.local.entity.*
         CardEntity::class,
         CardImageEntity::class,
         ReviewHistoryEntity::class,
-        AppSettingsEntity::class
+        AppSettingsEntity::class,
+        ActivityLogEntity::class
     ],
-    version = 6,
+    version = 7,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
@@ -30,6 +31,7 @@ abstract class RushDatabase : RoomDatabase() {
     abstract fun cardImageDao(): CardImageDao
     abstract fun reviewHistoryDao(): ReviewHistoryDao
     abstract fun settingsDao(): SettingsDao
+    abstract fun activityLogDao(): ActivityLogDao
 
     companion object {
         @Volatile
@@ -64,6 +66,21 @@ abstract class RushDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS activity_logs (" +
+                        "id TEXT NOT NULL PRIMARY KEY, " +
+                        "type TEXT NOT NULL, " +
+                        "itemName TEXT NOT NULL, " +
+                        "deckId TEXT, " +
+                        "deckPath TEXT, " +
+                        "details TEXT NOT NULL DEFAULT '', " +
+                        "timestamp INTEGER NOT NULL)"
+                )
+            }
+        }
+
         fun getInstance(context: Context): RushDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -71,7 +88,7 @@ abstract class RushDatabase : RoomDatabase() {
                     RushDatabase::class.java,
                     "rush_flashcards.db"
                 )
-                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
                     .fallbackToDestructiveMigration()
                     .build()
                     .also { INSTANCE = it }

@@ -14,6 +14,7 @@ import com.rush.flashcards.data.local.dao.CardSearchHit
 import com.rush.flashcards.data.local.dao.DeckWithStats
 import com.rush.flashcards.data.local.dao.ReviewHistoryItem
 import com.rush.flashcards.data.local.entity.*
+import com.rush.flashcards.data.repository.ApkgImportSummary
 import com.rush.flashcards.data.repository.GlobalSearchResults
 import com.rush.flashcards.domain.*
 import kotlinx.coroutines.Dispatchers
@@ -113,6 +114,8 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val recentlyAddedCards: StateFlow<List<CardEntity>> = repo.observeRecentlyAddedCards(200)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val activityLogs: StateFlow<List<ActivityLogEntity>> = repo.observeActivityLogs(150)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val heatmapCounts: StateFlow<Map<LocalDate, Int>> = repo.observeHeatmapTimestamps()
         .map { timestamps -> DeckOrganizer.buildHeatmapCounts(timestamps) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
@@ -188,6 +191,13 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     val bulkFileName: StateFlow<String?> = _bulkFileName.asStateFlow()
     private val _bulkParseResult = MutableStateFlow<BulkParseResult?>(null)
     val bulkParseResult: StateFlow<BulkParseResult?> = _bulkParseResult.asStateFlow()
+
+    private val _pendingApkgImport = MutableStateFlow<Pair<Uri, String>?>(null)
+    val pendingApkgFileName: StateFlow<String?> = _pendingApkgImport
+        .map { it?.second }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+    private val _apkgImportSummary = MutableStateFlow<ApkgImportSummary?>(null)
+    val apkgImportSummary: StateFlow<ApkgImportSummary?> = _apkgImportSummary.asStateFlow()
 
     fun clearStatusMessage() { _statusMessage.value = null }
     fun getImageFile(fileName: String): File? = repo.getImageFile(fileName)
@@ -353,7 +363,7 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun addCard(deckId: String, front: String, back: String, notes: String = "") {
-        if (front.isBlank() || back.isBlank()) return
+        if (front.isBlank() || (back.isBlank() && !ClozeParser.hasClozeSyntax(front))) return
         viewModelScope.launch { repo.addCard(deckId, front, back, notes) }
     }
 
@@ -365,7 +375,7 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
         frontImgUris: List<Uri>,
         backImgUris: List<Uri>
     ) {
-        if (front.isBlank() || back.isBlank()) return
+        if (front.isBlank() || (back.isBlank() && !ClozeParser.hasClozeSyntax(front))) return
         viewModelScope.launch {
             val card = repo.addCard(deckId, front, back, notes)
             withContext(Dispatchers.IO) {
@@ -384,7 +394,7 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
         newDeckId: String,
         resetScheduling: Boolean
     ) {
-        if (newFront.isBlank() || newBack.isBlank()) return
+        if (newFront.isBlank() || (newBack.isBlank() && !ClozeParser.hasClozeSyntax(newFront))) return
         viewModelScope.launch {
             repo.updateCardContent(card, newFront, newBack, newNotes, newDeckId, resetScheduling)
         }
@@ -916,8 +926,36 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     // --- Text & Table File Import (CSV / TSV / TXT / JSON) ---
     fun handlePickedImportFile(uri: Uri, onComplete: () -> Unit = {}) {
         val name = queryDisplayName(uri)
-        loadBulkFileUri(uri, name)
+        if (name?.endsWith(".apkg", ignoreCase = true) == true) {
+            _pendingApkgImport.value = uri to name
+        } else {
+            loadBulkFileUri(uri, name)
+        }
     }
+
+    fun confirmApkgImport(includeProgress: Boolean) {
+        val pending = _pendingApkgImport.value ?: return
+        _pendingApkgImport.value = null
+        viewModelScope.launch {
+            _isImporting.value = true
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    getApplication<Application>().contentResolver.openInputStream(pending.first)?.use { input ->
+                        repo.importApkg(input, includeProgress = includeProgress)
+                    } ?: error("Cannot open APKG file")
+                }
+            }.onSuccess { summary ->
+                _apkgImportSummary.value = summary
+                _statusMessage.value = "APKG imported: ${summary.cardsAdded} card(s) added"
+            }.onFailure { e ->
+                _statusMessage.value = "APKG import failed: ${e.localizedMessage}"
+            }
+            _isImporting.value = false
+        }
+    }
+
+    fun cancelApkgImport() { _pendingApkgImport.value = null }
+    fun dismissApkgSummary() { _apkgImportSummary.value = null }
 
     fun loadBulkFileUri(uri: Uri, fileName: String?) {
         viewModelScope.launch {
@@ -1004,12 +1042,12 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     // --- Export ---
-    fun exportDecksToUri(format: ExportFormat, deckIds: Set<String>?, uri: Uri) {
+    fun exportDecksToUri(format: ExportFormat, deckIds: Set<String>?, uri: Uri, includeProgress: Boolean = true) {
         viewModelScope.launch {
             runCatching {
                 withContext(Dispatchers.IO) {
                     getApplication<Application>().contentResolver.openOutputStream(uri)?.use { out ->
-                        repo.exportDecks(format, deckIds, out)
+                        repo.exportDecks(format, deckIds, out, includeProgress = includeProgress)
                     } ?: error("Cannot open output file")
                 }
             }.onSuccess { msg -> _statusMessage.value = msg }

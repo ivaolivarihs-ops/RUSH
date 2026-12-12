@@ -8,6 +8,9 @@ import com.rush.flashcards.data.local.entity.CardSide
 import com.rush.flashcards.domain.DeckOrganizer
 import com.rush.flashcards.data.local.entity.CardStatus
 import com.rush.flashcards.data.local.entity.DeckEntity
+import com.rush.flashcards.data.local.entity.ReviewHistoryEntity
+import com.rush.flashcards.data.local.entity.ReviewRating
+import com.rush.flashcards.domain.ClozeParser
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -34,14 +37,33 @@ enum class DetectedPackageType {
 data class ApkgExportSummary(
     val deckCount: Int,
     val cardCount: Int,
-    val imageCount: Int
+    val imageCount: Int,
+    val includeProgress: Boolean = true,
+    val reviewLogCount: Int = 0
+)
+
+data class ImportedApkgRevLog(
+    val reviewedAtMs: Long,
+    val rating: ReviewRating,
+    val previousIntervalDays: Double,
+    val newIntervalDays: Double,
+    val difficultyAfter: Double,
+    val stabilityAfter: Double
 )
 
 data class ImportedApkgCard(
     val front: String,
     val back: String,
     val frontImageFiles: List<String> = emptyList(),
-    val backImageFiles: List<String> = emptyList()
+    val backImageFiles: List<String> = emptyList(),
+    val status: CardStatus = CardStatus.NEW,
+    val intervalDays: Double = 0.0,
+    val stability: Double = 0.0,
+    val difficulty: Double = 5.0,
+    val dueAt: Long? = null,
+    val reviewCount: Int = 0,
+    val lapses: Int = 0,
+    val revLogs: List<ImportedApkgRevLog> = emptyList()
 )
 
 data class ImportedApkgDeck(
@@ -88,15 +110,19 @@ class ApkgPackageManager(
         imagesByCard: Map<String, List<CardImageEntity>>,
         imageStorage: CardImageStorage?,
         cacheDir: File,
-        outputStream: OutputStream
+        outputStream: OutputStream,
+        includeProgress: Boolean = true,
+        historyByCard: Map<String, List<ReviewHistoryEntity>> = emptyMap()
     ): ApkgExportSummary {
         val tempDbFile = File.createTempFile("rush_apkg_", ".anki2", cacheDir)
         val nowMs = System.currentTimeMillis()
         val nowSec = nowMs / 1000L
         val modelId = 1700000000001L
+        val clozeModelId = 1700000000002L
         val mediaEntries = mutableListOf<Pair<String, File>>()
         val mediaNameSeen = mutableSetOf<String>()
         var totalCards = 0
+        var totalRevLogs = 0
 
         try {
             val db = SQLiteDatabase.openOrCreateDatabase(tempDbFile, null)
@@ -114,7 +140,7 @@ class ApkgPackageManager(
                     }
                 }
 
-                val modelsJson = buildModelsJson(modelId, nowSec)
+                val modelsJson = buildModelsJson(modelId, clozeModelId, nowSec)
                 val confJson = buildConfJson()
                 val dconfJson = buildDconfJson(nowSec)
 
@@ -155,6 +181,8 @@ class ApkgPackageManager(
                                 }
                             }
 
+                            val isCloze = ClozeParser.hasClozeSyntax(card.front)
+                            val noteMid = if (isCloze) clozeModelId else modelId
                             val frontHtml = buildAnkiFieldHtml(card.front, frontImgs)
                             val backBase = if (card.notes.isNotBlank()) {
                                 "${card.back}\n\n${card.notes}"
@@ -171,21 +199,64 @@ class ApkgPackageManager(
 
                             db.execSQL(
                                 "INSERT INTO notes (id, guid, mid, mod, usn, tags, flds, sfld, csum, flags, data) VALUES (?, ?, ?, ?, -1, '', ?, ?, ?, 0, '')",
-                                arrayOf<Any>(nid, guid, modelId, nowSec, flds, sfld, csum)
+                                arrayOf<Any>(nid, guid, noteMid, nowSec, flds, sfld, csum)
                             )
 
-                            val (ankiType, ankiQueue) = when (card.status) {
-                                CardStatus.NEW -> 0 to 0
-                                CardStatus.LEARNING, CardStatus.RELEARNING -> 1 to 1
-                                CardStatus.REVIEW -> 2 to 2
+                            val ords = if (isCloze) {
+                                ClozeParser.extractClozeIndices(card.front).map { (it - 1).coerceAtLeast(0) }.ifEmpty { listOf(0) }
+                            } else {
+                                listOf(0)
                             }
-                            val ivl = card.intervalDays.toInt().coerceAtLeast(0)
-                            val due = if (ankiType == 0) noteSeq else 1L
 
-                            db.execSQL(
-                                "INSERT INTO cards (id, nid, did, ord, mod, usn, type, queue, due, ivl, factor, reps, lapses, left, odue, odid, flags, data) VALUES (?, ?, ?, 0, ?, -1, ?, ?, ?, ?, 2500, ?, ?, 0, 0, 0, 0, '')",
-                                arrayOf<Any>(cid, nid, did, nowSec, ankiType, ankiQueue, due, ivl, card.reviewCount, card.lapses)
-                            )
+                            ords.forEachIndexed { ordOffset, ordVal ->
+                                val cardRowId = cid + ordOffset
+                                val (ankiType, ankiQueue, due, ivl, factor, reps, lapses) = if (includeProgress) {
+                                    val tq = when (card.status) {
+                                        CardStatus.NEW -> 0 to 0
+                                        CardStatus.LEARNING, CardStatus.RELEARNING -> 1 to 1
+                                        CardStatus.REVIEW -> 2 to 2
+                                    }
+                                    val ivlVal = card.intervalDays.toInt().coerceAtLeast(0)
+                                    val dueVal = when (tq.first) {
+                                        0 -> noteSeq
+                                        1 -> (card.dueAt ?: nowMs) / 1000L
+                                        else -> {
+                                            val daysDelta = (((card.dueAt ?: nowMs) - nowMs) / 86_400_000L).coerceAtLeast(0L)
+                                            daysDelta
+                                        }
+                                    }
+                                    val factorVal = ((3.5 - (card.difficulty.coerceIn(1.0, 10.0) / 5.0)) * 1000.0).toInt().coerceIn(1300, 3000)
+                                    listOf(tq.first, tq.second, dueVal, ivlVal, factorVal, card.reviewCount, card.lapses)
+                                } else {
+                                    listOf(0, 0, noteSeq, 0, 2500, 0, 0)
+                                }
+
+                                db.execSQL(
+                                    "INSERT INTO cards (id, nid, did, ord, mod, usn, type, queue, due, ivl, factor, reps, lapses, left, odue, odid, flags, data) VALUES (?, ?, ?, ?, ?, -1, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, '')",
+                                    arrayOf<Any>(cardRowId, nid, did, ordVal, nowSec, ankiType, ankiQueue, due, ivl, factor, reps, lapses)
+                                )
+
+                                if (includeProgress && ordOffset == 0) {
+                                    val cardHist = historyByCard[card.id].orEmpty().sortedBy { it.reviewedAt }
+                                    cardHist.forEachIndexed { hIdx, h ->
+                                        val revId = h.reviewedAt + hIdx
+                                        val ease = when (h.rating) {
+                                            ReviewRating.AGAIN -> 1
+                                            ReviewRating.HARD -> 2
+                                            ReviewRating.GOOD -> 3
+                                            ReviewRating.EASY -> 4
+                                        }
+                                        val newIvlInt = h.newIntervalDays.toInt().coerceAtLeast(0)
+                                        val prevIvlInt = h.previousIntervalDays.toInt().coerceAtLeast(0)
+                                        val revType = if (h.previousStatus == CardStatus.NEW || h.previousStatus == CardStatus.LEARNING) 0 else 1
+                                        db.execSQL(
+                                            "INSERT OR IGNORE INTO revlog (id, cid, usn, ease, ivl, lastIvl, factor, time, type) VALUES (?, ?, -1, ?, ?, ?, 2500, 5000, ?)",
+                                            arrayOf<Any>(revId, cardRowId, ease, newIvlInt, prevIvlInt, revType)
+                                        )
+                                        totalRevLogs++
+                                    }
+                                }
+                            }
                             totalCards++
                         }
                     }
@@ -222,7 +293,9 @@ class ApkgPackageManager(
             return ApkgExportSummary(
                 deckCount = decks.size,
                 cardCount = totalCards,
-                imageCount = mediaEntries.size
+                imageCount = mediaEntries.size,
+                includeProgress = includeProgress,
+                reviewLogCount = totalRevLogs
             )
         } finally {
             tempDbFile.delete()
@@ -232,7 +305,8 @@ class ApkgPackageManager(
     fun importFromApkg(
         inputStream: InputStream,
         imageStorage: CardImageStorage?,
-        cacheDir: File
+        cacheDir: File,
+        includeProgress: Boolean = true
     ): List<ImportedApkgDeck> {
         val tempDir = File(cacheDir, "rush_apkg_import_${UUID.randomUUID()}").apply { mkdirs() }
         try {
@@ -310,15 +384,25 @@ class ApkgPackageManager(
             val db = SQLiteDatabase.openDatabase(chosenDb.path, null, SQLiteDatabase.OPEN_READONLY)
             try {
                 // Support both Anki 2.0/2.1 (`col.decks` JSON) and newer `decks` table if present
+                var colCrtSec = System.currentTimeMillis() / 1000L
+                val clozeModelIds = mutableSetOf<Long>()
                 runCatching {
-                    db.rawQuery("SELECT decks FROM col LIMIT 1", null).use { c ->
+                    db.rawQuery("SELECT crt, decks, models FROM col LIMIT 1", null).use { c ->
                         if (c.moveToFirst()) {
-                            val decksStr = c.getString(0)
+                            colCrtSec = c.getLong(0).takeIf { it > 0L } ?: colCrtSec
+                            val decksStr = c.getString(1)
                             val obj = json.parseToJsonElement(decksStr).jsonObject
                             obj.forEach { (k, v) ->
                                 val did = k.toLongOrNull() ?: return@forEach
                                 val dName = (v as? JsonObject)?.get("name")?.jsonPrimitive?.content ?: "Imported Deck"
                                 deckNames[did] = dName
+                            }
+                            val modelsStr = c.getString(2)
+                            val mObj = json.parseToJsonElement(modelsStr).jsonObject
+                            mObj.forEach { (k, v) ->
+                                val mid = k.toLongOrNull() ?: return@forEach
+                                val mType = (v as? JsonObject)?.get("type")?.jsonPrimitive?.content?.toIntOrNull() ?: 0
+                                if (mType == 1) clozeModelIds.add(mid)
                             }
                         }
                     }
@@ -333,14 +417,61 @@ class ApkgPackageManager(
                     }
                 }
 
+                val revLogsByCardId = mutableMapOf<Long, MutableList<ImportedApkgRevLog>>()
+                if (includeProgress) {
+                    runCatching {
+                        db.rawQuery(
+                            "SELECT id, cid, ease, ivl, lastIvl, factor FROM revlog ORDER BY id ASC",
+                            null
+                        ).use { rc ->
+                            while (rc.moveToNext()) {
+                                val revId = rc.getLong(0)
+                                val cid = rc.getLong(1)
+                                val ease = rc.getInt(2)
+                                val ivl = rc.getInt(3)
+                                val lastIvl = rc.getInt(4)
+                                val factor = rc.getInt(5)
+                                val rating = when (ease) {
+                                    1 -> ReviewRating.AGAIN
+                                    2 -> ReviewRating.HARD
+                                    4 -> ReviewRating.EASY
+                                    else -> ReviewRating.GOOD
+                                }
+                                val diffAfter = (10.0 - ((factor - 1300).coerceIn(0, 1700) / 1700.0) * 8.0).coerceIn(1.0, 10.0)
+                                val newIvlDays = if (ivl >= 0) ivl.toDouble() else (-ivl / 86400.0)
+                                val prevIvlDays = if (lastIvl >= 0) lastIvl.toDouble() else (-lastIvl / 86400.0)
+                                revLogsByCardId.getOrPut(cid) { mutableListOf() }.add(
+                                    ImportedApkgRevLog(
+                                        reviewedAtMs = revId,
+                                        rating = rating,
+                                        previousIntervalDays = prevIvlDays,
+                                        newIntervalDays = newIvlDays,
+                                        difficultyAfter = diffAfter,
+                                        stabilityAfter = newIvlDays.coerceAtLeast(0.5)
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+
                 db.rawQuery(
-                    "SELECT n.id, n.flds, c.did FROM cards c INNER JOIN notes n ON n.id = c.nid ORDER BY c.id ASC",
+                    "SELECT n.id, n.mid, n.flds, c.id, c.did, c.type, c.due, c.ivl, c.factor, c.reps, c.lapses FROM cards c INNER JOIN notes n ON n.id = c.nid ORDER BY c.id ASC",
                     null
                 ).use { cursor ->
                     while (cursor.moveToNext()) {
                         val nid = cursor.getLong(0)
-                        val flds = cursor.getString(1).orEmpty()
-                        val did = cursor.getLong(2)
+                        val mid = cursor.getLong(1)
+                        val flds = cursor.getString(2).orEmpty()
+                        val cid = cursor.getLong(3)
+                        val did = cursor.getLong(4)
+                        val cType = cursor.getInt(5)
+                        val cDue = cursor.getLong(6)
+                        val cIvl = cursor.getInt(7)
+                        val cFactor = cursor.getInt(8)
+                        val cReps = cursor.getInt(9)
+                        val cLapses = cursor.getInt(10)
+
                         val deckPath = deckNames[did]?.takeIf { it.isNotBlank() } ?: "Imported Anki Deck"
                         if (!seenNotePerDeck.add(deckPath to nid)) continue
 
@@ -348,7 +479,6 @@ class ApkgPackageManager(
                         val rawFront = parts.getOrNull(0).orEmpty()
                         val rawBack = parts.getOrNull(1).orEmpty()
 
-                        // Detect Anki's built-in upgrade stub when only anki21b had real cards
                         if (has21b && rawFront.contains("Please update to the latest Anki version", ignoreCase = true)) {
                             throw IllegalArgumentException(
                                 "This .apkg uses Anki's newer compressed collection.anki21b format. Re-export from Anki with 'Support older Anki versions' enabled."
@@ -359,15 +489,51 @@ class ApkgPackageManager(
                         val backImgs = extractImgTags(rawBack).mapNotNull { originalNameToStoredFile[it] }
 
                         val frontText = htmlToRushText(rawFront).ifBlank { if (frontImgs.isNotEmpty()) "[Image]" else "" }
-                        val backText = htmlToRushText(rawBack).ifBlank { if (backImgs.isNotEmpty()) "[Image]" else "" }
+                        val isCloze = (mid in clozeModelIds) || ClozeParser.hasClozeSyntax(frontText)
+                        val backText = htmlToRushText(rawBack).ifBlank {
+                            when {
+                                backImgs.isNotEmpty() -> "[Image]"
+                                isCloze -> "Cloze deletion"
+                                else -> ""
+                            }
+                        }
 
                         if (frontText.isNotBlank() && backText.isNotBlank()) {
+                            val cardStatus = if (!includeProgress) {
+                                CardStatus.NEW
+                            } else when (cType) {
+                                0 -> CardStatus.NEW
+                                1, 3 -> if (cLapses > 0) CardStatus.RELEARNING else CardStatus.LEARNING
+                                2 -> CardStatus.REVIEW
+                                else -> CardStatus.NEW
+                            }
+                            val ivlDays = if (!includeProgress) 0.0 else if (cIvl >= 0) cIvl.toDouble() else (-cIvl / 86400.0)
+                            val dueAtMs = if (!includeProgress || cardStatus == CardStatus.NEW) {
+                                null
+                            } else when (cType) {
+                                1, 3 -> cDue * 1000L
+                                2 -> (colCrtSec + cDue * 86_400L) * 1000L
+                                else -> null
+                            }
+                            val fsrsDiff = if (!includeProgress) 5.0 else {
+                                (10.0 - ((cFactor - 1300).coerceIn(0, 1700) / 1700.0) * 8.0).coerceIn(1.0, 10.0)
+                            }
+                            val fsrsStability = if (!includeProgress || cardStatus == CardStatus.NEW) 0.0 else ivlDays.coerceAtLeast(0.5)
+
                             cardsByDeckPath.getOrPut(deckPath) { mutableListOf() }.add(
                                 ImportedApkgCard(
                                     front = frontText,
                                     back = backText,
                                     frontImageFiles = frontImgs,
-                                    backImageFiles = backImgs
+                                    backImageFiles = backImgs,
+                                    status = cardStatus,
+                                    intervalDays = ivlDays,
+                                    stability = fsrsStability,
+                                    difficulty = fsrsDiff,
+                                    dueAt = dueAtMs,
+                                    reviewCount = if (includeProgress) cReps.coerceAtLeast(0) else 0,
+                                    lapses = if (includeProgress) cLapses.coerceAtLeast(0) else 0,
+                                    revLogs = if (includeProgress) revLogsByCardId[cid].orEmpty() else emptyList()
                                 )
                             )
                         }
@@ -460,7 +626,7 @@ class ApkgPackageManager(
         }
     }
 
-    private fun buildModelsJson(modelId: Long, modSec: Long): JsonObject {
+    private fun buildModelsJson(modelId: Long, clozeModelId: Long, modSec: Long): JsonObject {
         val model = buildJsonObject {
             put("id", modelId)
             put("name", "RUSH Basic")
@@ -495,8 +661,37 @@ class ApkgPackageManager(
                 })
             })
         }
+        val clozeModel = buildJsonObject {
+            put("id", clozeModelId)
+            put("name", "RUSH Cloze")
+            put("type", 1)
+            put("mod", modSec)
+            put("usn", -1)
+            put("sortf", 0)
+            put("did", 1L)
+            put("css", ".card { font-family: arial; font-size: 20px; text-align: center; color: black; background-color: white; } .cloze { font-weight: bold; color: #1E88E5; }")
+            put("flds", buildJsonArray {
+                add(buildJsonObject { put("name", "Text"); put("ord", 0); put("sticky", false); put("rtl", false); put("font", "Arial"); put("size", 20) })
+                add(buildJsonObject { put("name", "Back Extra"); put("ord", 1); put("sticky", false); put("rtl", false); put("font", "Arial"); put("size", 20) })
+            })
+            put("tmpls", buildJsonArray {
+                add(buildJsonObject {
+                    put("name", "Cloze")
+                    put("ord", 0)
+                    put("qfmt", "{{cloze:Text}}")
+                    put("afmt", "{{cloze:Text}}<br><br>{{Back Extra}}")
+                    put("bqfmt", "")
+                    put("bafmt", "")
+                    put("did", null as String?)
+                })
+            })
+            put("tags", buildJsonArray {})
+            put("vers", buildJsonArray {})
+            put("req", buildJsonArray {})
+        }
         return buildJsonObject {
             put(modelId.toString(), model)
+            put(clozeModelId.toString(), clozeModel)
         }
     }
 

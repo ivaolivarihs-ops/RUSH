@@ -1,5 +1,6 @@
 package com.rush.flashcards.ui.screens
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -16,6 +17,7 @@ import androidx.compose.ui.unit.dp
 import com.rush.flashcards.data.importer.*
 import com.rush.flashcards.data.local.dao.DeckWithStats
 import com.rush.flashcards.data.local.entity.CategoryEntity
+import com.rush.flashcards.data.repository.ApkgImportSummary
 import com.rush.flashcards.ui.QuizletBatchItemStatus
 import com.rush.flashcards.ui.QuizletBulkImportState
 import com.rush.flashcards.ui.QuizletFolderImportState
@@ -44,6 +46,11 @@ fun ImportScreen(
     quizletBulkState: QuizletBulkImportState = QuizletBulkImportState(),
     bulkRawText: String,
     bulkParseResult: BulkParseResult?,
+    pendingApkgFileName: String? = null,
+    apkgImportSummary: ApkgImportSummary? = null,
+    onConfirmApkgImport: (Boolean) -> Unit = {},
+    onCancelApkgImport: () -> Unit = {},
+    onDismissApkgSummary: () -> Unit = {},
     onImportQuizletUrl: (String, String?) -> Unit,
     onQuizletWebViewExtracted: (String, String?) -> Unit,
     onDismissQuizletWebView: () -> Unit,
@@ -97,7 +104,6 @@ fun ImportScreen(
             .verticalScroll(rememberScrollState())
             .padding(16.dp)
     ) {
-        // Clean icon-driven source tabs
         Row(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
@@ -120,7 +126,6 @@ fun ImportScreen(
                 leadingIcon = { Icon(Icons.Filled.TextFields, contentDescription = null, modifier = Modifier.size(18.dp)) },
                 label = { Text("Text") }
             )
-
         }
 
         when (selectedTab) {
@@ -154,7 +159,7 @@ fun ImportScreen(
                             OutlinedTextField(
                                 value = quizletUrl,
                                 onValueChange = { quizletUrl = it },
-                                label = { Text("Paste Quizlet URL") },
+                                label = { Text("Quizlet URL") },
                                 placeholder = { Text("https://quizlet.com/...") },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth()
@@ -181,12 +186,7 @@ fun ImportScreen(
                                 Text(if (isImporting) "Importing..." else "Import")
                             }
                         } else if (quizletMode == QuizletMode.FOLDER) {
-                            Text("Import Quizlet Folder", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                            Text(
-                                "Paste a Quizlet folder link. RUSH creates a Main Deck for the folder and imports each study set as a Subdeck.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            Text("Quizlet Folder", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                             OutlinedTextField(
                                 value = quizletFolderUrl,
                                 onValueChange = { quizletFolderUrl = it },
@@ -223,12 +223,7 @@ fun ImportScreen(
                                 }
                             }
                         } else {
-                            Text("Bulk Quizlet Import", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                            Text(
-                                "Paste multiple Quizlet URLs (one per line). Each set becomes its own subdeck under your chosen Major Deck.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            Text("Multiple Quizlet Links", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                             OutlinedTextField(
                                 value = quizletBulkText,
                                 onValueChange = { quizletBulkText = it },
@@ -567,9 +562,7 @@ fun ImportScreen(
                                         Text(res.message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
                                     if (res.status == QuizletBatchItemStatus.SUCCESS && res.createdDeckId != null) {
-                                        TextButton(onClick = { onOpenDeck(res.createdDeckId) }) {
-                                            Text("Open")
-                                        }
+                                        TextButton(onClick = { onOpenDeck(res.createdDeckId) }) { Text("Open") }
                                     } else if (res.status == QuizletBatchItemStatus.AUTH_REQUIRED) {
                                         TextButton(
                                             onClick = {
@@ -579,9 +572,7 @@ fun ImportScreen(
                                                     quizletBulkState.destinationMainDeckId
                                                 )
                                             }
-                                        ) {
-                                            Text("Browser")
-                                        }
+                                        ) { Text("Browser") }
                                     }
                                 }
                             }
@@ -595,7 +586,7 @@ fun ImportScreen(
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text("Import File", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         Text(
-                            "Supports CSV, TSV, TXT, and JSON flashcard files.",
+                            "Supports Anki (.apkg), CSV, TSV, TXT, and JSON files.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -604,9 +595,15 @@ fun ImportScreen(
                             enabled = !isImporting,
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text("Choose File")
+                            if (isImporting) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                Spacer(Modifier.width(8.dp))
+                                Text("Importing...")
+                            } else {
+                                Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Choose File")
+                            }
                         }
                     }
                 }
@@ -638,11 +635,8 @@ fun ImportScreen(
                     }
                 }
             }
-
-
         }
 
-        // Bulk Preview & Column Mapping Section (appears for both File and Text imports)
         if (bulkParseResult != null && (selectedTab == ImportTab.FILE || selectedTab == ImportTab.TEXT)) {
             ElevatedCard(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -677,7 +671,6 @@ fun ImportScreen(
                         }
                     }
 
-                    // Separator override chips
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
@@ -730,7 +723,6 @@ fun ImportScreen(
                         }
                     }
 
-                    // Target deck choice
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
@@ -780,7 +772,6 @@ fun ImportScreen(
 
                     HorizontalDivider()
 
-                    // Preview first 15 cards
                     bulkParseResult.previewCards.take(15).forEach { row ->
                         Column(modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
                             Text(
@@ -816,6 +807,95 @@ fun ImportScreen(
                 }
             }
         }
+    }
+
+    pendingApkgFileName?.let { fileName ->
+        var includeProgress by remember { mutableStateOf(true) }
+        AlertDialog(
+            onDismissRequest = onCancelApkgImport,
+            title = { Text("APKG Import Options") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "File: $fileName",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        verticalAlignment = Alignment.Top,
+                        modifier = Modifier.fillMaxWidth().clickable { includeProgress = true }
+                    ) {
+                        RadioButton(selected = includeProgress, onClick = { includeProgress = true })
+                        Column {
+                            Text("Import with Progress", fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "Imports flashcards together with supported review history, intervals, due dates, and cloze deletions. Existing RUSH progress is preserved.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Row(
+                        verticalAlignment = Alignment.Top,
+                        modifier = Modifier.fillMaxWidth().clickable { includeProgress = false }
+                    ) {
+                        RadioButton(selected = !includeProgress, onClick = { includeProgress = false })
+                        Column {
+                            Text("Import without Progress", fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "Imports flashcard content, formatting, media, and cloze deletions as new unreviewed cards.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Text(
+                        "Selected: ${if (includeProgress) "Import with Progress" else "Import without Progress"}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = { onConfirmApkgImport(includeProgress) }) {
+                    Text("Import")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = onCancelApkgImport) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    apkgImportSummary?.let { summary ->
+        AlertDialog(
+            onDismissRequest = onDismissApkgSummary,
+            title = { Text("APKG Import Complete") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Decks added: ${summary.decksAdded}")
+                    Text("Cards added: ${summary.cardsAdded}")
+                    if (summary.duplicatesSkipped > 0) {
+                        Text("Duplicates skipped: ${summary.duplicatesSkipped}")
+                    }
+                    if (summary.reviewsImported > 0) {
+                        Text("Reviews imported: ${summary.reviewsImported}")
+                    }
+                    summary.progressNote?.let { note ->
+                        Text(
+                            note,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = onDismissApkgSummary) { Text("OK") }
+            }
+        )
     }
 
     quizletWebViewRequest?.let { req ->

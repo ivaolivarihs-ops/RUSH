@@ -1,30 +1,37 @@
 package com.rush.flashcards.ui.screens
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.Insights
-import androidx.compose.material.icons.filled.TrendingDown
-import androidx.compose.material.icons.filled.TrendingUp
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.rush.flashcards.data.local.dao.DeckWithStats
 import com.rush.flashcards.data.local.dao.ReviewHistoryItem
 import com.rush.flashcards.data.local.entity.CardEntity
+import com.rush.flashcards.data.local.entity.CategoryEntity
 import com.rush.flashcards.data.local.entity.ReviewHistoryEntity
 import com.rush.flashcards.domain.AnalyticsEngine
+import com.rush.flashcards.domain.CategoryLearningProgress
 import com.rush.flashcards.domain.DailyReviewTrend
 import com.rush.flashcards.domain.DeckAnalyticsSummary
 import com.rush.flashcards.domain.DeckDetailAnalytics
@@ -42,6 +49,7 @@ fun LearningHistoryScreen(
     allHistory: List<ReviewHistoryEntity>,
     allDecks: List<DeckWithStats>,
     allCards: List<CardEntity>,
+    categories: List<CategoryEntity> = emptyList(),
     heatmapCounts: Map<LocalDate, Int>,
     totalCardsCount: Int,
     totalReviews: Int,
@@ -49,10 +57,16 @@ fun LearningHistoryScreen(
     onOpenDeck: (String) -> Unit = {}
 ) {
     val deckEntities = remember(allDecks) { allDecks.map { it.deck } }
-    val dashboard = remember(deckEntities, allCards, allHistory) {
-        AnalyticsEngine.buildDashboard(deckEntities, allCards, allHistory)
+    val dashboard = remember(deckEntities, allCards, allHistory, categories) {
+        AnalyticsEngine.buildDashboard(
+            decks = deckEntities,
+            cards = allCards,
+            history = allHistory,
+            categories = categories
+        )
     }
     var selectedDeckId by remember { mutableStateOf<String?>(null) }
+    var selectedCategoryProgress by remember { mutableStateOf<CategoryLearningProgress?>(null) }
     var showRawLog by remember { mutableStateOf(false) }
 
     val selectedDetail: DeckDetailAnalytics? = remember(selectedDeckId, deckEntities, allCards, allHistory) {
@@ -71,20 +85,13 @@ fun LearningHistoryScreen(
             )
         }
 
-        // Personalized Review Recommendations
+        // Personalized Review Recommendations with Dual Concentric Circular Progress Rings
         item {
             ElevatedCard(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(Icons.Filled.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        Column {
-                            Text("Recommended to Review", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                            Text(
-                                "Ranked by due cards, Again frequency, FSRS difficulty, and staleness",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
+                        Text("Recommended to Review", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     }
                     if (dashboard.recommendations.isEmpty()) {
                         Text(
@@ -101,10 +108,15 @@ fun LearningHistoryScreen(
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                                     modifier = Modifier.padding(10.dp)
                                 ) {
-                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    DualConcentricProgressRing(
+                                        learnedPercent = rec.learnedPercent,
+                                        difficultPercent = rec.difficultPercent,
+                                        modifier = Modifier.size(54.dp)
+                                    )
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                         Text(
                                             rec.pathLabel,
                                             style = MaterialTheme.typography.bodyMedium,
@@ -112,17 +124,23 @@ fun LearningHistoryScreen(
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
+                                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                            LegendDotLabel(color = CramColors.Easy, text = "Learned ${rec.learnedPercent}%")
+                                            LegendDotLabel(color = CramColors.Difficult, text = "Difficult ${rec.difficultPercent}%")
+                                        }
                                         Text(
                                             rec.reason,
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
                                     FilledTonalButton(
                                         onClick = { onOpenDeck(rec.deck.id) },
-                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                                     ) {
-                                        Text("Open Deck")
+                                        Text("Open Deck", style = MaterialTheme.typography.labelMedium)
                                     }
                                 }
                             }
@@ -132,7 +150,74 @@ fun LearningHistoryScreen(
             }
         }
 
-        // C. Study Improvement & Performance
+        // Categorical Learning Progress
+        item {
+            ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Filled.Category, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Text("Categorical Learning Progress", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    }
+                    if (dashboard.categoryProgress.isEmpty()) {
+                        Text(
+                            "No categories with flashcards yet.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        dashboard.categoryProgress.forEach { cat ->
+                            Surface(
+                                tonalElevation = 1.dp,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { selectedCategoryProgress = cat }
+                            ) {
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.padding(12.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            text = cat.categoryName,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Text(
+                                            text = "${cat.deckCount} deck${if (cat.deckCount == 1) "" else "s"} • ${cat.totalCards} card${if (cat.totalCards == 1) "" else "s"}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+
+                                    SegmentedCategoryProgressBar(
+                                        learnedPercent = cat.learnedPercent,
+                                        difficultPercent = cat.difficultPercent,
+                                        needsReviewPercent = cat.needsReviewPercent
+                                    )
+
+                                    Text(
+                                        text = "Learned: ${cat.learnedPercent}% • Difficult: ${cat.difficultPercent}% • Needs more review: ${cat.needsReviewPercent}%",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Study Improvement & Performance
         item {
             val trend = dashboard.performanceTrend
             ElevatedCard(modifier = Modifier.fillMaxWidth()) {
@@ -171,11 +256,9 @@ fun LearningHistoryScreen(
                         )
                     }
 
-                    // 14-day Correct vs Incorrect Bar Graph
                     Text("Last 14 Days (Recalled vs Again)", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
                     DailyTrendBarChart(trends = dashboard.dailyTrends)
 
-                    // Attention vs Performing Well highlights
                     if (dashboard.attentionDecks.isNotEmpty() || dashboard.strongDecks.isNotEmpty()) {
                         HorizontalDivider()
                         if (dashboard.attentionDecks.isNotEmpty()) {
@@ -203,18 +286,16 @@ fun LearningHistoryScreen(
             }
         }
 
-        // A. Most Repeated Major Decks
         item {
             DeckRankingBarCard(
                 title = "Most Repeated Major Decks",
-                subtitle = "Ranked by total reviews (tap a deck for detailed breakdown)",
+                subtitle = "Ranked by total reviews (tap for details)",
                 items = dashboard.majorDecks,
                 emptyText = "No major deck reviews recorded yet.",
                 onSelectDeck = { selectedDeckId = it }
             )
         }
 
-        // B. Most Repeated Subdecks
         item {
             DeckRankingBarCard(
                 title = "Most Repeated Subdecks",
@@ -225,7 +306,6 @@ fun LearningHistoryScreen(
             )
         }
 
-        // Optional raw log toggle (keeps main Stats dashboard clean & chart-focused)
         item {
             TextButton(onClick = { showRawLog = !showRawLog }) {
                 Text(if (showRawLog) "Hide Recent Review Log" else "Show Recent Review Log (${history.size})")
@@ -251,6 +331,55 @@ fun LearningHistoryScreen(
                 }
             }
         }
+    }
+
+    selectedCategoryProgress?.let { cat ->
+        val matchingDecks = remember(cat.categoryId, allDecks) {
+            allDecks.filter { it.deck.categoryId == cat.categoryId }
+        }
+        AlertDialog(
+            onDismissRequest = { selectedCategoryProgress = null },
+            title = { Text(cat.categoryName) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Learned: ${cat.learnedCards}/${cat.totalCards} (${cat.learnedPercent}%) • " +
+                            "Difficult: ${cat.difficultCards} (${cat.difficultPercent}%) • " +
+                            "Needs review: ${cat.needsReviewCards} (${cat.needsReviewPercent}%)",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    HorizontalDivider()
+                    if (matchingDecks.isEmpty()) {
+                        Text("No decks in this category.", style = MaterialTheme.typography.bodySmall)
+                    } else {
+                        matchingDecks.forEach { d ->
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    "${d.deck.title} (${d.totalCards})",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    modifier = Modifier.weight(1f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                TextButton(
+                                    onClick = {
+                                        selectedCategoryProgress = null
+                                        onOpenDeck(d.deck.id)
+                                    }
+                                ) { Text("Open") }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { selectedCategoryProgress = null }) { Text("Close") }
+            }
+        )
     }
 
     selectedDetail?.let { detail ->
@@ -291,6 +420,122 @@ fun LearningHistoryScreen(
                 TextButton(onClick = { selectedDeckId = null }) { Text("Close") }
             }
         )
+    }
+}
+
+@Composable
+private fun DualConcentricProgressRing(
+    learnedPercent: Int,
+    difficultPercent: Int,
+    modifier: Modifier = Modifier
+) {
+    val trackColor = MaterialTheme.colorScheme.surfaceVariant
+    val outerSweep = (learnedPercent.coerceIn(0, 100) / 100f) * 360f
+    val innerSweep = (difficultPercent.coerceIn(0, 100) / 100f) * 360f
+
+    Box(contentAlignment = Alignment.Center, modifier = modifier) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val outerStroke = 5.dp.toPx()
+            val innerStroke = 5.dp.toPx()
+            val outerInset = outerStroke / 2f
+            val innerInset = outerStroke + 4.dp.toPx() + innerStroke / 2f
+
+            drawArc(
+                color = trackColor,
+                startAngle = 0f,
+                sweepAngle = 360f,
+                useCenter = false,
+                topLeft = Offset(outerInset, outerInset),
+                size = Size(size.width - outerInset * 2f, size.height - outerInset * 2f),
+                style = Stroke(width = outerStroke, cap = StrokeCap.Round)
+            )
+            if (outerSweep > 0f) {
+                drawArc(
+                    color = CramColors.Easy,
+                    startAngle = -90f,
+                    sweepAngle = outerSweep,
+                    useCenter = false,
+                    topLeft = Offset(outerInset, outerInset),
+                    size = Size(size.width - outerInset * 2f, size.height - outerInset * 2f),
+                    style = Stroke(width = outerStroke, cap = StrokeCap.Round)
+                )
+            }
+
+            if (size.width > innerInset * 2f) {
+                drawArc(
+                    color = trackColor,
+                    startAngle = 0f,
+                    sweepAngle = 360f,
+                    useCenter = false,
+                    topLeft = Offset(innerInset, innerInset),
+                    size = Size(size.width - innerInset * 2f, size.height - innerInset * 2f),
+                    style = Stroke(width = innerStroke, cap = StrokeCap.Round)
+                )
+                if (innerSweep > 0f) {
+                    drawArc(
+                        color = CramColors.Difficult,
+                        startAngle = -90f,
+                        sweepAngle = innerSweep,
+                        useCenter = false,
+                        topLeft = Offset(innerInset, innerInset),
+                        size = Size(size.width - innerInset * 2f, size.height - innerInset * 2f),
+                        style = Stroke(width = innerStroke, cap = StrokeCap.Round)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LegendDotLabel(color: Color, text: String) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(color))
+        Text(text, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun SegmentedCategoryProgressBar(
+    learnedPercent: Int,
+    difficultPercent: Int,
+    needsReviewPercent: Int
+) {
+    val track = MaterialTheme.colorScheme.surfaceVariant
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(10.dp)
+            .clip(RoundedCornerShape(5.dp))
+            .background(track)
+    ) {
+        if (learnedPercent > 0) {
+            Box(
+                modifier = Modifier
+                    .weight(learnedPercent.toFloat())
+                    .fillMaxHeight()
+                    .background(CramColors.Easy)
+            )
+        }
+        if (difficultPercent > 0) {
+            Box(
+                modifier = Modifier
+                    .weight(difficultPercent.toFloat())
+                    .fillMaxHeight()
+                    .background(CramColors.Difficult)
+            )
+        }
+        if (needsReviewPercent > 0) {
+            Box(
+                modifier = Modifier
+                    .weight(needsReviewPercent.toFloat())
+                    .fillMaxHeight()
+                    .background(track)
+            )
+        }
     }
 }
 

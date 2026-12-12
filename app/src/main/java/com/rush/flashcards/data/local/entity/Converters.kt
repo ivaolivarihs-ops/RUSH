@@ -24,4 +24,11 @@ class Converters {
     @TypeConverter fun fromCramDifficulty(v: CramDifficulty): String = v.name
     @TypeConverter fun toCramDifficulty(v: String): CramDifficulty =
         runCatching { CramDifficulty.valueOf(v) }.getOrDefault(CramDifficulty.NONE)
+
+    @TypeConverter
+    fun fromActivityType(value: ActivityType): String = value.name
+
+    @TypeConverter
+    fun toActivityType(value: String): ActivityType =
+        runCatching { ActivityType.valueOf(value) }.getOrDefault(ActivityType.CARD_ADDED)
 }

@@ -1,8 +1,8 @@
 package com.rush.flashcards.ui.screens
 
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
@@ -12,10 +12,9 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.rush.flashcards.data.local.dao.DeckWithStats
@@ -27,16 +26,14 @@ import java.time.LocalDate
 fun HomeScreen(
     topLevelDecks: List<DeckWithStats>,
     favoriteDecks: List<DeckWithStats>,
-    favoriteCardsCount: Int,
     heatmapCounts: Map<LocalDate, Int>,
     totalCardsCount: Int,
     onOpenDeck: (String) -> Unit,
-    onStudyDeck: (DeckWithStats) -> Unit,
     onToggleDeckFavorite: (String, Boolean) -> Unit,
     onRenameDeck: (String, String) -> Unit,
     onDeleteDeck: (String) -> Unit,
     onNavigateFavorites: () -> Unit,
-    onStudyFavoriteCards: () -> Unit,
+    onNavigateStats: () -> Unit = {},
     onNavigateImport: () -> Unit,
     onNavigateCreate: () -> Unit,
     onNavigateExport: () -> Unit,
@@ -56,45 +53,32 @@ fun HomeScreen(
         verticalArrangement = Arrangement.spacedBy(16.dp),
         modifier = Modifier.fillMaxSize()
     ) {
-        // 1. Yearly Study Heatmap at the top
         item {
             StudyHeatmap(
                 dailyCounts = heatmapCounts,
-                totalCardsInCollection = totalCardsCount
+                totalCardsInCollection = totalCardsCount,
+                onTitleClick = onNavigateStats
             )
         }
 
-        // 2. Favorites directly below the Heatmap
-        item {
-            ElevatedCard(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Icon(Icons.Filled.Star, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
-                            Text("Favorites", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        }
-                        TextButton(onClick = onNavigateFavorites) {
-                            Text("View All")
-                        }
-                    }
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        FilledTonalButton(
-                            onClick = onStudyFavoriteCards,
-                            enabled = favoriteCardsCount > 0,
-                            modifier = Modifier.weight(1f)
+        if (favoriteDecks.isNotEmpty()) {
+            item {
+                ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Favorite Cards ($favoriteCardsCount)", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Icon(Icons.Filled.Star, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                                Text("Favorites", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            }
+                            TextButton(onClick = onNavigateFavorites) {
+                                Text("View All")
+                            }
                         }
-                    }
 
-                    if (favoriteDecks.isNotEmpty()) {
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
@@ -116,18 +100,11 @@ fun HomeScreen(
                                 )
                             }
                         }
-                    } else {
-                        Text(
-                            "Tap the star on any main deck or subdeck to pin it here.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
                     }
                 }
             }
         }
 
-        // 3. Compact Action Bar (Import / Create / Export)
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 Button(onClick = onNavigateImport, modifier = Modifier.weight(1f)) {
@@ -148,7 +125,6 @@ fun HomeScreen(
             }
         }
 
-        // 4. Main Decks Grid (2-column compact boxes, press-and-hold to reorder)
         item {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -156,13 +132,6 @@ fun HomeScreen(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text("Decks", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                if (localOrderedDecks.size > 1) {
-                    Text(
-                        "Hold & drag to reorder",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
             }
         }
 
@@ -171,8 +140,6 @@ fun HomeScreen(
                 Card(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(20.dp)) {
                         Text("No decks yet", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        Spacer(Modifier.height(4.dp))
-                        Text("Tap Create to make a Main Deck or Import a Quizlet set or folder.")
                     }
                 }
             }
@@ -183,8 +150,7 @@ fun HomeScreen(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    rowItems.forEachIndexed { colIdx, item ->
-                        val flatIdx = rowIdx * 2 + colIdx
+                    rowItems.forEach { item ->
                         val isDragging = draggingDeckId == item.deck.id
                         Box(
                             modifier = Modifier
@@ -256,7 +222,6 @@ fun HomeScreen(
                             MainDeckGridTile(
                                 item = item,
                                 onOpenDeck = { onOpenDeck(item.deck.id) },
-                                onStudyDeck = { onStudyDeck(item) },
                                 onToggleFavorite = { onToggleDeckFavorite(item.deck.id, item.deck.isFavorite) },
                                 onEditDeck = { editingDeck = item },
                                 onDeleteDeck = { deletingDeck = item },
