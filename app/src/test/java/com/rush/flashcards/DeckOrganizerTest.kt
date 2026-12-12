@@ -110,17 +110,17 @@ class DeckOrganizerTest {
         assertEquals(CramDifficulty.NONE, FsrsScheduler.classifyRecallDifficulty(newCard))
 
         val settings = SchedulingSettings()
-        val againCard = FsrsScheduler.schedule(newCard, ReviewRating.AGAIN, settings, nowMs = 1_000_000L).updatedCard
+        val againCard = FsrsScheduler.schedule(newCard.copy(id = "1"), ReviewRating.AGAIN, settings, nowMs = 1_000_000L).updatedCard
         assertEquals(CramDifficulty.DIFFICULT, againCard.cramDifficulty)
 
-        val goodOnce = FsrsScheduler.schedule(newCard, ReviewRating.GOOD, settings, nowMs = 1_000_000L).updatedCard
+        val goodOnce = FsrsScheduler.schedule(newCard.copy(id = "2"), ReviewRating.GOOD, settings, nowMs = 1_000_000L).updatedCard
         assertEquals(CramDifficulty.MODERATE, goodOnce.cramDifficulty)
 
-        val easyCard = FsrsScheduler.schedule(newCard, ReviewRating.EASY, settings, nowMs = 1_000_000L).updatedCard
+        val easyCard = FsrsScheduler.schedule(newCard.copy(id = "3"), ReviewRating.EASY, settings, nowMs = 1_000_000L).updatedCard
         assertEquals(CramDifficulty.EASY, easyCard.cramDifficulty)
 
         val onlyDiff = DeckOrganizer.buildCramQueue(listOf(easyCard, againCard, goodOnce), CramDifficulty.DIFFICULT, Random(1))
-        assertEquals(listOf("0"), onlyDiff.map { it.id })
+        assertEquals(listOf("1"), onlyDiff.map { it.id })
         assertTrue(easyCard.intervalDays > againCard.intervalDays)
     }
 
