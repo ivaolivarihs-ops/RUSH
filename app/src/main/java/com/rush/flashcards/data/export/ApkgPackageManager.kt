@@ -1,6 +1,7 @@
 package com.rush.flashcards.data.export
 
 import android.database.sqlite.SQLiteDatabase
+import com.github.luben.zstd.ZstdInputStream
 import com.rush.flashcards.data.local.CardImageStorage
 import com.rush.flashcards.data.local.entity.CardEntity
 import com.rush.flashcards.data.local.entity.CardImageEntity
@@ -334,8 +335,8 @@ class ApkgPackageManager(
         try {
             var db2File: File? = null
             var db21File: File? = null
-            var has21b = false
-            var mediaJsonStr = "{}"
+            var db21bFile: File? = null
+            var mediaRawFile: File? = null
             val numberedMediaFiles = mutableMapOf<String, File>()
 
             ZipInputStream(inputStream).use { zis ->
@@ -343,25 +344,32 @@ class ApkgPackageManager(
                 while (entry != null) {
                     val name = entry.name
                     when {
+                        name == "collection.anki21b" -> {
+                            val compressed = File(tempDir, "collection.anki21b.zst")
+                            compressed.outputStream().use { zis.copyTo(it, bufferSize = 65_536) }
+                            val decompressed = File(tempDir, "collection.anki21b.sqlite")
+                            decompressZstdToFile(compressed, decompressed)
+                            compressed.delete()
+                            db21bFile = decompressed
+                        }
                         name == "collection.anki21" -> {
                             val out = File(tempDir, "collection.anki21")
-                            out.outputStream().use { zis.copyTo(it) }
+                            out.outputStream().use { zis.copyTo(it, bufferSize = 65_536) }
                             db21File = out
                         }
                         name == "collection.anki2" -> {
                             val out = File(tempDir, "collection.anki2")
-                            out.outputStream().use { zis.copyTo(it) }
+                            out.outputStream().use { zis.copyTo(it, bufferSize = 65_536) }
                             db2File = out
                         }
-                        name == "collection.anki21b" -> {
-                            has21b = true
-                        }
                         name == "media" -> {
-                            mediaJsonStr = zis.readBytes().toString(Charsets.UTF_8)
+                            val out = File(tempDir, "media_raw")
+                            out.outputStream().use { zis.copyTo(it, bufferSize = 65_536) }
+                            mediaRawFile = out
                         }
                         name.all { it.isDigit() } && name.isNotEmpty() -> {
                             val out = File(tempDir, "media_$name")
-                            out.outputStream().use { zis.copyTo(it) }
+                            out.outputStream().use { zis.copyTo(it, bufferSize = 65_536) }
                             numberedMediaFiles[name] = out
                         }
                     }
@@ -370,28 +378,25 @@ class ApkgPackageManager(
                 }
             }
 
-            val chosenDb = listOfNotNull(db21File, db2File).firstOrNull { it.exists() && it.length() > 16_384L }
+            val chosenDb = listOfNotNull(db21bFile, db21File, db2File)
+                .firstOrNull { it.exists() && it.length() > 16_384L }
+                ?: db21bFile?.takeIf { it.exists() && it.length() > 0L }
                 ?: db21File?.takeIf { it.exists() && it.length() > 0L }
                 ?: db2File?.takeIf { it.exists() && it.length() > 0L }
-                ?: if (has21b) {
-                    throw IllegalArgumentException(
-                        "This .apkg uses Anki's newer compressed collection.anki21b format. In Anki Desktop or AnkiDroid, export with 'Support older Anki versions' enabled."
-                    )
-                } else {
-                    throw IllegalArgumentException("Invalid .apkg package: missing Anki collection database.")
-                }
+                ?: throw IllegalArgumentException("Invalid .apkg package: missing Anki collection database.")
 
-            val mediaIndexToOriginalName = runCatching {
-                json.parseToJsonElement(mediaJsonStr).jsonObject.mapValues { it.value.jsonPrimitive.content }
-            }.getOrDefault(emptyMap())
+            val mediaIndexToOriginalName = mediaRawFile
+                ?.let { parseMediaMap(it, tempDir) }
+                ?: emptyMap()
 
             val originalNameToStoredFile = mutableMapOf<String, String>()
             if (imageStorage != null) {
                 mediaIndexToOriginalName.forEach { (idxKey, origName) ->
-                    val mediaFile = numberedMediaFiles[idxKey]
-                    if (mediaFile != null && mediaFile.exists()) {
+                    val rawMediaFile = numberedMediaFiles[idxKey]
+                    if (rawMediaFile != null && rawMediaFile.exists()) {
                         runCatching {
-                            val uri = android.net.Uri.fromFile(mediaFile)
+                            val actualMediaFile = decompressZstdIfNeeded(rawMediaFile, tempDir)
+                            val uri = android.net.Uri.fromFile(actualMediaFile)
                             val savedName = imageStorage.saveFromUri(uri)
                             originalNameToStoredFile[origName] = savedName
                         }
@@ -434,6 +439,19 @@ class ApkgPackageManager(
                         db.rawQuery("SELECT id, name FROM decks", null).use { c ->
                             while (c.moveToNext()) {
                                 deckNames[c.getLong(0)] = c.getString(1).replace("\u001f", "::")
+                            }
+                        }
+                    }
+                }
+                if (clozeModelIds.isEmpty()) {
+                    runCatching {
+                        db.rawQuery("SELECT id, name FROM notetypes", null).use { c ->
+                            while (c.moveToNext()) {
+                                val nid = c.getLong(0)
+                                val nName = c.getString(1).orEmpty()
+                                if (nName.contains("cloze", ignoreCase = true)) {
+                                    clozeModelIds.add(nid)
+                                }
                             }
                         }
                     }
@@ -593,35 +611,36 @@ class ApkgPackageManager(
     ): Int {
         val tempDir = File(cacheDir, "rush_apkg_media_${UUID.randomUUID()}").apply { mkdirs() }
         try {
-            var mediaJsonStr = "{}"
+            var mediaRawFile: File? = null
             val numberedMedia = mutableMapOf<String, File>()
             ZipInputStream(inputStream).use { zis ->
                 var entry = zis.nextEntry
                 while (entry != null) {
                     val name = entry.name
                     if (name == "media") {
-                        mediaJsonStr = zis.readBytes().toString(Charsets.UTF_8)
+                        val out = File(tempDir, "media_raw")
+                        out.outputStream().use { zis.copyTo(it, bufferSize = 65_536) }
+                        mediaRawFile = out
                     } else if (name.isNotEmpty() && name.all { it.isDigit() }) {
                         val out = File(tempDir, "m_$name")
-                        out.outputStream().use { zis.copyTo(it) }
+                        out.outputStream().use { zis.copyTo(it, bufferSize = 65_536) }
                         numberedMedia[name] = out
                     }
                     zis.closeEntry()
                     entry = zis.nextEntry
                 }
             }
-            val map = runCatching {
-                json.parseToJsonElement(mediaJsonStr).jsonObject.mapValues { it.value.jsonPrimitive.content }
-            }.getOrDefault(emptyMap())
+            val map = mediaRawFile?.let { parseMediaMap(it, tempDir) } ?: emptyMap()
             var restored = 0
             map.forEach { (idxKey, origName) ->
-                val src = numberedMedia[idxKey] ?: return@forEach
+                val rawSrc = numberedMedia[idxKey] ?: return@forEach
                 if (origName.isBlank() || origName.contains("..") || origName.contains("/") || origName.contains("\\")) {
                     return@forEach
                 }
                 val dest = imageStorage.getFile(origName)
                 if (!dest.exists() || dest.length() == 0L) {
-                    src.copyTo(dest, overwrite = true)
+                    val actualSrc = decompressZstdIfNeeded(rawSrc, tempDir)
+                    actualSrc.copyTo(dest, overwrite = true)
                     restored++
                 }
             }
@@ -639,24 +658,31 @@ class ApkgPackageManager(
         try {
             var db2File: File? = null
             var db21File: File? = null
-            var has21b = false
+            var db21bFile: File? = null
             var embeddedMetaJson: String? = null
 
             ZipInputStream(inputStream).use { zis ->
                 var entry = zis.nextEntry
                 while (entry != null) {
                     when (entry.name) {
+                        "collection.anki21b" -> {
+                            val compressed = File(tempDir, "collection.anki21b.zst")
+                            compressed.outputStream().use { zis.copyTo(it, bufferSize = 65_536) }
+                            val decompressed = File(tempDir, "collection.anki21b.sqlite")
+                            decompressZstdToFile(compressed, decompressed)
+                            compressed.delete()
+                            db21bFile = decompressed
+                        }
                         "collection.anki21" -> {
                             val out = File(tempDir, "collection.anki21")
-                            out.outputStream().use { zis.copyTo(it) }
+                            out.outputStream().use { zis.copyTo(it, bufferSize = 65_536) }
                             db21File = out
                         }
                         "collection.anki2" -> {
                             val out = File(tempDir, "collection.anki2")
-                            out.outputStream().use { zis.copyTo(it) }
+                            out.outputStream().use { zis.copyTo(it, bufferSize = 65_536) }
                             db2File = out
                         }
-                        "collection.anki21b" -> has21b = true
                         "rush_sync_meta.json" -> {
                             embeddedMetaJson = zis.readBytes().toString(Charsets.UTF_8)
                         }
@@ -666,16 +692,12 @@ class ApkgPackageManager(
                 }
             }
 
-            val chosenDb = listOfNotNull(db21File, db2File).firstOrNull { it.exists() && it.length() > 16_384L }
+            val chosenDb = listOfNotNull(db21bFile, db21File, db2File)
+                .firstOrNull { it.exists() && it.length() > 16_384L }
+                ?: db21bFile?.takeIf { it.exists() && it.length() > 0L }
                 ?: db21File?.takeIf { it.exists() && it.length() > 0L }
                 ?: db2File?.takeIf { it.exists() && it.length() > 0L }
-                ?: if (has21b) {
-                    throw IllegalArgumentException(
-                        "This .apkg uses Anki's newer compressed collection.anki21b format."
-                    )
-                } else {
-                    throw IllegalArgumentException("Invalid .apkg package: missing Anki collection database.")
-                }
+                ?: throw IllegalArgumentException("Invalid .apkg package: missing Anki collection database.")
 
             var deckCount = 0
             var cardCount = 0
@@ -684,14 +706,26 @@ class ApkgPackageManager(
 
             val db = SQLiteDatabase.openDatabase(chosenDb.path, null, SQLiteDatabase.OPEN_READONLY)
             try {
-                db.rawQuery("SELECT crt, decks FROM col LIMIT 1", null).use { c ->
-                    if (c.moveToFirst()) {
-                        colCrtMs = c.getLong(0) * 1000L
-                        val decksStr = c.getString(1)
-                        val obj = json.parseToJsonElement(decksStr).jsonObject
-                        deckCount = obj.keys.count { it != "1" }.coerceAtLeast(1)
+                runCatching {
+                    db.rawQuery("SELECT crt, decks FROM col LIMIT 1", null).use { c ->
+                        if (c.moveToFirst()) {
+                            colCrtMs = c.getLong(0) * 1000L
+                            val decksStr = c.getString(1).orEmpty()
+                            if (decksStr.isNotBlank()) {
+                                val obj = json.parseToJsonElement(decksStr).jsonObject
+                                deckCount = obj.keys.count { it != "1" }
+                            }
+                        }
                     }
                 }
+                if (deckCount == 0) {
+                    runCatching {
+                        db.rawQuery("SELECT COUNT(*) FROM decks WHERE id != 1", null).use { c ->
+                            if (c.moveToFirst()) deckCount = c.getInt(0)
+                        }
+                    }
+                }
+                deckCount = deckCount.coerceAtLeast(1)
                 db.rawQuery("SELECT COUNT(*) FROM notes", null).use { c ->
                     if (c.moveToFirst()) cardCount = c.getInt(0)
                 }
@@ -713,6 +747,121 @@ class ApkgPackageManager(
             )
         } finally {
             tempDir.deleteRecursively()
+        }
+    }
+
+    companion object {
+        private val ZSTD_MAGIC = byteArrayOf(0x28, 0xB5.toByte(), 0x2F, 0xFD.toByte())
+
+        fun isZstdCompressed(file: File): Boolean {
+            if (!file.exists() || file.length() < 4L) return false
+            val header = ByteArray(4)
+            file.inputStream().use { fis ->
+                val read = fis.read(header)
+                if (read < 4) return false
+            }
+            return header.contentEquals(ZSTD_MAGIC)
+        }
+
+        fun decompressZstdToFile(src: File, dest: File) {
+            ZstdInputStream(src.inputStream().buffered(65_536)).use { zis ->
+                dest.outputStream().buffered(65_536).use { fos ->
+                    zis.copyTo(fos, bufferSize = 65_536)
+                }
+            }
+        }
+
+        fun decompressZstdIfNeeded(file: File, tempDir: File): File {
+            if (!isZstdCompressed(file)) return file
+            val out = File(tempDir, "${file.name}.unzst")
+            decompressZstdToFile(file, out)
+            return out
+        }
+
+        fun parseMediaMap(mediaRawFile: File, tempDir: File): Map<String, String> {
+            val actual = decompressZstdIfNeeded(mediaRawFile, tempDir)
+            if (!actual.exists() || actual.length() == 0L) return emptyMap()
+            val bytes = actual.readBytes()
+            val trimmedStart = bytes.firstOrNull { !it.toInt().toChar().isWhitespace() }?.toInt()?.toChar()
+            if (trimmedStart == '{') {
+                return runCatching {
+                    val text = bytes.toString(Charsets.UTF_8)
+                    Json { ignoreUnknownKeys = true }
+                        .parseToJsonElement(text)
+                        .jsonObject
+                        .mapValues { it.value.jsonPrimitive.content }
+                }.getOrDefault(emptyMap())
+            }
+            return parseProtobufMediaEntries(bytes)
+        }
+
+        fun parseProtobufMediaEntries(bytes: ByteArray): Map<String, String> {
+            val result = linkedMapOf<String, String>()
+            var pos = 0
+            var index = 0
+            while (pos < bytes.size) {
+                val (tag, nextPos) = readVarint(bytes, pos) ?: break
+                pos = nextPos
+                val fieldNum = (tag ushr 3).toInt()
+                val wireType = (tag and 0x7L).toInt()
+                if (fieldNum == 1 && wireType == 2) {
+                    val (len, bodyStart) = readVarint(bytes, pos) ?: break
+                    val bodyEnd = (bodyStart + len.toInt()).coerceAtMost(bytes.size)
+                    val entryName = parseProtobufMediaEntryName(bytes, bodyStart, bodyEnd)
+                    if (entryName != null) {
+                        result[index.toString()] = entryName
+                    }
+                    index++
+                    pos = bodyEnd
+                } else {
+                    pos = skipProtobufField(bytes, pos, wireType) ?: break
+                }
+            }
+            return result
+        }
+
+        private fun parseProtobufMediaEntryName(bytes: ByteArray, start: Int, end: Int): String? {
+            var pos = start
+            while (pos < end) {
+                val (tag, nextPos) = readVarint(bytes, pos) ?: return null
+                pos = nextPos
+                val fieldNum = (tag ushr 3).toInt()
+                val wireType = (tag and 0x7L).toInt()
+                if (fieldNum == 1 && wireType == 2) {
+                    val (len, strStart) = readVarint(bytes, pos) ?: return null
+                    val strEnd = (strStart + len.toInt()).coerceAtMost(end)
+                    return String(bytes, strStart, strEnd - strStart, Charsets.UTF_8)
+                } else {
+                    pos = skipProtobufField(bytes, pos, wireType, end) ?: return null
+                }
+            }
+            return null
+        }
+
+        private fun readVarint(bytes: ByteArray, start: Int): Pair<Long, Int>? {
+            var pos = start
+            var value = 0L
+            var shift = 0
+            while (pos < bytes.size && shift < 64) {
+                val b = bytes[pos++].toInt() and 0xFF
+                value = value or ((b and 0x7F).toLong() shl shift)
+                if ((b and 0x80) == 0) return value to pos
+                shift += 7
+            }
+            return null
+        }
+
+        private fun skipProtobufField(bytes: ByteArray, start: Int, wireType: Int, limit: Int = bytes.size): Int? {
+            return when (wireType) {
+                0 -> readVarint(bytes, start)?.second
+                1 -> (start + 8).takeIf { it <= limit }
+                2 -> {
+                    val (len, bodyStart) = readVarint(bytes, start) ?: return null
+                    (bodyStart + len.toInt()).takeIf { it <= limit }
+                }
+                5 -> (start + 4).takeIf { it <= limit }
+                else -> null
+            }
         }
     }
 

@@ -79,8 +79,10 @@ dependencies {
     implementation(libs.okhttp)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.kotlinx.coroutines.android)
+    implementation("com.github.luben:zstd-jni:1.5.6-6@aar")
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
+    testImplementation("com.github.luben:zstd-jni:1.5.6-6")
     debugImplementation(libs.androidx.ui.tooling)
 }
