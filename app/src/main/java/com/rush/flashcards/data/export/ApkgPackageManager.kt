@@ -519,12 +519,6 @@ class ApkgPackageManager(
                         val rawFront = parts.getOrNull(0).orEmpty()
                         val rawBack = parts.getOrNull(1).orEmpty()
 
-                        if (has21b && rawFront.contains("Please update to the latest Anki version", ignoreCase = true)) {
-                            throw IllegalArgumentException(
-                                "This .apkg uses Anki's newer compressed collection.anki21b format. Re-export from Anki with 'Support older Anki versions' enabled."
-                            )
-                        }
-
                         val frontImgs = extractImgTags(rawFront).mapNotNull { originalNameToStoredFile[it] }
                         val backImgs = extractImgTags(rawBack).mapNotNull { originalNameToStoredFile[it] }
 
