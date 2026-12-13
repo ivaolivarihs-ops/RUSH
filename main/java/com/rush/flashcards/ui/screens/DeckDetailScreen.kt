@@ -576,7 +576,7 @@ fun DeckDetailScreen(
                             onToggleFavorite = { onToggleDeckFavorite(sub.deck.id, sub.deck.isFavorite) },
                             onEditDeck = { renamingDeckTarget = sub.deck.id to sub.deck.title },
                             onMoveDeck = { movingSubdeckId = sub.deck.id },
-                            onDeleteDeck = { deletingDeckTarget = Triple(sub.deck.id, sub.deck.title, subStats.childDeckCount > 0) }
+                            onDeleteDeck = { deletingDeckTarget = Triple(sub.deck.id, sub.deck.title, sub.subdeckCount > 0) }
                         )
                     }
                 }

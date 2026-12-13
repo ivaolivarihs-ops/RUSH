@@ -211,7 +211,7 @@ object AnalyticsEngine {
         }
         val scopedCards = cards.filter { it.deckId in scopeIds }
         val scopedHistory = history.filter { it.deckId in scopeIds }
-        val historyByCard = scopedHistory.groupBy { it.cardId }
+        val scopedHistoryByCard = scopedHistory.groupBy { it.cardId }
 
         val avgStability = if (scopedCards.isNotEmpty()) {
             scopedCards.map { it.stability }.average()
@@ -219,7 +219,7 @@ object AnalyticsEngine {
 
         val challenging = scopedCards
             .map { c ->
-                val cardHist = historyByCard[c.id].orEmpty()
+                val cardHist = scopedHistoryByCard[c.id].orEmpty()
                 val fails = cardHist.count { it.rating == ReviewRating.AGAIN }.coerceAtLeast(c.lapses)
                 CardChallengeItem(
                     card = c,

@@ -331,26 +331,36 @@ object DeckOrganizer {
     ): Map<String, DeckWithStats> {
         val categoriesById = allCategories.associateBy { it.id }
         val aggByDeck = aggregates.associateBy { it.deckId }
-        val directChildCountByParent = allDecks.groupingBy { it.parentDeckId }.eachCount()
+        val childrenByParent = allDecks.groupBy { it.parentDeckId }
+        val memo = HashMap<String, Triple<Int, Int, Int>>(allDecks.size)
+        val visiting = HashSet<String>()
+
+        fun rollup(deckId: String): Triple<Int, Int, Int> {
+            memo[deckId]?.let { return it }
+            if (!visiting.add(deckId)) return Triple(0, 0, 0)
+            val own = aggByDeck[deckId]
+            var total = own?.totalCount ?: 0
+            var known = own?.knownCount ?: 0
+            var difficult = own?.difficultCount ?: 0
+            childrenByParent[deckId]?.forEach { child ->
+                val (ct, ck, cd) = rollup(child.id)
+                total += ct
+                known += ck
+                difficult += cd
+            }
+            visiting.remove(deckId)
+            return Triple(total, known, difficult).also { memo[deckId] = it }
+        }
 
         return allDecks.associate { deck ->
-            val scopeIds = collectDescendantDeckIds(deck.id, allDecks)
-            var total = 0
-            var known = 0
-            var difficult = 0
-            for (did in scopeIds) {
-                val agg = aggByDeck[did] ?: continue
-                total += agg.totalCount
-                known += agg.knownCount
-                difficult += agg.difficultCount
-            }
+            val (total, known, difficult) = rollup(deck.id)
             deck.id to DeckWithStats(
                 deck = deck,
                 totalCards = total,
                 knownCards = known,
                 difficultCards = difficult,
                 categoryName = deck.categoryId?.let { categoriesById[it]?.name },
-                subdeckCount = directChildCountByParent[deck.id] ?: 0
+                subdeckCount = childrenByParent[deck.id]?.size ?: 0
             )
         }
     }

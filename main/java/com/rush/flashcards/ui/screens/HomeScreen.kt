@@ -144,7 +144,7 @@ fun HomeScreen(
                 }
             }
         } else {
-            items(gridRows.size) { rowIdx ->
+            items(count = gridRows.size, key = { rowIdx -> gridRows[rowIdx].joinToString("_") { it.deck.id } }) { rowIdx ->
                 val rowItems = gridRows[rowIdx]
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
