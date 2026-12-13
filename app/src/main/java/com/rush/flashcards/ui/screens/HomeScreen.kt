@@ -3,9 +3,11 @@ package com.rush.flashcards.ui.screens
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -15,9 +17,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import com.rush.flashcards.data.local.dao.DeckEntity
 import com.rush.flashcards.data.local.dao.DeckWithStats
+import com.rush.flashcards.domain.DeckOrganizer
 import com.rush.flashcards.ui.components.MainDeckGridTile
 import com.rush.flashcards.ui.components.StudyHeatmap
 import java.time.LocalDate
@@ -37,10 +42,17 @@ fun HomeScreen(
     onNavigateImport: () -> Unit,
     onNavigateCreate: () -> Unit,
     onNavigateExport: () -> Unit,
-    onReorderDecks: (List<String>) -> Unit = {}
+    onReorderDecks: (List<String>) -> Unit = {},
+    allDecks: List<DeckWithStats> = topLevelDecks,
+    onMoveDecks: (List<String>, String?) -> Unit = { _, _ -> },
+    onDeleteDecksBatch: (List<String>) -> Unit = {}
 ) {
     var editingDeck by remember { mutableStateOf<DeckWithStats?>(null) }
     var deletingDeck by remember { mutableStateOf<DeckWithStats?>(null) }
+    var selectedDeckIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val isDeckSelectionMode = selectedDeckIds.isNotEmpty()
+    var showBulkMoveDialog by remember { mutableStateOf(false) }
+    var showBulkDeleteDialog by remember { mutableStateOf(false) }
 
     var localOrderedDecks by remember(topLevelDecks) { mutableStateOf(topLevelDecks) }
     var draggingDeckId by remember { mutableStateOf<String?>(null) }
@@ -48,11 +60,46 @@ fun HomeScreen(
     var dragOffsetY by remember { mutableFloatStateOf(0f) }
     val gridRows = remember(localOrderedDecks) { localOrderedDecks.chunked(2) }
 
-    LazyColumn(
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-        modifier = Modifier.fillMaxSize()
-    ) {
+    Column(modifier = Modifier.fillMaxSize()) {
+        if (isDeckSelectionMode) {
+            Surface(
+                tonalElevation = 3.dp,
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = { selectedDeckIds = emptySet() }) {
+                            Icon(Icons.Filled.Close, contentDescription = "Cancel Selection")
+                        }
+                        Text(
+                            "${selectedDeckIds.size} selected",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = { showBulkMoveDialog = true }) {
+                            Icon(Icons.Filled.DriveFileMove, contentDescription = "Move Selected")
+                        }
+                        IconButton(onClick = { showBulkDeleteDialog = true }) {
+                            Icon(Icons.Filled.Delete, contentDescription = "Delete Selected", tint = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                }
+            }
+        }
+        LazyColumn(
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+            modifier = Modifier.weight(1f).fillMaxWidth()
+        ) {
         item {
             StudyHeatmap(
                 dailyCounts = heatmapCounts,
@@ -169,7 +216,8 @@ fun HomeScreen(
                                         Modifier.border(2.dp, MaterialTheme.colorScheme.primary, MaterialTheme.shapes.medium)
                                     } else Modifier
                                 )
-                                .pointerInput(item.deck.id, localOrderedDecks.size) {
+                                .pointerInput(item.deck.id, localOrderedDecks.size, isDeckSelectionMode) {
+                                    if (isDeckSelectionMode) return@pointerInput
                                     detectDragGesturesAfterLongPress(
                                         onDragStart = {
                                             draggingDeckId = item.deck.id
@@ -219,12 +267,24 @@ fun HomeScreen(
                                     )
                                 }
                         ) {
+                            val isSelected = item.deck.id in selectedDeckIds
                             MainDeckGridTile(
                                 item = item,
-                                onOpenDeck = { onOpenDeck(item.deck.id) },
+                                onOpenDeck = {
+                                    if (isDeckSelectionMode) {
+                                        selectedDeckIds = if (isSelected) selectedDeckIds - item.deck.id else selectedDeckIds + item.deck.id
+                                    } else {
+                                        onOpenDeck(item.deck.id)
+                                    }
+                                },
                                 onToggleFavorite = { onToggleDeckFavorite(item.deck.id, item.deck.isFavorite) },
                                 onEditDeck = { editingDeck = item },
                                 onDeleteDeck = { deletingDeck = item },
+                                isSelectionMode = isDeckSelectionMode,
+                                isSelected = isSelected,
+                                onLongPress = {
+                                    selectedDeckIds = if (isSelected) selectedDeckIds - item.deck.id else selectedDeckIds + item.deck.id
+                                },
                                 modifier = Modifier.fillMaxWidth()
                             )
                         }
@@ -295,5 +355,112 @@ fun HomeScreen(
                 TextButton(onClick = { deletingDeck = null }) { Text("Cancel") }
             }
         )
+    }
+
+    if (showBulkMoveDialog && selectedDeckIds.isNotEmpty()) {
+        val allEntities = remember(allDecks, topLevelDecks) {
+            (if (allDecks.isNotEmpty()) allDecks else topLevelDecks).map { it.deck }.distinctBy { it.id }
+        }
+        var searchQuery by remember { mutableStateOf("") }
+        var targetParentId by remember { mutableStateOf<String?>(null) }
+        var hasPickedTarget by remember { mutableStateOf(false) }
+        val validDestinations = remember(selectedDeckIds, allEntities, searchQuery) {
+            val q = searchQuery.trim().lowercase()
+            allEntities.filter { candidate ->
+                candidate.id !in selectedDeckIds &&
+                    selectedDeckIds.none { selId -> DeckOrganizer.wouldCreateCycle(selId, candidate.id, allEntities) }
+            }.map { candidate ->
+                candidate to DeckOrganizer.buildDeckPathLabel(candidate.id, allEntities)
+            }.filter { (_, path) ->
+                q.isBlank() || path.lowercase().contains(q)
+            }.sortedBy { it.second.lowercase() }
+        }
+        AlertDialog(
+            onDismissRequest = { showBulkMoveDialog = false },
+            title = { Text("Move ${selectedDeckIds.size} Deck(s)") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        label = { Text("Search destination deck") },
+                        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState())
+                    ) {
+                        if (searchQuery.isBlank() || "top-level home".contains(searchQuery.trim().lowercase())) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { targetParentId = null; hasPickedTarget = true }
+                                    .padding(vertical = 4.dp)
+                            ) {
+                                RadioButton(
+                                    selected = hasPickedTarget && targetParentId == null,
+                                    onClick = { targetParentId = null; hasPickedTarget = true }
+                                )
+                                Text("Top-level (Home)", style = MaterialTheme.typography.bodyMedium)
+                            }
+                        }
+                        validDestinations.forEach { (candidate, path) ->
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { targetParentId = candidate.id; hasPickedTarget = true }
+                                    .padding(vertical = 4.dp)
+                            ) {
+                                RadioButton(
+                                    selected = hasPickedTarget && targetParentId == candidate.id,
+                                    onClick = { targetParentId = candidate.id; hasPickedTarget = true }
+                                )
+                                Text(path, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = hasPickedTarget,
+                    onClick = {
+                        onMoveDecks(selectedDeckIds.toList(), targetParentId)
+                        showBulkMoveDialog = false
+                        selectedDeckIds = emptySet()
+                    }
+                ) { Text("Move") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBulkMoveDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showBulkDeleteDialog && selectedDeckIds.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { showBulkDeleteDialog = false },
+            title = { Text("Delete ${selectedDeckIds.size} Deck(s)?") },
+            text = {
+                Text("Selected decks, their subdecks, and their flashcards will be moved to Trash. You can undo or restore them from Trash.")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onDeleteDecksBatch(selectedDeckIds.toList())
+                        showBulkDeleteDialog = false
+                        selectedDeckIds = emptySet()
+                    }
+                ) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBulkDeleteDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
     }
 }

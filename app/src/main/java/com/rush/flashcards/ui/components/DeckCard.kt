@@ -1,6 +1,8 @@
 package com.rush.flashcards.ui.components
 
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.border
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -18,6 +20,7 @@ import androidx.compose.ui.unit.dp
 import com.rush.flashcards.data.local.dao.DeckWithStats
 import com.rush.flashcards.domain.DeckOrganizer
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun DeckCard(
     item: DeckWithStats,
@@ -27,15 +30,32 @@ fun DeckCard(
     onEditDeck: (() -> Unit)? = null,
     onMoveDeck: (() -> Unit)? = null,
     onDeleteDeck: (() -> Unit)? = null,
+    isSelectionMode: Boolean = false,
+    isSelected: Boolean = false,
+    onLongPress: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val progress = DeckOrganizer.completionPercent(item.totalCards, item.knownCards)
     var menuExpanded by remember { mutableStateOf(false) }
 
     ElevatedCard(
+        colors = CardDefaults.elevatedCardColors(
+            containerColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+            else MaterialTheme.colorScheme.surface
+        ),
         modifier = modifier
             .fillMaxWidth()
-            .clickable(onClick = onOpenDeck)
+            .then(
+                if (isSelected) {
+                    Modifier.border(1.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(12.dp))
+                } else Modifier
+            )
+            .combinedClickable(
+                onClick = {
+                    if (isSelectionMode) onLongPress?.invoke() else onOpenDeck()
+                },
+                onLongClick = onLongPress
+            )
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -44,6 +64,12 @@ fun DeckCard(
                 .fillMaxWidth()
                 .padding(horizontal = 14.dp, vertical = 12.dp)
         ) {
+            if (isSelectionMode) {
+                Checkbox(
+                    checked = isSelected,
+                    onCheckedChange = { onLongPress?.invoke() }
+                )
+            }
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier.size(48.dp)
@@ -161,6 +187,7 @@ fun DeckCard(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun MainDeckGridTile(
     item: DeckWithStats,
@@ -169,15 +196,32 @@ fun MainDeckGridTile(
     onToggleFavorite: () -> Unit,
     onEditDeck: (() -> Unit)? = null,
     onDeleteDeck: (() -> Unit)? = null,
+    isSelectionMode: Boolean = false,
+    isSelected: Boolean = false,
+    onLongPress: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val progress = DeckOrganizer.completionPercent(item.totalCards, item.knownCards)
     var menuExpanded by remember { mutableStateOf(false) }
 
     ElevatedCard(
+        colors = CardDefaults.elevatedCardColors(
+            containerColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+            else MaterialTheme.colorScheme.surface
+        ),
         modifier = modifier
             .heightIn(min = 128.dp)
-            .clickable(onClick = onOpenDeck)
+            .then(
+                if (isSelected) {
+                    Modifier.border(1.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(12.dp))
+                } else Modifier
+            )
+            .combinedClickable(
+                onClick = {
+                    if (isSelectionMode) onLongPress?.invoke() else onOpenDeck()
+                },
+                onLongClick = onLongPress
+            )
     ) {
         Column(
             verticalArrangement = Arrangement.SpaceBetween,
@@ -190,25 +234,34 @@ fun MainDeckGridTile(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                if (item.deck.isMainDeck || item.subdeckCount > 0) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.secondaryContainer,
-                        shape = RoundedCornerShape(6.dp)
-                    ) {
-                        Text(
-                            text = "${item.subdeckCount} Subdeck${if (item.subdeckCount == 1) "" else "s"}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (isSelectionMode) {
+                        Checkbox(
+                            checked = isSelected,
+                            onCheckedChange = { onLongPress?.invoke() },
+                            modifier = Modifier.size(24.dp)
                         )
                     }
-                } else {
-                    Icon(
-                        imageVector = Icons.Filled.Folder,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(18.dp)
-                    )
+                    if (item.deck.isMainDeck || item.subdeckCount > 0) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            shape = RoundedCornerShape(6.dp)
+                        ) {
+                            Text(
+                                text = "${item.subdeckCount} Subdeck${if (item.subdeckCount == 1) "" else "s"}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    } else {
+                        Icon(
+                            imageVector = Icons.Filled.Folder,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {

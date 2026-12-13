@@ -319,6 +319,56 @@ class RushRepository(
         return true
     }
 
+    suspend fun moveDecksToParent(deckIds: List<String>, newParentDeckId: String?): Int {
+        val distinctIds = deckIds.distinct()
+        if (distinctIds.isEmpty()) return 0
+        val allDecks = deckDao.getAllOnce()
+        val validIds = distinctIds.filter { id ->
+            id != newParentDeckId && !DeckOrganizer.wouldCreateCycle(id, newParentDeckId, allDecks)
+        }
+        if (validIds.isEmpty()) return 0
+        val now = System.currentTimeMillis()
+        db.withTransaction {
+            validIds.forEach { id ->
+                deckDao.setParentDeck(id, newParentDeckId, now)
+            }
+        }
+        notifyMutated()
+        return validIds.size
+    }
+
+    suspend fun softDeleteDecks(deckIds: List<String>): Long {
+        val distinctIds = deckIds.distinct()
+        val now = System.currentTimeMillis()
+        if (distinctIds.isEmpty()) return now
+        db.withTransaction {
+            val allDecks = deckDao.getAllOnce()
+            val allScopeIds = LinkedHashSet<String>()
+            distinctIds.forEach { rootId ->
+                allScopeIds.addAll(DeckOrganizer.collectDescendantDeckIds(rootId, allDecks))
+            }
+            allScopeIds.forEach { id ->
+                deckDao.setDeletedAt(id, now)
+                cardDao.setDeletedAtForDeck(id, now)
+            }
+        }
+        notifyMutated()
+        return now
+    }
+
+    suspend fun softDeleteCardsBatch(cardIds: List<String>): Long {
+        val distinctIds = cardIds.distinct()
+        val now = System.currentTimeMillis()
+        if (distinctIds.isEmpty()) return now
+        db.withTransaction {
+            distinctIds.chunked(500).forEach { chunk ->
+                cardDao.softDeleteCards(chunk, now)
+            }
+        }
+        notifyMutated()
+        return now
+    }
+
     suspend fun saveImportedStudySet(
         studySet: ImportedStudySet,
         customTitle: String? = null,
