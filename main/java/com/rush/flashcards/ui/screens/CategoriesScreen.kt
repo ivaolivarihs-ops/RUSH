@@ -1,6 +1,7 @@
 package com.rush.flashcards.ui.screens
 
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -9,6 +10,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -20,6 +22,7 @@ import com.rush.flashcards.data.local.dao.DeckWithStats
 import com.rush.flashcards.data.local.entity.CategoryEntity
 import com.rush.flashcards.ui.components.DeckCard
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun CategoriesScreen(
     categories: List<CategoryEntity>,
@@ -35,8 +38,11 @@ fun CategoriesScreen(
 ) {
     var showCreate by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<CategoryEntity?>(null) }
+    var deleteTarget by remember { mutableStateOf<CategoryEntity?>(null) }
+    var menuCategoryId by remember { mutableStateOf<String?>(null) }
     var searchInput by remember { mutableStateOf("") }
     var debouncedQuery by remember { mutableStateOf("") }
+
     LaunchedEffect(searchInput) {
         delay(200)
         debouncedQuery = searchInput.trim()
@@ -65,7 +71,28 @@ fun CategoriesScreen(
                         Text("← All Major Categories")
                     }
                     Spacer(Modifier.height(8.dp))
-                    Text(activeCat?.name ?: "Category", style = MaterialTheme.typography.titleLarge)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            activeCat?.name ?: "Category",
+                            style = MaterialTheme.typography.titleLarge,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (activeCat != null) {
+                            IconButton(onClick = { renameTarget = activeCat }) {
+                                Icon(Icons.Filled.Edit, contentDescription = "Rename Category")
+                            }
+                            IconButton(onClick = { deleteTarget = activeCat }) {
+                                Icon(
+                                    Icons.Filled.Delete,
+                                    contentDescription = "Delete Category",
+                                    tint = MaterialTheme.colorScheme.error
+                                )
+                            }
+                        }
+                    }
                 }
                 items(selectedCategoryDecks, key = { it.deck.id }) { deck ->
                     DeckCard(
@@ -88,20 +115,51 @@ fun CategoriesScreen(
                 }
                 items(visibleCategories, key = { it.id }) { cat ->
                     ElevatedCard(
-                        modifier = Modifier.fillMaxWidth().clickable { onSelectCategory(cat.id) }
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .combinedClickable(
+                                onClick = { onSelectCategory(cat.id) },
+                                onLongClick = { menuCategoryId = cat.id }
+                            )
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(16.dp).fillMaxWidth()
+                            modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 12.dp, end = 8.dp).fillMaxWidth()
                         ) {
                             Icon(Icons.Filled.Folder, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                             Spacer(Modifier.width(12.dp))
                             Text(cat.name, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                            IconButton(onClick = { renameTarget = cat }) {
-                                Icon(Icons.Filled.Edit, contentDescription = "Rename")
-                            }
-                            IconButton(onClick = { onDeleteCategory(cat) }) {
-                                Icon(Icons.Filled.Delete, contentDescription = "Delete")
+                            Box {
+                                IconButton(onClick = { menuCategoryId = cat.id }) {
+                                    Icon(Icons.Filled.MoreVert, contentDescription = "Category Options")
+                                }
+                                DropdownMenu(
+                                    expanded = menuCategoryId == cat.id,
+                                    onDismissRequest = { menuCategoryId = null }
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text("Rename Category") },
+                                        leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null) },
+                                        onClick = {
+                                            menuCategoryId = null
+                                            renameTarget = cat
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Delete Category", color = MaterialTheme.colorScheme.error) },
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.Filled.Delete,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.error
+                                            )
+                                        },
+                                        onClick = {
+                                            menuCategoryId = null
+                                            deleteTarget = cat
+                                        }
+                                    )
+                                }
                             }
                         }
                     }
@@ -133,6 +191,32 @@ fun CategoriesScreen(
                 TextButton(onClick = { onRenameCategory(target.id, newName); renameTarget = null }) { Text("Save") }
             },
             dismissButton = { TextButton(onClick = { renameTarget = null }) { Text("Cancel") } }
+        )
+    }
+
+    deleteTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deleteTarget = null },
+            title = { Text("Delete Category?") },
+            text = {
+                Text(
+                    "Delete \"${target.name}\"? Your decks, subdecks, flashcards, and review history will NOT be deleted — any decks in this category will remain intact with no category assigned."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onDeleteCategory(target)
+                        deleteTarget = null
+                    },
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteTarget = null }) { Text("Cancel") }
+            }
         )
     }
 }

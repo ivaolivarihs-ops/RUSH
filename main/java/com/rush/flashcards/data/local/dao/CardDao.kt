@@ -33,6 +33,21 @@ interface CardDao {
     @Query("SELECT id, deckId, status, cramDifficulty, dueAt FROM cards WHERE deletedAt IS NULL")
     fun observeStatProjections(): Flow<List<CardStatProjection>>
 
+    @Query("SELECT id, deckId, status, cramDifficulty, dueAt FROM cards WHERE deletedAt IS NULL")
+    suspend fun getStatProjectionsOnce(): List<CardStatProjection>
+
+    @Query("SELECT * FROM cards WHERE deckId = :deckId AND deletedAt IS NULL ORDER BY sortOrder ASC, createdAt ASC LIMIT :limit OFFSET :offset")
+    suspend fun getByDeckPagedOnce(deckId: String, limit: Int, offset: Int): List<CardEntity>
+
+    @Query("SELECT COUNT(*) FROM cards WHERE deckId = :deckId AND deletedAt IS NULL")
+    fun observeCountByDeck(deckId: String): Flow<Int>
+
+    @Query("SELECT COUNT(*) FROM cards WHERE deckId = :deckId AND deletedAt IS NULL")
+    suspend fun getCountByDeckOnce(deckId: String): Int
+
+    @Query("SELECT id FROM cards WHERE deckId = :deckId AND deletedAt IS NULL ORDER BY sortOrder ASC, createdAt ASC")
+    suspend fun getCardIdsByDeckOnce(deckId: String): List<String>
+
     @Query("SELECT COUNT(*) FROM cards WHERE deletedAt IS NULL")
     fun observeTotalCount(): Flow<Int>
 

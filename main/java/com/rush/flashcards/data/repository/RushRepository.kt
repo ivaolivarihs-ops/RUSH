@@ -20,11 +20,17 @@ import com.rush.flashcards.data.local.dao.DeckWithStats
 import com.rush.flashcards.data.local.dao.ReviewHistoryItem
 import com.rush.flashcards.data.local.entity.*
 import com.rush.flashcards.domain.*
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.shareIn
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
@@ -85,6 +91,8 @@ class RushRepository(
         onDataMutated?.invoke()
     }
 
+    private val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
     private val hierarchicalDeckStatsFlow: Flow<Map<String, DeckWithStats>> = combine(
         deckDao.observeAllNonDeletedRaw(),
         cardDao.observeStatProjections(),
@@ -92,8 +100,25 @@ class RushRepository(
     ) { allDecks, projections, allCategories ->
         DeckOrganizer.computeHierarchicalDeckStatsFromProjections(allDecks, projections, allCategories)
     }
+        .flowOn(Dispatchers.Default)
+        .distinctUntilChanged()
+        .shareIn(repoScope, SharingStarted.WhileSubscribed(5000), replay = 1)
 
     fun observeTotalCardCount(): Flow<Int> = cardDao.observeTotalCount()
+
+    fun observeDeckCardCount(deckId: String): Flow<Int> = cardDao.observeCountByDeck(deckId)
+
+    suspend fun getDeckCardCountOnce(deckId: String): Int = withContext(Dispatchers.IO) {
+        cardDao.getCountByDeckOnce(deckId)
+    }
+
+    suspend fun getDeckCardsPage(deckId: String, limit: Int, offset: Int): List<CardEntity> = withContext(Dispatchers.IO) {
+        cardDao.getByDeckPagedOnce(deckId, limit, offset)
+    }
+
+    suspend fun getDeckCardIdsOnce(deckId: String): List<String> = withContext(Dispatchers.IO) {
+        cardDao.getCardIdsByDeckOnce(deckId)
+    }
 
     fun observeDeckModeStats(deckId: String): Flow<DeckModeStats> = combine(
         deckDao.observeAllNonDeletedRaw(),
@@ -101,6 +126,8 @@ class RushRepository(
     ) { allDecks, projections ->
         DeckOrganizer.computeDeckModeStatsFromProjections(deckId, allDecks, projections)
     }
+        .flowOn(Dispatchers.Default)
+        .distinctUntilChanged()
 
     fun observeImagesByDeck(deckId: String): Flow<Map<String, List<CardImageEntity>>> =
         cardImageDao.observeByDeck(deckId).map { list -> list.groupBy { it.cardId } }
@@ -136,10 +163,7 @@ class RushRepository(
         AnalyticsEngine.buildDeckDetailAnalytics(deckId, decks, scopedCards, scopedHistory)
     }
 
-    fun observeAllDecks(): Flow<List<DeckWithStats>> = combine(
-        hierarchicalDeckStatsFlow,
-        deckDao.observeAllNonDeletedRaw()
-    ) { statsMap, _ ->
+    fun observeAllDecks(): Flow<List<DeckWithStats>> = hierarchicalDeckStatsFlow.map { statsMap ->
         statsMap.values
             .filter { !it.deck.isArchived }
             .sortedWith(
@@ -147,12 +171,9 @@ class RushRepository(
                     .thenByDescending { it.deck.isFavorite }
                     .thenByDescending { it.deck.updatedAt }
             )
-    }
+    }.flowOn(Dispatchers.Default)
 
-    fun observeTopLevelDecks(): Flow<List<DeckWithStats>> = combine(
-        hierarchicalDeckStatsFlow,
-        deckDao.observeAllNonDeletedRaw()
-    ) { statsMap, _ ->
+    fun observeTopLevelDecks(): Flow<List<DeckWithStats>> = hierarchicalDeckStatsFlow.map { statsMap ->
         statsMap.values
             .filter { !it.deck.isArchived && it.deck.parentDeckId == null }
             .sortedWith(
@@ -162,12 +183,9 @@ class RushRepository(
                     .thenByDescending { it.deck.isFavorite }
                     .thenByDescending { it.deck.updatedAt }
             )
-    }
+    }.flowOn(Dispatchers.Default)
 
-    fun observeSubdecks(parentDeckId: String): Flow<List<DeckWithStats>> = combine(
-        hierarchicalDeckStatsFlow,
-        deckDao.observeAllNonDeletedRaw()
-    ) { statsMap, _ ->
+    fun observeSubdecks(parentDeckId: String): Flow<List<DeckWithStats>> = hierarchicalDeckStatsFlow.map { statsMap ->
         statsMap.values
             .filter { !it.deck.isArchived && it.deck.parentDeckId == parentDeckId }
             .sortedWith(
@@ -176,21 +194,15 @@ class RushRepository(
                     .thenByDescending { it.deck.isFavorite }
                     .thenBy { it.deck.title.lowercase() }
             )
-    }
+    }.flowOn(Dispatchers.Default)
 
-    fun observeFavoriteDecks(): Flow<List<DeckWithStats>> = combine(
-        hierarchicalDeckStatsFlow,
-        deckDao.observeAllNonDeletedRaw()
-    ) { statsMap, _ ->
+    fun observeFavoriteDecks(): Flow<List<DeckWithStats>> = hierarchicalDeckStatsFlow.map { statsMap ->
         statsMap.values
             .filter { it.deck.isFavorite }
             .sortedByDescending { it.deck.updatedAt }
-    }
+    }.flowOn(Dispatchers.Default)
 
-    fun observeRecentlyStudied(): Flow<List<DeckWithStats>> = combine(
-        hierarchicalDeckStatsFlow,
-        deckDao.observeAllNonDeletedRaw()
-    ) { statsMap, _ ->
+    fun observeRecentlyStudied(): Flow<List<DeckWithStats>> = hierarchicalDeckStatsFlow.map { statsMap ->
         statsMap.values
             .filter {
                 val studiedAt = it.deck.lastStudiedAt
@@ -198,12 +210,9 @@ class RushRepository(
             }
             .sortedByDescending { it.deck.lastStudiedAt ?: 0L }
             .take(20)
-    }
+    }.flowOn(Dispatchers.Default)
 
-    fun observeDecksByCategory(categoryId: String): Flow<List<DeckWithStats>> = combine(
-        hierarchicalDeckStatsFlow,
-        deckDao.observeAllNonDeletedRaw()
-    ) { statsMap, _ ->
+    fun observeDecksByCategory(categoryId: String): Flow<List<DeckWithStats>> = hierarchicalDeckStatsFlow.map { statsMap ->
         statsMap.values
             .filter { it.deck.categoryId == categoryId }
             .sortedWith(
@@ -211,7 +220,7 @@ class RushRepository(
                     .thenByDescending { it.deck.isFavorite }
                     .thenBy { it.deck.title.lowercase() }
             )
-    }
+    }.flowOn(Dispatchers.Default)
     fun observeDeletedDecks(): Flow<List<DeckEntity>> = deckDao.observeDeleted()
     fun observeDeletedCards(): Flow<List<CardEntity>> = cardDao.observeDeleted()
     fun observeDeletedCategories(): Flow<List<CategoryEntity>> = categoryDao.observeDeleted()
@@ -1165,7 +1174,11 @@ class RushRepository(
     }
 
     suspend fun softDeleteCategory(categoryId: String) {
-        categoryDao.setDeletedAt(categoryId, System.currentTimeMillis())
+        val now = System.currentTimeMillis()
+        db.withTransaction {
+            deckDao.clearCategoryFromDecks(categoryId, now)
+            categoryDao.setDeletedAt(categoryId, now)
+        }
         notifyMutated()
     }
     suspend fun restoreCategory(categoryId: String) {
@@ -1173,16 +1186,20 @@ class RushRepository(
         notifyMutated()
     }
     suspend fun permanentlyDeleteCategory(categoryId: String) {
-        categoryDao.permanentlyDelete(categoryId)
+        val now = System.currentTimeMillis()
+        db.withTransaction {
+            deckDao.clearCategoryFromDecks(categoryId, now)
+            categoryDao.permanentlyDelete(categoryId)
+        }
         notifyMutated()
     }
 
-    suspend fun searchAll(query: String): GlobalSearchResults {
+    suspend fun searchAll(query: String): GlobalSearchResults = withContext(Dispatchers.Default) {
         val q = query.trim()
-        if (q.isBlank()) return GlobalSearchResults()
-        val statsMap = DeckOrganizer.computeHierarchicalDeckStats(
+        if (q.isBlank()) return@withContext GlobalSearchResults()
+        val statsMap = DeckOrganizer.computeHierarchicalDeckStatsFromProjections(
             allDecks = deckDao.getAllOnce(),
-            allCards = cardDao.getAllOnce(),
+            projections = cardDao.getStatProjectionsOnce(),
             allCategories = categoryDao.getAllOnce()
         )
         val matchedDecks = statsMap.values
@@ -1193,7 +1210,7 @@ class RushRepository(
                     (d.categoryName?.contains(q, ignoreCase = true) == true)
             }
             .sortedWith(compareByDescending<DeckWithStats> { it.deck.isFavorite }.thenBy { it.deck.title.lowercase() })
-        return GlobalSearchResults(
+        GlobalSearchResults(
             decks = matchedDecks,
             cards = cardDao.searchCards(q),
             categories = categoryDao.search(q)

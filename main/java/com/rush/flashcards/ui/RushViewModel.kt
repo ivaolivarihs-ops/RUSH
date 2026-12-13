@@ -87,6 +87,16 @@ data class QuizletFolderImportState(
     val results: List<QuizletBatchItemResult> = emptyList()
 )
 
+data class DeckCardsPagingState(
+    val deckId: String,
+    val cards: List<CardEntity> = emptyList(),
+    val totalCount: Int = 0,
+    val imagesByCard: Map<String, List<CardImageEntity>> = emptyMap(),
+    val isInitialLoading: Boolean = false,
+    val isLoadingMore: Boolean = false,
+    val hasMore: Boolean = false
+)
+
 data class PendingApkgImport(
     val uri: Uri,
     val fileName: String,
@@ -174,10 +184,24 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
 
+    private val deckCardsCache = object : LinkedHashMap<String, DeckCardsPagingState>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, DeckCardsPagingState>?): Boolean = size > 8
+    }
+    private val staleDeckIds = mutableSetOf<String>()
+    private val _activeDeckCards = MutableStateFlow(DeckCardsPagingState(deckId = ""))
+    val activeDeckCards: StateFlow<DeckCardsPagingState> = _activeDeckCards.asStateFlow()
+
     init {
         val prevMutated = repo.onDataMutated
         repo.onDataMutated = {
             analyticsDirty = true
+            synchronized(deckCardsCache) {
+                staleDeckIds.addAll(deckCardsCache.keys)
+            }
+            val activeId = _activeDeckCards.value.deckId
+            if (activeId.isNotBlank()) {
+                refreshActiveDeckCards(activeId)
+            }
             prevMutated?.invoke()
         }
         viewModelScope.launch {
@@ -237,6 +261,101 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     fun observeImagesByDeck(deckId: String): Flow<Map<String, List<CardImageEntity>>> = repo.observeImagesByDeck(deckId)
     suspend fun loadImagesForCards(cards: List<CardEntity>): Map<String, List<CardImageEntity>> =
         repo.getImagesForCardIds(cards.map { it.id })
+
+    fun ensureDeckCardsLoaded(deckId: String, pageSize: Int = 60) {
+        val cached = synchronized(deckCardsCache) {
+            val isStale = deckId in staleDeckIds
+            if (!isStale) deckCardsCache[deckId] else null
+        }
+        if (cached != null) {
+            _activeDeckCards.value = cached
+            return
+        }
+        if (_activeDeckCards.value.deckId == deckId && _activeDeckCards.value.isInitialLoading) return
+        _activeDeckCards.value = DeckCardsPagingState(deckId = deckId, isInitialLoading = true)
+        viewModelScope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                val total = repo.getDeckCardCountOnce(deckId)
+                val firstPage = repo.getDeckCardsPage(deckId, limit = pageSize, offset = 0)
+                val images = repo.getImagesForCardIds(firstPage.map { it.id })
+                DeckCardsPagingState(
+                    deckId = deckId,
+                    cards = firstPage,
+                    totalCount = total,
+                    imagesByCard = images,
+                    isInitialLoading = false,
+                    isLoadingMore = false,
+                    hasMore = firstPage.size < total
+                )
+            }
+            synchronized(deckCardsCache) {
+                staleDeckIds.remove(deckId)
+                deckCardsCache[deckId] = loaded
+            }
+            if (_activeDeckCards.value.deckId == deckId) {
+                _activeDeckCards.value = loaded
+            }
+        }
+    }
+
+    private fun refreshActiveDeckCards(deckId: String) {
+        val currentCount = _activeDeckCards.value.takeIf { it.deckId == deckId }?.cards?.size ?: 60
+        val limit = maxOf(60, currentCount)
+        viewModelScope.launch {
+            val refreshed = withContext(Dispatchers.IO) {
+                val total = repo.getDeckCardCountOnce(deckId)
+                val page = repo.getDeckCardsPage(deckId, limit = limit, offset = 0)
+                val images = repo.getImagesForCardIds(page.map { it.id })
+                DeckCardsPagingState(
+                    deckId = deckId,
+                    cards = page,
+                    totalCount = total,
+                    imagesByCard = images,
+                    isInitialLoading = false,
+                    isLoadingMore = false,
+                    hasMore = page.size < total
+                )
+            }
+            synchronized(deckCardsCache) {
+                staleDeckIds.remove(deckId)
+                deckCardsCache[deckId] = refreshed
+            }
+            if (_activeDeckCards.value.deckId == deckId) {
+                _activeDeckCards.value = refreshed
+            }
+        }
+    }
+
+    fun loadMoreDeckCards(deckId: String, pageSize: Int = 60) {
+        val current = _activeDeckCards.value
+        if (current.deckId != deckId || current.isInitialLoading || current.isLoadingMore || !current.hasMore) return
+        _activeDeckCards.value = current.copy(isLoadingMore = true)
+        viewModelScope.launch {
+            val nextState = withContext(Dispatchers.IO) {
+                val offset = current.cards.size
+                val nextPage = repo.getDeckCardsPage(deckId, limit = pageSize, offset = offset)
+                val nextImages = repo.getImagesForCardIds(nextPage.map { it.id })
+                val mergedCards = current.cards + nextPage
+                val mergedImages = current.imagesByCard + nextImages
+                val total = maxOf(current.totalCount, mergedCards.size)
+                current.copy(
+                    cards = mergedCards,
+                    totalCount = total,
+                    imagesByCard = mergedImages,
+                    isLoadingMore = false,
+                    hasMore = nextPage.size == pageSize && mergedCards.size < total
+                )
+            }
+            synchronized(deckCardsCache) {
+                deckCardsCache[deckId] = nextState
+            }
+            if (_activeDeckCards.value.deckId == deckId) {
+                _activeDeckCards.value = nextState
+            }
+        }
+    }
+
+    suspend fun getAllCardIdsInDeck(deckId: String): List<String> = repo.getDeckCardIdsOnce(deckId)
 
     fun refreshAnalyticsDashboardIfNeeded(force: Boolean = false) {
         if (!force && !analyticsDirty && _analyticsDashboard.value != null) return
@@ -571,7 +690,10 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun deleteCategory(category: CategoryEntity) {
-        viewModelScope.launch { repo.softDeleteCategory(category.id) }
+        viewModelScope.launch {
+            repo.softDeleteCategory(category.id)
+            _statusMessage.value = "Deleted category '${category.name}'. Associated decks and cards were kept."
+        }
     }
 
     fun updateSearchQuery(query: String) {

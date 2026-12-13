@@ -295,6 +295,11 @@ fun RushAppShell(vm: RushViewModel) {
                 }
                 composable(RushRoutes.CATEGORIES) {
                     var selectedCatId by remember { mutableStateOf<String?>(null) }
+                    LaunchedEffect(categories, selectedCatId) {
+                        if (selectedCatId != null && categories.none { it.id == selectedCatId }) {
+                            selectedCatId = null
+                        }
+                    }
                     val catDecks by remember(selectedCatId) {
                         selectedCatId?.let { vm.observeDecksByCategory(it) } ?: kotlinx.coroutines.flow.flowOf(emptyList())
                     }.collectAsState(initial = emptyList())
@@ -464,19 +469,26 @@ fun RushAppShell(vm: RushViewModel) {
                 }
                 composable(RushRoutes.DECK_DETAIL) { entry ->
                     val deckId = entry.arguments?.getString("deckId") ?: return@composable
-                    val deck by vm.observeDeck(deckId).collectAsState(initial = null)
+                    LaunchedEffect(deckId) { vm.ensureDeckCardsLoaded(deckId) }
+                    val deck by remember(deckId) { vm.observeDeck(deckId) }.collectAsState(initial = null)
                     val subdecks by remember(deckId) { vm.observeSubdecks(deckId) }.collectAsState(initial = emptyList())
-                    val cards by remember(deckId) { vm.observeCards(deckId) }.collectAsState(initial = emptyList())
+                    val deckCardsState by vm.activeDeckCards.collectAsState()
+                    val scopedCardsState = if (deckCardsState.deckId == deckId) deckCardsState else null
                     val modeStats by remember(deckId) { vm.observeDeckModeStats(deckId) }.collectAsState(initial = com.rush.flashcards.domain.DeckModeStats())
-                    val imagesByCard by remember(deckId) { vm.observeImagesByDeck(deckId) }.collectAsState(initial = emptyMap())
                     DeckDetailScreen(
                         deck = deck,
                         subdecks = subdecks,
-                        cards = cards,
+                        cards = scopedCardsState?.cards ?: emptyList(),
                         allDecks = allDecks,
                         modeStats = modeStats,
+                        totalCardCount = scopedCardsState?.totalCount ?: 0,
+                        isInitialLoadingCards = scopedCardsState?.isInitialLoading ?: true,
+                        isLoadingMoreCards = scopedCardsState?.isLoadingMore ?: false,
+                        hasMoreCards = scopedCardsState?.hasMore ?: false,
+                        onLoadMoreCards = { vm.loadMoreDeckCards(deckId) },
+                        onLoadAllCardIds = { vm.getAllCardIdsInDeck(deckId) },
                         categories = categories,
-                        imagesByCard = imagesByCard,
+                        imagesByCard = scopedCardsState?.imagesByCard ?: emptyMap(),
                         imageFileProvider = vm::getImageFile,
                         onNavigateHome = {
                             navController.popBackStack(RushRoutes.HOME, inclusive = false)

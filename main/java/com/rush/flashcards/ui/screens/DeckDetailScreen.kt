@@ -10,6 +10,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -54,6 +56,12 @@ fun DeckDetailScreen(
     cards: List<CardEntity>,
     allDecks: List<DeckWithStats>,
     modeStats: com.rush.flashcards.domain.DeckModeStats = com.rush.flashcards.domain.DeckModeStats(),
+    totalCardCount: Int = cards.size,
+    isInitialLoadingCards: Boolean = false,
+    isLoadingMoreCards: Boolean = false,
+    hasMoreCards: Boolean = false,
+    onLoadMoreCards: () -> Unit = {},
+    onLoadAllCardIds: (suspend () -> List<String>)? = null,
     categories: List<CategoryEntity>,
     imagesByCard: Map<String, List<CardImageEntity>>,
     imageFileProvider: (String) -> File?,
@@ -114,6 +122,21 @@ fun DeckDetailScreen(
         categories.firstOrNull { it.id == deck.categoryId }?.name ?: "No category"
     }
 
+    val listState = rememberLazyListState()
+    val coroutineScope = rememberCoroutineScope()
+
+    LaunchedEffect(listState, cards.size, hasMoreCards, isLoadingMoreCards) {
+        snapshotFlow {
+            val layoutInfo = listState.layoutInfo
+            val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            lastVisible to layoutInfo.totalItemsCount
+        }.collect { (lastVisible, totalItems) ->
+            if (hasMoreCards && !isLoadingMoreCards && totalItems > 0 && lastVisible >= totalItems - 12) {
+                onLoadMoreCards()
+            }
+        }
+    }
+
     Scaffold(
         floatingActionButton = {
             if (deck.isMainDeck) {
@@ -128,6 +151,7 @@ fun DeckDetailScreen(
         }
     ) { padding ->
         LazyColumn(
+            state = listState,
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier.fillMaxSize().padding(padding)
@@ -517,12 +541,12 @@ fun DeckDetailScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            "Flashcards (${cards.size})",
+                            "Flashcards ($totalCardCount)",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                            if (cards.isNotEmpty()) {
+                            if (totalCardCount > 0 || cards.isNotEmpty()) {
                                 TextButton(onClick = {
                                     isSelectionMode = !isSelectionMode
                                     if (!isSelectionMode) selectedCardIds = emptySet()
@@ -539,7 +563,16 @@ fun DeckDetailScreen(
                     }
                 }
 
-                if (cards.isEmpty()) {
+                if (isInitialLoadingCards && cards.isEmpty()) {
+                    item {
+                        Box(
+                            modifier = Modifier.fillMaxWidth().padding(24.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator()
+                        }
+                    }
+                } else if (cards.isEmpty()) {
                     item {
                         Card(modifier = Modifier.fillMaxWidth()) {
                             Column(modifier = Modifier.padding(16.dp)) {
@@ -564,9 +597,18 @@ fun DeckDetailScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                                 ) {
-                                    val allSel = selectedCardIds.size == cards.size && cards.isNotEmpty()
+                                    val targetTotal = maxOf(totalCardCount, cards.size)
+                                    val allSel = selectedCardIds.size >= targetTotal && targetTotal > 0
                                     TextButton(onClick = {
-                                        selectedCardIds = if (allSel) emptySet() else cards.map { it.id }.toSet()
+                                        if (allSel) {
+                                            selectedCardIds = emptySet()
+                                        } else if (onLoadAllCardIds != null && totalCardCount > cards.size) {
+                                            coroutineScope.launch {
+                                                selectedCardIds = onLoadAllCardIds().toSet()
+                                            }
+                                        } else {
+                                            selectedCardIds = cards.map { it.id }.toSet()
+                                        }
                                     }) {
                                         Text(if (allSel) "Clear" else "Select All")
                                     }
@@ -584,8 +626,12 @@ fun DeckDetailScreen(
                     }
                     items(cards, key = { it.id }) { card ->
                         val imgs = imagesByCard[card.id].orEmpty()
-                        val frontFiles = imgs.filter { it.side == CardSide.FRONT }.mapNotNull { imageFileProvider(it.fileName) }
-                        val backFiles = imgs.filter { it.side == CardSide.BACK }.mapNotNull { imageFileProvider(it.fileName) }
+                        val frontFiles = remember(card.id, imgs) {
+                            imgs.filter { it.side == CardSide.FRONT }.mapNotNull { imageFileProvider(it.fileName) }
+                        }
+                        val backFiles = remember(card.id, imgs) {
+                            imgs.filter { it.side == CardSide.BACK }.mapNotNull { imageFileProvider(it.fileName) }
+                        }
                         val isSelected = card.id in selectedCardIds
 
                         Card(
@@ -648,6 +694,22 @@ fun DeckDetailScreen(
                                         IconButton(onClick = { onDeleteCard(card.id) }) {
                                             Icon(Icons.Filled.Delete, contentDescription = "Delete")
                                         }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (hasMoreCards || isLoadingMoreCards) {
+                        item(key = "load_more_cards_footer") {
+                            Box(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (isLoadingMoreCards) {
+                                    CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.5.dp)
+                                } else {
+                                    OutlinedButton(onClick = onLoadMoreCards) {
+                                        Text("Load More (${cards.size} / $totalCardCount)")
                                     }
                                 }
                             }
