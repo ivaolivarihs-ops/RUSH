@@ -22,6 +22,8 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -253,6 +255,10 @@ fun RushAppShell(vm: RushViewModel) {
             NavHost(
                 navController = navController,
                 startDestination = RushRoutes.HOME,
+                enterTransition = { fadeIn(animationSpec = tween(110)) },
+                exitTransition = { fadeOut(animationSpec = tween(110)) },
+                popEnterTransition = { fadeIn(animationSpec = tween(110)) },
+                popExitTransition = { fadeOut(animationSpec = tween(110)) },
                 modifier = Modifier.padding(innerPadding)
             ) {
                 composable(RushRoutes.HOME) {
@@ -469,8 +475,13 @@ fun RushAppShell(vm: RushViewModel) {
                 }
                 composable(RushRoutes.DECK_DETAIL) { entry ->
                     val deckId = entry.arguments?.getString("deckId") ?: return@composable
-                    LaunchedEffect(deckId) { vm.ensureDeckCardsLoaded(deckId) }
                     val deck by remember(deckId) { vm.observeDeck(deckId) }.collectAsState(initial = null)
+                    LaunchedEffect(deckId, deck?.isMainDeck) {
+                        val loadedDeck = deck
+                        if (loadedDeck != null && !loadedDeck.isMainDeck) {
+                            vm.ensureDeckCardsLoaded(deckId)
+                        }
+                    }
                     val subdecks by remember(deckId) { vm.observeSubdecks(deckId) }.collectAsState(initial = emptyList())
                     val deckCardsState by vm.activeDeckCards.collectAsState()
                     val scopedCardsState = if (deckCardsState.deckId == deckId) deckCardsState else null
@@ -482,7 +493,7 @@ fun RushAppShell(vm: RushViewModel) {
                         allDecks = allDecks,
                         modeStats = modeStats,
                         totalCardCount = scopedCardsState?.totalCount ?: 0,
-                        isInitialLoadingCards = scopedCardsState?.isInitialLoading ?: true,
+                        isInitialLoadingCards = deck?.isMainDeck == false && (scopedCardsState?.isInitialLoading ?: true),
                         isLoadingMoreCards = scopedCardsState?.isLoadingMore ?: false,
                         hasMoreCards = scopedCardsState?.hasMore ?: false,
                         onLoadMoreCards = { vm.loadMoreDeckCards(deckId) },
@@ -494,8 +505,9 @@ fun RushAppShell(vm: RushViewModel) {
                             navController.popBackStack(RushRoutes.HOME, inclusive = false)
                         },
                         onStudyRecall = { navController.navigate(RushRoutes.reviewMainDeck(deckId)) },
-                        onStudyCram = { filter ->
-                            navController.navigate(RushRoutes.reviewCram(deckId, filter?.name ?: "ALL"))
+                        onStudyCram = { filters ->
+                            val filterArg = if (filters.isEmpty()) "ALL" else filters.joinToString(",") { it.name }
+                            navController.navigate(RushRoutes.reviewCram(deckId, filterArg))
                         },
                         onOpenSubdeck = { subId -> navController.navigate(RushRoutes.deckDetail(subId)) },
                         onStudySubdeck = { subId -> navController.navigate(RushRoutes.reviewMainDeck(subId)) },
@@ -539,27 +551,42 @@ fun RushAppShell(vm: RushViewModel) {
                 }
                 composable(RushRoutes.REVIEWER) { entry ->
                     val deckId = entry.arguments?.getString("deckId") ?: return@composable
-                    val rawCards by remember(deckId) { vm.observeCards(deckId) }.collectAsState(initial = emptyList())
-                    val imagesByCard by remember(deckId) { vm.observeImagesByDeck(deckId) }.collectAsState(initial = emptyMap())
                     var refreshTick by remember { mutableIntStateOf(0) }
-                    val queue = remember(rawCards, refreshTick) { vm.buildQueue(rawCards) }
-                    val nextDueAtMs = remember(rawCards, refreshTick) { vm.nextDueTimestamp(rawCards) }
-                    ReviewerScreen(
-                        cards = queue,
-                        mode = StudyMode.RECALL,
-                        nextDueAtMs = nextDueAtMs,
-                        onRefreshDue = { refreshTick++ },
-                        imagesByCard = imagesByCard,
-                        imageFileProvider = vm::getImageFile,
-                        previewProvider = vm::previewIntervals,
-                        timerEnabled = timerEnabled,
-                        timerDurationSec = timerDurationSec,
-                        onToggleTimer = vm::setTimerEnabled,
-                        onSelectTimerDuration = vm::setTimerDurationSec,
-                        onRecordReview = vm::recordReview,
-                        onRecordCramPractice = { c -> vm.recordCramPractice(c.id) },
-                        onFinish = { navController.popBackStack() }
-                    )
+                    val queueResult by produceState<Pair<List<CardEntity>, Long?>?>(
+                        initialValue = null,
+                        key1 = deckId,
+                        key2 = refreshTick
+                    ) {
+                        value = vm.loadCombinedMainDeckQueueWithNextDue(deckId)
+                    }
+                    if (queueResult == null) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                            CircularProgressIndicator()
+                        }
+                    } else {
+                        val imagesByCard by produceState<Map<String, List<com.rush.flashcards.data.local.entity.CardImageEntity>>>(
+                            initialValue = emptyMap(),
+                            key1 = queueResult
+                        ) {
+                            value = vm.loadImagesForCards(queueResult!!.first)
+                        }
+                        ReviewerScreen(
+                            cards = queueResult!!.first,
+                            mode = StudyMode.RECALL,
+                            nextDueAtMs = queueResult!!.second,
+                            onRefreshDue = { refreshTick++ },
+                            imagesByCard = imagesByCard,
+                            imageFileProvider = vm::getImageFile,
+                            previewProvider = vm::previewIntervals,
+                            timerEnabled = timerEnabled,
+                            timerDurationSec = timerDurationSec,
+                            onToggleTimer = vm::setTimerEnabled,
+                            onSelectTimerDuration = vm::setTimerDurationSec,
+                            onRecordReview = vm::recordReview,
+                            onRecordCramPractice = { c -> vm.recordCramPractice(c.id) },
+                            onFinish = { navController.popBackStack() }
+                        )
+                    }
                 }
                 composable(RushRoutes.REVIEW_MAIN_DECK) { entry ->
                     val mainDeckId = entry.arguments?.getString("deckId") ?: return@composable
@@ -603,9 +630,15 @@ fun RushAppShell(vm: RushViewModel) {
                 composable(RushRoutes.REVIEW_CRAM) { entry ->
                     val deckId = entry.arguments?.getString("deckId") ?: return@composable
                     val filterStr = entry.arguments?.getString("filter") ?: "ALL"
-                    val filter = if (filterStr == "ALL") null else runCatching { CramDifficulty.valueOf(filterStr) }.getOrNull()
+                    val filterSet = if (filterStr == "ALL") {
+                        emptySet()
+                    } else {
+                        filterStr.split(",")
+                            .mapNotNull { token -> runCatching { CramDifficulty.valueOf(token.trim()) }.getOrNull() }
+                            .toSet()
+                    }
                     val queue by produceState<List<CardEntity>?>(initialValue = null, key1 = deckId, key2 = filterStr) {
-                        value = vm.loadCombinedCramQueue(deckId, filter)
+                        value = vm.loadCombinedCramQueue(deckId, filterSet)
                     }
                     if (queue == null) {
                         Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {

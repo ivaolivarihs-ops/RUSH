@@ -14,6 +14,18 @@ data class CardStatProjection(
     val dueAt: Long?
 )
 
+data class DeckCardAggregate(
+    val deckId: String,
+    val totalCount: Int,
+    val knownCount: Int,
+    val difficultCount: Int,
+    val newCount: Int,
+    val dueCount: Int,
+    val cramEasyCount: Int,
+    val cramModerateCount: Int,
+    val cramDifficultCount: Int
+)
+
 data class CardSearchHit(
     @Embedded val card: CardEntity,
     val deckTitle: String
@@ -32,6 +44,38 @@ interface CardDao {
 
     @Query("SELECT id, deckId, status, cramDifficulty, dueAt FROM cards WHERE deletedAt IS NULL")
     fun observeStatProjections(): Flow<List<CardStatProjection>>
+
+    @Query("""
+        SELECT deckId,
+               COUNT(*) AS totalCount,
+               COALESCE(SUM(CASE WHEN status = 'REVIEW' THEN 1 ELSE 0 END), 0) AS knownCount,
+               COALESCE(SUM(CASE WHEN cramDifficulty = 'DIFFICULT' OR (cramDifficulty = 'NONE' AND (status = 'RELEARNING' OR status = 'LEARNING')) THEN 1 ELSE 0 END), 0) AS difficultCount,
+               COALESCE(SUM(CASE WHEN status = 'NEW' THEN 1 ELSE 0 END), 0) AS newCount,
+               COALESCE(SUM(CASE WHEN status != 'NEW' AND (dueAt IS NULL OR dueAt <= (CAST(strftime('%s','now') AS INTEGER) * 1000)) THEN 1 ELSE 0 END), 0) AS dueCount,
+               COALESCE(SUM(CASE WHEN cramDifficulty = 'EASY' THEN 1 ELSE 0 END), 0) AS cramEasyCount,
+               COALESCE(SUM(CASE WHEN cramDifficulty = 'MODERATE' THEN 1 ELSE 0 END), 0) AS cramModerateCount,
+               COALESCE(SUM(CASE WHEN cramDifficulty = 'DIFFICULT' THEN 1 ELSE 0 END), 0) AS cramDifficultCount
+        FROM cards
+        WHERE deletedAt IS NULL
+        GROUP BY deckId
+    """)
+    fun observeDeckCardAggregates(): Flow<List<DeckCardAggregate>>
+
+    @Query("""
+        SELECT deckId,
+               COUNT(*) AS totalCount,
+               COALESCE(SUM(CASE WHEN status = 'REVIEW' THEN 1 ELSE 0 END), 0) AS knownCount,
+               COALESCE(SUM(CASE WHEN cramDifficulty = 'DIFFICULT' OR (cramDifficulty = 'NONE' AND (status = 'RELEARNING' OR status = 'LEARNING')) THEN 1 ELSE 0 END), 0) AS difficultCount,
+               COALESCE(SUM(CASE WHEN status = 'NEW' THEN 1 ELSE 0 END), 0) AS newCount,
+               COALESCE(SUM(CASE WHEN status != 'NEW' AND (dueAt IS NULL OR dueAt <= :nowMs) THEN 1 ELSE 0 END), 0) AS dueCount,
+               COALESCE(SUM(CASE WHEN cramDifficulty = 'EASY' THEN 1 ELSE 0 END), 0) AS cramEasyCount,
+               COALESCE(SUM(CASE WHEN cramDifficulty = 'MODERATE' THEN 1 ELSE 0 END), 0) AS cramModerateCount,
+               COALESCE(SUM(CASE WHEN cramDifficulty = 'DIFFICULT' THEN 1 ELSE 0 END), 0) AS cramDifficultCount
+        FROM cards
+        WHERE deletedAt IS NULL
+        GROUP BY deckId
+    """)
+    suspend fun getDeckCardAggregatesOnce(nowMs: Long = System.currentTimeMillis()): List<DeckCardAggregate>
 
     @Query("SELECT id, deckId, status, cramDifficulty, dueAt FROM cards WHERE deletedAt IS NULL")
     suspend fun getStatProjectionsOnce(): List<CardStatProjection>

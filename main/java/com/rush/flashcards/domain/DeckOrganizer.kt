@@ -1,6 +1,7 @@
 package com.rush.flashcards.domain
 
 import com.rush.flashcards.data.local.dao.CardStatProjection
+import com.rush.flashcards.data.local.dao.DeckCardAggregate
 import com.rush.flashcards.data.local.dao.DeckWithStats
 import com.rush.flashcards.data.local.entity.CardEntity
 import com.rush.flashcards.data.local.entity.CategoryEntity
@@ -192,11 +193,32 @@ object DeckOrganizer {
         cards: List<CardEntity>,
         filterDifficulty: CramDifficulty? = null,
         random: Random = Random.Default
+    ): List<CardEntity> = buildCramQueue(
+        cards = cards,
+        filterDifficulties = if (filterDifficulty != null) setOf(filterDifficulty) else emptySet(),
+        random = random
+    )
+
+    fun buildCramQueue(
+        cards: List<CardEntity>,
+        filterDifficulties: Set<CramDifficulty>,
+        random: Random = Random.Default
     ): List<CardEntity> {
         val seen = HashSet<String>()
         val unique = cards.filter { seen.add(it.id) }
-        return if (filterDifficulty != null) {
-            unique.filter { it.cramDifficulty == filterDifficulty }.shuffled(random)
+        return if (filterDifficulties.isNotEmpty()) {
+            val filtered = unique.filter { it.cramDifficulty in filterDifficulties }
+            if (filterDifficulties.size == 1) {
+                filtered.shuffled(random)
+            } else {
+                val difficult = filtered.filter { it.cramDifficulty == CramDifficulty.DIFFICULT }
+                    .sortedByDescending { it.difficulty }
+                val moderate = filtered.filter { it.cramDifficulty == CramDifficulty.MODERATE }
+                    .sortedByDescending { it.difficulty }
+                val easy = filtered.filter { it.cramDifficulty == CramDifficulty.EASY }
+                    .sortedByDescending { it.difficulty }
+                difficult + moderate + easy
+            }
         } else {
             val difficult = unique.filter { it.cramDifficulty == CramDifficulty.DIFFICULT }
                 .sortedByDescending { it.difficulty }
@@ -299,6 +321,77 @@ object DeckOrganizer {
             activeStudyDays = activeDays,
             currentStreak = streak,
             cardsStudiedInYear = totalStudiedInYear
+        )
+    }
+
+    fun computeHierarchicalDeckStatsFromAggregates(
+        allDecks: List<DeckEntity>,
+        aggregates: List<DeckCardAggregate>,
+        allCategories: List<CategoryEntity> = emptyList()
+    ): Map<String, DeckWithStats> {
+        val categoriesById = allCategories.associateBy { it.id }
+        val aggByDeck = aggregates.associateBy { it.deckId }
+        val directChildCountByParent = allDecks.groupingBy { it.parentDeckId }.eachCount()
+
+        return allDecks.associate { deck ->
+            val scopeIds = collectDescendantDeckIds(deck.id, allDecks)
+            var total = 0
+            var known = 0
+            var difficult = 0
+            for (did in scopeIds) {
+                val agg = aggByDeck[did] ?: continue
+                total += agg.totalCount
+                known += agg.knownCount
+                difficult += agg.difficultCount
+            }
+            deck.id to DeckWithStats(
+                deck = deck,
+                totalCards = total,
+                knownCards = known,
+                difficultCards = difficult,
+                categoryName = deck.categoryId?.let { categoriesById[it]?.name },
+                subdeckCount = directChildCountByParent[deck.id] ?: 0
+            )
+        }
+    }
+
+    fun computeDeckModeStatsFromAggregates(
+        rootDeckId: String,
+        allDecks: List<DeckEntity>,
+        aggregates: List<DeckCardAggregate>
+    ): DeckModeStats {
+        val descendantIds = collectDescendantDeckIds(rootDeckId, allDecks)
+        val aggByDeck = aggregates.associateBy { it.deckId }
+        val directChildren = allDecks.count { it.parentDeckId == rootDeckId }
+
+        var total = 0
+        var due = 0
+        var newCount = 0
+        var easy = 0
+        var moderate = 0
+        var difficult = 0
+
+        for (did in descendantIds) {
+            val agg = aggByDeck[did] ?: continue
+            total += agg.totalCount
+            due += agg.dueCount
+            newCount += agg.newCount
+            easy += agg.cramEasyCount
+            moderate += agg.cramModerateCount
+            difficult += agg.cramDifficultCount
+        }
+        val unassigned = (total - easy - moderate - difficult).coerceAtLeast(0)
+
+        return DeckModeStats(
+            childDeckCount = directChildren,
+            totalDescendantDecks = (descendantIds.size - 1).coerceAtLeast(0),
+            totalCards = total,
+            dueCards = due,
+            newCards = newCount,
+            easyCount = easy,
+            moderateCount = moderate,
+            difficultCount = difficult,
+            unassignedCount = unassigned
         )
     }
 

@@ -67,7 +67,7 @@ fun DeckDetailScreen(
     imageFileProvider: (String) -> File?,
     onNavigateHome: () -> Unit,
     onStudyRecall: () -> Unit,
-    onStudyCram: (CramDifficulty?) -> Unit,
+    onStudyCram: (Set<CramDifficulty>) -> Unit,
     onOpenSubdeck: (String) -> Unit,
     onStudySubdeck: (String) -> Unit,
     onCreateSubdeck: (title: String, description: String) -> Unit,
@@ -381,40 +381,89 @@ fun DeckDetailScreen(
                                         StudyCategoryPill(label = "Scheduled ($scheduledLaterCount)", color = CramColors.Easy, modifier = Modifier.weight(1f))
                                     }
                                     Button(onClick = onStudyRecall, modifier = Modifier.fillMaxWidth()) {
-                                        Text("Start RECALL")
+                                        Text("START RECALL", fontWeight = FontWeight.Bold)
                                     }
                                 }
                             }
 
                             if (selectedStudyMode == StudyMode.CRAM && modeStats.totalCards > 0) {
+                                var selectedCramDifficulties by remember(deck.id) { mutableStateOf<Set<CramDifficulty>>(emptySet()) }
+                                val isAllSelected = selectedCramDifficulties.isEmpty()
+                                val matchingCramCount = if (isAllSelected) {
+                                    modeStats.totalCards
+                                } else {
+                                    (if (CramDifficulty.EASY in selectedCramDifficulties) modeStats.easyCount else 0) +
+                                        (if (CramDifficulty.MODERATE in selectedCramDifficulties) modeStats.moderateCount else 0) +
+                                        (if (CramDifficulty.DIFFICULT in selectedCramDifficulties) modeStats.difficultCount else 0)
+                                }
+
                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(
+                                        "Select difficulty:",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                        CramCategoryButton(
-                                            label = "Difficult (${modeStats.difficultCount})",
-                                            color = CramColors.Difficult,
-                                            enabled = modeStats.difficultCount > 0,
-                                            onClick = { onStudyCram(CramDifficulty.DIFFICULT) },
+                                        CramSelectableOption(
+                                            label = "Easy (${modeStats.easyCount})",
+                                            color = CramColors.Easy,
+                                            selected = CramDifficulty.EASY in selectedCramDifficulties,
+                                            enabled = modeStats.easyCount > 0,
+                                            onClick = {
+                                                selectedCramDifficulties = if (CramDifficulty.EASY in selectedCramDifficulties) {
+                                                    selectedCramDifficulties - CramDifficulty.EASY
+                                                } else {
+                                                    selectedCramDifficulties + CramDifficulty.EASY
+                                                }
+                                            },
                                             modifier = Modifier.weight(1f)
                                         )
-                                        CramCategoryButton(
+                                        CramSelectableOption(
                                             label = "Moderate (${modeStats.moderateCount})",
                                             color = CramColors.Moderate,
+                                            selected = CramDifficulty.MODERATE in selectedCramDifficulties,
                                             enabled = modeStats.moderateCount > 0,
-                                            onClick = { onStudyCram(CramDifficulty.MODERATE) },
+                                            onClick = {
+                                                selectedCramDifficulties = if (CramDifficulty.MODERATE in selectedCramDifficulties) {
+                                                    selectedCramDifficulties - CramDifficulty.MODERATE
+                                                } else {
+                                                    selectedCramDifficulties + CramDifficulty.MODERATE
+                                                }
+                                            },
                                             modifier = Modifier.weight(1f)
                                         )
                                     }
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                        CramCategoryButton(
-                                            label = "Easy (${modeStats.easyCount})",
-                                            color = CramColors.Easy,
-                                            enabled = modeStats.easyCount > 0,
-                                            onClick = { onStudyCram(CramDifficulty.EASY) },
+                                        CramSelectableOption(
+                                            label = "Difficult (${modeStats.difficultCount})",
+                                            color = CramColors.Difficult,
+                                            selected = CramDifficulty.DIFFICULT in selectedCramDifficulties,
+                                            enabled = modeStats.difficultCount > 0,
+                                            onClick = {
+                                                selectedCramDifficulties = if (CramDifficulty.DIFFICULT in selectedCramDifficulties) {
+                                                    selectedCramDifficulties - CramDifficulty.DIFFICULT
+                                                } else {
+                                                    selectedCramDifficulties + CramDifficulty.DIFFICULT
+                                                }
+                                            },
                                             modifier = Modifier.weight(1f)
                                         )
-                                        OutlinedButton(onClick = { onStudyCram(null) }, modifier = Modifier.weight(1f)) {
-                                            Text("All (${modeStats.totalCards})", maxLines = 1)
-                                        }
+                                        CramSelectableOption(
+                                            label = "ALL (${modeStats.totalCards})",
+                                            color = MaterialTheme.colorScheme.secondary,
+                                            selected = isAllSelected,
+                                            enabled = modeStats.totalCards > 0,
+                                            onClick = { selectedCramDifficulties = emptySet() },
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                    Button(
+                                        onClick = { onStudyCram(selectedCramDifficulties) },
+                                        enabled = matchingCramCount > 0,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text("START CRAMMING", fontWeight = FontWeight.Bold)
                                     }
                                 }
                             }
@@ -1145,5 +1194,47 @@ private fun CramCategoryButton(
         modifier = modifier
     ) {
         Text(label, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
+    }
+}
+
+@Composable
+private fun CramSelectableOption(
+    label: String,
+    color: Color,
+    selected: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = when {
+            !enabled -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+            selected -> color.copy(alpha = 0.24f)
+            else -> color.copy(alpha = 0.08f)
+        },
+        border = BorderStroke(
+            width = if (selected) 2.dp else 1.dp,
+            color = when {
+                !enabled -> MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)
+                selected -> color
+                else -> color.copy(alpha = 0.45f)
+            }
+        ),
+        modifier = modifier
+            .height(42.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(enabled = enabled, onClick = onClick)
+    ) {
+        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp)) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                color = if (enabled) color else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }

@@ -414,10 +414,13 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    suspend fun loadCombinedCramQueue(rootDeckId: String, filterDifficulty: CramDifficulty?): List<CardEntity> {
+    suspend fun loadCombinedCramQueue(rootDeckId: String, filterDifficulty: CramDifficulty?): List<CardEntity> =
+        loadCombinedCramQueue(rootDeckId, if (filterDifficulty != null) setOf(filterDifficulty) else emptySet())
+
+    suspend fun loadCombinedCramQueue(rootDeckId: String, filterDifficulties: Set<CramDifficulty>): List<CardEntity> {
         return withContext(Dispatchers.IO) {
             val cards = repo.getAllCardsInScope(rootDeckId)
-            DeckOrganizer.buildCramQueue(cards, filterDifficulty)
+            DeckOrganizer.buildCramQueue(cards, filterDifficulties)
         }
     }
 

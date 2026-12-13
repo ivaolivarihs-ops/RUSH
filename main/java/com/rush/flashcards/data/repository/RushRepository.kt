@@ -95,10 +95,10 @@ class RushRepository(
 
     private val hierarchicalDeckStatsFlow: Flow<Map<String, DeckWithStats>> = combine(
         deckDao.observeAllNonDeletedRaw(),
-        cardDao.observeStatProjections(),
+        cardDao.observeDeckCardAggregates(),
         categoryDao.observeAll()
-    ) { allDecks, projections, allCategories ->
-        DeckOrganizer.computeHierarchicalDeckStatsFromProjections(allDecks, projections, allCategories)
+    ) { allDecks, aggregates, allCategories ->
+        DeckOrganizer.computeHierarchicalDeckStatsFromAggregates(allDecks, aggregates, allCategories)
     }
         .flowOn(Dispatchers.Default)
         .distinctUntilChanged()
@@ -122,9 +122,9 @@ class RushRepository(
 
     fun observeDeckModeStats(deckId: String): Flow<DeckModeStats> = combine(
         deckDao.observeAllNonDeletedRaw(),
-        cardDao.observeStatProjections()
-    ) { allDecks, projections ->
-        DeckOrganizer.computeDeckModeStatsFromProjections(deckId, allDecks, projections)
+        cardDao.observeDeckCardAggregates()
+    ) { allDecks, aggregates ->
+        DeckOrganizer.computeDeckModeStatsFromAggregates(deckId, allDecks, aggregates)
     }
         .flowOn(Dispatchers.Default)
         .distinctUntilChanged()
@@ -1197,9 +1197,9 @@ class RushRepository(
     suspend fun searchAll(query: String): GlobalSearchResults = withContext(Dispatchers.Default) {
         val q = query.trim()
         if (q.isBlank()) return@withContext GlobalSearchResults()
-        val statsMap = DeckOrganizer.computeHierarchicalDeckStatsFromProjections(
+        val statsMap = DeckOrganizer.computeHierarchicalDeckStatsFromAggregates(
             allDecks = deckDao.getAllOnce(),
-            projections = cardDao.getStatProjectionsOnce(),
+            aggregates = cardDao.getDeckCardAggregatesOnce(),
             allCategories = categoryDao.getAllOnce()
         )
         val matchedDecks = statsMap.values
