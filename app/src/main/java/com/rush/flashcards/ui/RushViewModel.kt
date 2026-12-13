@@ -14,6 +14,8 @@ import com.rush.flashcards.data.local.dao.CardSearchHit
 import com.rush.flashcards.data.local.dao.DeckWithStats
 import com.rush.flashcards.data.local.dao.ReviewHistoryItem
 import com.rush.flashcards.data.local.entity.*
+import com.rush.flashcards.data.repository.ApkgDuplicatePreview
+import com.rush.flashcards.data.repository.ApkgDuplicateStrategy
 import com.rush.flashcards.data.repository.ApkgImportSummary
 import com.rush.flashcards.data.repository.GlobalSearchResults
 import com.rush.flashcards.domain.*
@@ -85,6 +87,23 @@ data class QuizletFolderImportState(
     val results: List<QuizletBatchItemResult> = emptyList()
 )
 
+data class DeckCardsPagingState(
+    val deckId: String,
+    val cards: List<CardEntity> = emptyList(),
+    val totalCount: Int = 0,
+    val imagesByCard: Map<String, List<CardImageEntity>> = emptyMap(),
+    val isInitialLoading: Boolean = false,
+    val isLoadingMore: Boolean = false,
+    val hasMore: Boolean = false
+)
+
+data class PendingApkgImport(
+    val uri: Uri,
+    val fileName: String,
+    val preview: ApkgDuplicatePreview? = null,
+    val isScanning: Boolean = false
+)
+
 class RushViewModel(application: Application) : AndroidViewModel(application) {
     private val repo = (application as RushApplication).repository
     private val driveCoordinator = (application as RushApplication).driveBackupCoordinator
@@ -95,6 +114,16 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
 
     val allDecks: StateFlow<List<DeckWithStats>> = repo.observeAllDecks()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val totalCardCount: StateFlow<Int> = repo.observeTotalCardCount()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
+
+    private val _analyticsDashboard = MutableStateFlow<StudyAnalyticsDashboard?>(null)
+    val analyticsDashboard: StateFlow<StudyAnalyticsDashboard?> = _analyticsDashboard.asStateFlow()
+    private var analyticsDirty: Boolean = true
+
+    private val _selectedDeckAnalytics = MutableStateFlow<DeckDetailAnalytics?>(null)
+    val selectedDeckAnalytics: StateFlow<DeckDetailAnalytics?> = _selectedDeckAnalytics.asStateFlow()
+
     val allCards: StateFlow<List<CardEntity>> = repo.observeAllCards()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val topLevelDecks: StateFlow<List<DeckWithStats>> = repo.observeTopLevelDecks()
@@ -155,7 +184,26 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
 
+    private val deckCardsCache = object : LinkedHashMap<String, DeckCardsPagingState>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, DeckCardsPagingState>?): Boolean = size > 8
+    }
+    private val staleDeckIds = mutableSetOf<String>()
+    private val _activeDeckCards = MutableStateFlow(DeckCardsPagingState(deckId = ""))
+    val activeDeckCards: StateFlow<DeckCardsPagingState> = _activeDeckCards.asStateFlow()
+
     init {
+        val prevMutated = repo.onDataMutated
+        repo.onDataMutated = {
+            analyticsDirty = true
+            synchronized(deckCardsCache) {
+                staleDeckIds.addAll(deckCardsCache.keys)
+            }
+            val activeId = _activeDeckCards.value.deckId
+            if (activeId.isNotBlank()) {
+                refreshActiveDeckCards(activeId)
+            }
+            prevMutated?.invoke()
+        }
         viewModelScope.launch {
             driveCoordinator.events.collect { msg ->
                 if (msg != null) {
@@ -192,9 +240,10 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     private val _bulkParseResult = MutableStateFlow<BulkParseResult?>(null)
     val bulkParseResult: StateFlow<BulkParseResult?> = _bulkParseResult.asStateFlow()
 
-    private val _pendingApkgImport = MutableStateFlow<Pair<Uri, String>?>(null)
+    private val _pendingApkgImport = MutableStateFlow<PendingApkgImport?>(null)
+    val pendingApkgImport: StateFlow<PendingApkgImport?> = _pendingApkgImport.asStateFlow()
     val pendingApkgFileName: StateFlow<String?> = _pendingApkgImport
-        .map { it?.second }
+        .map { it?.fileName }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
     private val _apkgImportSummary = MutableStateFlow<ApkgImportSummary?>(null)
     val apkgImportSummary: StateFlow<ApkgImportSummary?> = _apkgImportSummary.asStateFlow()
@@ -208,6 +257,125 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun observeDeck(deckId: String): Flow<DeckEntity?> = repo.observeDeck(deckId)
+    fun observeDeckModeStats(deckId: String): Flow<DeckModeStats> = repo.observeDeckModeStats(deckId)
+    fun observeImagesByDeck(deckId: String): Flow<Map<String, List<CardImageEntity>>> = repo.observeImagesByDeck(deckId)
+    suspend fun loadImagesForCards(cards: List<CardEntity>): Map<String, List<CardImageEntity>> =
+        repo.getImagesForCardIds(cards.map { it.id })
+
+    fun ensureDeckCardsLoaded(deckId: String, pageSize: Int = 60) {
+        val cached = synchronized(deckCardsCache) {
+            val isStale = deckId in staleDeckIds
+            if (!isStale) deckCardsCache[deckId] else null
+        }
+        if (cached != null) {
+            _activeDeckCards.value = cached
+            return
+        }
+        if (_activeDeckCards.value.deckId == deckId && _activeDeckCards.value.isInitialLoading) return
+        _activeDeckCards.value = DeckCardsPagingState(deckId = deckId, isInitialLoading = true)
+        viewModelScope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                val total = repo.getDeckCardCountOnce(deckId)
+                val firstPage = repo.getDeckCardsPage(deckId, limit = pageSize, offset = 0)
+                val images = repo.getImagesForCardIds(firstPage.map { it.id })
+                DeckCardsPagingState(
+                    deckId = deckId,
+                    cards = firstPage,
+                    totalCount = total,
+                    imagesByCard = images,
+                    isInitialLoading = false,
+                    isLoadingMore = false,
+                    hasMore = firstPage.size < total
+                )
+            }
+            synchronized(deckCardsCache) {
+                staleDeckIds.remove(deckId)
+                deckCardsCache[deckId] = loaded
+            }
+            if (_activeDeckCards.value.deckId == deckId) {
+                _activeDeckCards.value = loaded
+            }
+        }
+    }
+
+    private fun refreshActiveDeckCards(deckId: String) {
+        val currentCount = _activeDeckCards.value.takeIf { it.deckId == deckId }?.cards?.size ?: 60
+        val limit = maxOf(60, currentCount)
+        viewModelScope.launch {
+            val refreshed = withContext(Dispatchers.IO) {
+                val total = repo.getDeckCardCountOnce(deckId)
+                val page = repo.getDeckCardsPage(deckId, limit = limit, offset = 0)
+                val images = repo.getImagesForCardIds(page.map { it.id })
+                DeckCardsPagingState(
+                    deckId = deckId,
+                    cards = page,
+                    totalCount = total,
+                    imagesByCard = images,
+                    isInitialLoading = false,
+                    isLoadingMore = false,
+                    hasMore = page.size < total
+                )
+            }
+            synchronized(deckCardsCache) {
+                staleDeckIds.remove(deckId)
+                deckCardsCache[deckId] = refreshed
+            }
+            if (_activeDeckCards.value.deckId == deckId) {
+                _activeDeckCards.value = refreshed
+            }
+        }
+    }
+
+    fun loadMoreDeckCards(deckId: String, pageSize: Int = 60) {
+        val current = _activeDeckCards.value
+        if (current.deckId != deckId || current.isInitialLoading || current.isLoadingMore || !current.hasMore) return
+        _activeDeckCards.value = current.copy(isLoadingMore = true)
+        viewModelScope.launch {
+            val nextState = withContext(Dispatchers.IO) {
+                val offset = current.cards.size
+                val nextPage = repo.getDeckCardsPage(deckId, limit = pageSize, offset = offset)
+                val nextImages = repo.getImagesForCardIds(nextPage.map { it.id })
+                val mergedCards = current.cards + nextPage
+                val mergedImages = current.imagesByCard + nextImages
+                val total = maxOf(current.totalCount, mergedCards.size)
+                current.copy(
+                    cards = mergedCards,
+                    totalCount = total,
+                    imagesByCard = mergedImages,
+                    isLoadingMore = false,
+                    hasMore = nextPage.size == pageSize && mergedCards.size < total
+                )
+            }
+            synchronized(deckCardsCache) {
+                deckCardsCache[deckId] = nextState
+            }
+            if (_activeDeckCards.value.deckId == deckId) {
+                _activeDeckCards.value = nextState
+            }
+        }
+    }
+
+    suspend fun getAllCardIdsInDeck(deckId: String): List<String> = repo.getDeckCardIdsOnce(deckId)
+
+    fun refreshAnalyticsDashboardIfNeeded(force: Boolean = false) {
+        if (!force && !analyticsDirty && _analyticsDashboard.value != null) return
+        viewModelScope.launch {
+            val built = repo.loadAnalyticsDashboard()
+            _analyticsDashboard.value = built
+            analyticsDirty = false
+        }
+    }
+
+    fun loadDeckDetailAnalytics(deckId: String?) {
+        if (deckId == null) {
+            _selectedDeckAnalytics.value = null
+            return
+        }
+        viewModelScope.launch {
+            _selectedDeckAnalytics.value = repo.loadDeckDetailAnalytics(deckId)
+        }
+    }
+
     fun observeSubdecks(parentDeckId: String): Flow<List<DeckWithStats>> = repo.observeSubdecks(parentDeckId)
     fun observeCards(deckId: String): Flow<List<CardEntity>> = repo.observeCards(deckId)
     fun observeDecksByCategory(categoryId: String): Flow<List<DeckWithStats>> = repo.observeDecksByCategory(categoryId)
@@ -246,10 +414,13 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    suspend fun loadCombinedCramQueue(rootDeckId: String, filterDifficulty: CramDifficulty?): List<CardEntity> {
+    suspend fun loadCombinedCramQueue(rootDeckId: String, filterDifficulty: CramDifficulty?): List<CardEntity> =
+        loadCombinedCramQueue(rootDeckId, if (filterDifficulty != null) setOf(filterDifficulty) else emptySet())
+
+    suspend fun loadCombinedCramQueue(rootDeckId: String, filterDifficulties: Set<CramDifficulty>): List<CardEntity> {
         return withContext(Dispatchers.IO) {
             val cards = repo.getAllCardsInScope(rootDeckId)
-            DeckOrganizer.buildCramQueue(cards, filterDifficulty)
+            DeckOrganizer.buildCramQueue(cards, filterDifficulties)
         }
     }
 
@@ -522,7 +693,10 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun deleteCategory(category: CategoryEntity) {
-        viewModelScope.launch { repo.softDeleteCategory(category.id) }
+        viewModelScope.launch {
+            repo.softDeleteCategory(category.id)
+            _statusMessage.value = "Deleted category '${category.name}'. Associated decks and cards were kept."
+        }
     }
 
     fun updateSearchQuery(query: String) {
@@ -928,26 +1102,55 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     fun handlePickedImportFile(uri: Uri, onComplete: () -> Unit = {}) {
         val name = queryDisplayName(uri)
         if (name?.endsWith(".apkg", ignoreCase = true) == true) {
-            _pendingApkgImport.value = uri to name
+            _pendingApkgImport.value = PendingApkgImport(uri = uri, fileName = name, isScanning = true)
+            viewModelScope.launch {
+                val preview = runCatching {
+                    withContext(Dispatchers.IO) {
+                        getApplication<Application>().contentResolver.openInputStream(uri)?.use { input ->
+                            repo.previewApkgDuplicates(input)
+                        }
+                    }
+                }.getOrNull()
+                if (_pendingApkgImport.value?.uri == uri) {
+                    _pendingApkgImport.value = PendingApkgImport(
+                        uri = uri,
+                        fileName = name,
+                        preview = preview,
+                        isScanning = false
+                    )
+                }
+            }
         } else {
             loadBulkFileUri(uri, name)
         }
     }
 
-    fun confirmApkgImport(includeProgress: Boolean) {
+    fun confirmApkgImport(
+        includeProgress: Boolean,
+        duplicateStrategy: ApkgDuplicateStrategy = ApkgDuplicateStrategy.KEEP_EXISTING
+    ) {
         val pending = _pendingApkgImport.value ?: return
         _pendingApkgImport.value = null
         viewModelScope.launch {
             _isImporting.value = true
             runCatching {
                 withContext(Dispatchers.IO) {
-                    getApplication<Application>().contentResolver.openInputStream(pending.first)?.use { input ->
-                        repo.importApkg(input, includeProgress = includeProgress)
+                    getApplication<Application>().contentResolver.openInputStream(pending.uri)?.use { input ->
+                        repo.importApkg(
+                            inputStream = input,
+                            includeProgress = includeProgress,
+                            duplicateStrategy = duplicateStrategy
+                        )
                     } ?: error("Cannot open APKG file")
                 }
             }.onSuccess { summary ->
                 _apkgImportSummary.value = summary
-                _statusMessage.value = "APKG imported: ${summary.cardsAdded} card(s) added"
+                val parts = buildList {
+                    if (summary.cardsAdded > 0) add("${summary.cardsAdded} added")
+                    if (summary.cardsUpdated > 0) add("${summary.cardsUpdated} updated")
+                    if (summary.duplicatesSkipped > 0) add("${summary.duplicatesSkipped} skipped")
+                }.ifEmpty { listOf("0 cards added") }
+                _statusMessage.value = "APKG imported: ${parts.joinToString(", ")}"
             }.onFailure { e ->
                 _statusMessage.value = "APKG import failed: ${e.localizedMessage}"
             }

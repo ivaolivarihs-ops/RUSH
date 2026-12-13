@@ -10,6 +10,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -53,13 +55,19 @@ fun DeckDetailScreen(
     subdecks: List<DeckWithStats>,
     cards: List<CardEntity>,
     allDecks: List<DeckWithStats>,
-    allCards: List<CardEntity>,
+    modeStats: com.rush.flashcards.domain.DeckModeStats = com.rush.flashcards.domain.DeckModeStats(),
+    totalCardCount: Int = cards.size,
+    isInitialLoadingCards: Boolean = false,
+    isLoadingMoreCards: Boolean = false,
+    hasMoreCards: Boolean = false,
+    onLoadMoreCards: () -> Unit = {},
+    onLoadAllCardIds: (suspend () -> List<String>)? = null,
     categories: List<CategoryEntity>,
     imagesByCard: Map<String, List<CardImageEntity>>,
     imageFileProvider: (String) -> File?,
     onNavigateHome: () -> Unit,
     onStudyRecall: () -> Unit,
-    onStudyCram: (CramDifficulty?) -> Unit,
+    onStudyCram: (Set<CramDifficulty>) -> Unit,
     onOpenSubdeck: (String) -> Unit,
     onStudySubdeck: (String) -> Unit,
     onCreateSubdeck: (title: String, description: String) -> Unit,
@@ -109,11 +117,24 @@ fun DeckDetailScreen(
     val breadcrumbs = remember(deck.id, allDeckEntities) {
         DeckOrganizer.buildBreadcrumbs(deck.id, allDeckEntities)
     }
-    val modeStats = remember(deck.id, allDeckEntities, allCards) {
-        DeckOrganizer.computeDeckModeStats(deck.id, allDeckEntities, allCards)
-    }
+
     val currentCategoryName = remember(deck.categoryId, categories) {
-        categories.firstOrNull { it.id == deck.categoryId }?.name ?: "Uncategorized"
+        categories.firstOrNull { it.id == deck.categoryId }?.name ?: "No category"
+    }
+
+    val listState = rememberLazyListState()
+    val coroutineScope = rememberCoroutineScope()
+
+    LaunchedEffect(listState, cards.size, hasMoreCards, isLoadingMoreCards) {
+        snapshotFlow {
+            val layoutInfo = listState.layoutInfo
+            val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            lastVisible to layoutInfo.totalItemsCount
+        }.collect { (lastVisible, totalItems) ->
+            if (hasMoreCards && !isLoadingMoreCards && totalItems > 0 && lastVisible >= totalItems - 12) {
+                onLoadMoreCards()
+            }
+        }
     }
 
     Scaffold(
@@ -130,6 +151,7 @@ fun DeckDetailScreen(
         }
     ) { padding ->
         LazyColumn(
+            state = listState,
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier.fillMaxSize().padding(padding)
@@ -359,40 +381,89 @@ fun DeckDetailScreen(
                                         StudyCategoryPill(label = "Scheduled ($scheduledLaterCount)", color = CramColors.Easy, modifier = Modifier.weight(1f))
                                     }
                                     Button(onClick = onStudyRecall, modifier = Modifier.fillMaxWidth()) {
-                                        Text("Start RECALL (${modeStats.dueCards + modeStats.newCards} due/new)")
+                                        Text("START RECALL", fontWeight = FontWeight.Bold)
                                     }
                                 }
                             }
 
                             if (selectedStudyMode == StudyMode.CRAM && modeStats.totalCards > 0) {
+                                var selectedCramDifficulties by remember(deck.id) { mutableStateOf<Set<CramDifficulty>>(emptySet()) }
+                                val isAllSelected = selectedCramDifficulties.isEmpty()
+                                val matchingCramCount = if (isAllSelected) {
+                                    modeStats.totalCards
+                                } else {
+                                    (if (CramDifficulty.EASY in selectedCramDifficulties) modeStats.easyCount else 0) +
+                                        (if (CramDifficulty.MODERATE in selectedCramDifficulties) modeStats.moderateCount else 0) +
+                                        (if (CramDifficulty.DIFFICULT in selectedCramDifficulties) modeStats.difficultCount else 0)
+                                }
+
                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(
+                                        "Select difficulty:",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                        CramCategoryButton(
-                                            label = "Difficult (${modeStats.difficultCount})",
-                                            color = CramColors.Difficult,
-                                            enabled = modeStats.difficultCount > 0,
-                                            onClick = { onStudyCram(CramDifficulty.DIFFICULT) },
+                                        CramSelectableOption(
+                                            label = "Easy (${modeStats.easyCount})",
+                                            color = CramColors.Easy,
+                                            selected = CramDifficulty.EASY in selectedCramDifficulties,
+                                            enabled = modeStats.easyCount > 0,
+                                            onClick = {
+                                                selectedCramDifficulties = if (CramDifficulty.EASY in selectedCramDifficulties) {
+                                                    selectedCramDifficulties - CramDifficulty.EASY
+                                                } else {
+                                                    selectedCramDifficulties + CramDifficulty.EASY
+                                                }
+                                            },
                                             modifier = Modifier.weight(1f)
                                         )
-                                        CramCategoryButton(
+                                        CramSelectableOption(
                                             label = "Moderate (${modeStats.moderateCount})",
                                             color = CramColors.Moderate,
+                                            selected = CramDifficulty.MODERATE in selectedCramDifficulties,
                                             enabled = modeStats.moderateCount > 0,
-                                            onClick = { onStudyCram(CramDifficulty.MODERATE) },
+                                            onClick = {
+                                                selectedCramDifficulties = if (CramDifficulty.MODERATE in selectedCramDifficulties) {
+                                                    selectedCramDifficulties - CramDifficulty.MODERATE
+                                                } else {
+                                                    selectedCramDifficulties + CramDifficulty.MODERATE
+                                                }
+                                            },
                                             modifier = Modifier.weight(1f)
                                         )
                                     }
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                        CramCategoryButton(
-                                            label = "Easy (${modeStats.easyCount})",
-                                            color = CramColors.Easy,
-                                            enabled = modeStats.easyCount > 0,
-                                            onClick = { onStudyCram(CramDifficulty.EASY) },
+                                        CramSelectableOption(
+                                            label = "Difficult (${modeStats.difficultCount})",
+                                            color = CramColors.Difficult,
+                                            selected = CramDifficulty.DIFFICULT in selectedCramDifficulties,
+                                            enabled = modeStats.difficultCount > 0,
+                                            onClick = {
+                                                selectedCramDifficulties = if (CramDifficulty.DIFFICULT in selectedCramDifficulties) {
+                                                    selectedCramDifficulties - CramDifficulty.DIFFICULT
+                                                } else {
+                                                    selectedCramDifficulties + CramDifficulty.DIFFICULT
+                                                }
+                                            },
                                             modifier = Modifier.weight(1f)
                                         )
-                                        OutlinedButton(onClick = { onStudyCram(null) }, modifier = Modifier.weight(1f)) {
-                                            Text("All (${modeStats.totalCards})", maxLines = 1)
-                                        }
+                                        CramSelectableOption(
+                                            label = "ALL (${modeStats.totalCards})",
+                                            color = MaterialTheme.colorScheme.secondary,
+                                            selected = isAllSelected,
+                                            enabled = modeStats.totalCards > 0,
+                                            onClick = { selectedCramDifficulties = emptySet() },
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                    Button(
+                                        onClick = { onStudyCram(selectedCramDifficulties) },
+                                        enabled = matchingCramCount > 0,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text("START CRAMMING", fontWeight = FontWeight.Bold)
                                     }
                                 }
                             }
@@ -441,13 +512,7 @@ fun DeckDetailScreen(
                 }
             } else if (localSubdecks.isNotEmpty()) {
                 items(localSubdecks, key = { it.deck.id }) { sub ->
-                    val subStats = remember(sub.deck.id, allDeckEntities, allCards) {
-                        DeckOrganizer.computeDeckModeStats(sub.deck.id, allDeckEntities, allCards)
-                    }
-                    val enrichedSub = sub.copy(
-                        totalCards = subStats.totalCards,
-                        subdeckCount = subStats.childDeckCount
-                    )
+                    val enrichedSub = sub
                     val isDraggingSub = draggingSubdeckId == sub.deck.id
                     Box(
                         modifier = Modifier
@@ -525,12 +590,12 @@ fun DeckDetailScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            "Flashcards (${cards.size})",
+                            "Flashcards ($totalCardCount)",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                            if (cards.isNotEmpty()) {
+                            if (totalCardCount > 0 || cards.isNotEmpty()) {
                                 TextButton(onClick = {
                                     isSelectionMode = !isSelectionMode
                                     if (!isSelectionMode) selectedCardIds = emptySet()
@@ -547,7 +612,16 @@ fun DeckDetailScreen(
                     }
                 }
 
-                if (cards.isEmpty()) {
+                if (isInitialLoadingCards && cards.isEmpty()) {
+                    item {
+                        Box(
+                            modifier = Modifier.fillMaxWidth().padding(24.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator()
+                        }
+                    }
+                } else if (cards.isEmpty()) {
                     item {
                         Card(modifier = Modifier.fillMaxWidth()) {
                             Column(modifier = Modifier.padding(16.dp)) {
@@ -572,9 +646,18 @@ fun DeckDetailScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                                 ) {
-                                    val allSel = selectedCardIds.size == cards.size && cards.isNotEmpty()
+                                    val targetTotal = maxOf(totalCardCount, cards.size)
+                                    val allSel = selectedCardIds.size >= targetTotal && targetTotal > 0
                                     TextButton(onClick = {
-                                        selectedCardIds = if (allSel) emptySet() else cards.map { it.id }.toSet()
+                                        if (allSel) {
+                                            selectedCardIds = emptySet()
+                                        } else if (onLoadAllCardIds != null && totalCardCount > cards.size) {
+                                            coroutineScope.launch {
+                                                selectedCardIds = onLoadAllCardIds().toSet()
+                                            }
+                                        } else {
+                                            selectedCardIds = cards.map { it.id }.toSet()
+                                        }
                                     }) {
                                         Text(if (allSel) "Clear" else "Select All")
                                     }
@@ -592,8 +675,12 @@ fun DeckDetailScreen(
                     }
                     items(cards, key = { it.id }) { card ->
                         val imgs = imagesByCard[card.id].orEmpty()
-                        val frontFiles = imgs.filter { it.side == CardSide.FRONT }.mapNotNull { imageFileProvider(it.fileName) }
-                        val backFiles = imgs.filter { it.side == CardSide.BACK }.mapNotNull { imageFileProvider(it.fileName) }
+                        val frontFiles = remember(card.id, imgs) {
+                            imgs.filter { it.side == CardSide.FRONT }.mapNotNull { imageFileProvider(it.fileName) }
+                        }
+                        val backFiles = remember(card.id, imgs) {
+                            imgs.filter { it.side == CardSide.BACK }.mapNotNull { imageFileProvider(it.fileName) }
+                        }
                         val isSelected = card.id in selectedCardIds
 
                         Card(
@@ -656,6 +743,22 @@ fun DeckDetailScreen(
                                         IconButton(onClick = { onDeleteCard(card.id) }) {
                                             Icon(Icons.Filled.Delete, contentDescription = "Delete")
                                         }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (hasMoreCards || isLoadingMoreCards) {
+                        item(key = "load_more_cards_footer") {
+                            Box(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (isLoadingMoreCards) {
+                                    CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.5.dp)
+                                } else {
+                                    OutlinedButton(onClick = onLoadMoreCards) {
+                                        Text("Load More (${cards.size} / $totalCardCount)")
                                     }
                                 }
                             }
@@ -917,7 +1020,7 @@ fun DeckDetailScreen(
                                 .padding(vertical = 4.dp)
                         ) {
                             RadioButton(selected = selectedCatId == null, onClick = { selectedCatId = null })
-                            Text("Uncategorized", style = MaterialTheme.typography.bodyMedium)
+                            Text("None (No Category)", style = MaterialTheme.typography.bodyMedium)
                         }
                         filteredCats.forEach { cat ->
                             Row(
@@ -1091,5 +1194,47 @@ private fun CramCategoryButton(
         modifier = modifier
     ) {
         Text(label, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
+    }
+}
+
+@Composable
+private fun CramSelectableOption(
+    label: String,
+    color: Color,
+    selected: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = when {
+            !enabled -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+            selected -> color.copy(alpha = 0.24f)
+            else -> color.copy(alpha = 0.08f)
+        },
+        border = BorderStroke(
+            width = if (selected) 2.dp else 1.dp,
+            color = when {
+                !enabled -> MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)
+                selected -> color
+                else -> color.copy(alpha = 0.45f)
+            }
+        ),
+        modifier = modifier
+            .height(42.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(enabled = enabled, onClick = onClick)
+    ) {
+        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp)) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                color = if (enabled) color else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }

@@ -2,8 +2,29 @@ package com.rush.flashcards.data.local.dao
 
 import androidx.room.*
 import com.rush.flashcards.data.local.entity.CardEntity
+import com.rush.flashcards.data.local.entity.CardStatus
 import com.rush.flashcards.data.local.entity.CramDifficulty
 import kotlinx.coroutines.flow.Flow
+
+data class CardStatProjection(
+    val id: String,
+    val deckId: String,
+    val status: CardStatus,
+    val cramDifficulty: CramDifficulty,
+    val dueAt: Long?
+)
+
+data class DeckCardAggregate(
+    val deckId: String,
+    val totalCount: Int,
+    val knownCount: Int,
+    val difficultCount: Int,
+    val newCount: Int,
+    val dueCount: Int,
+    val cramEasyCount: Int,
+    val cramModerateCount: Int,
+    val cramDifficultCount: Int
+)
 
 data class CardSearchHit(
     @Embedded val card: CardEntity,
@@ -20,6 +41,62 @@ interface CardDao {
 
     @Query("UPDATE cards SET deletedAt = :deletedAt WHERE id IN (:cardIds)")
     suspend fun softDeleteCards(cardIds: List<String>, deletedAt: Long = System.currentTimeMillis())
+
+    @Query("SELECT id, deckId, status, cramDifficulty, dueAt FROM cards WHERE deletedAt IS NULL")
+    fun observeStatProjections(): Flow<List<CardStatProjection>>
+
+    @Query("""
+        SELECT deckId,
+               COUNT(*) AS totalCount,
+               COALESCE(SUM(CASE WHEN status = 'REVIEW' THEN 1 ELSE 0 END), 0) AS knownCount,
+               COALESCE(SUM(CASE WHEN cramDifficulty = 'DIFFICULT' OR (cramDifficulty = 'NONE' AND (status = 'RELEARNING' OR status = 'LEARNING')) THEN 1 ELSE 0 END), 0) AS difficultCount,
+               COALESCE(SUM(CASE WHEN status = 'NEW' THEN 1 ELSE 0 END), 0) AS newCount,
+               COALESCE(SUM(CASE WHEN status != 'NEW' AND (dueAt IS NULL OR dueAt <= (CAST(strftime('%s','now') AS INTEGER) * 1000)) THEN 1 ELSE 0 END), 0) AS dueCount,
+               COALESCE(SUM(CASE WHEN cramDifficulty = 'EASY' THEN 1 ELSE 0 END), 0) AS cramEasyCount,
+               COALESCE(SUM(CASE WHEN cramDifficulty = 'MODERATE' THEN 1 ELSE 0 END), 0) AS cramModerateCount,
+               COALESCE(SUM(CASE WHEN cramDifficulty = 'DIFFICULT' THEN 1 ELSE 0 END), 0) AS cramDifficultCount
+        FROM cards
+        WHERE deletedAt IS NULL
+        GROUP BY deckId
+    """)
+    fun observeDeckCardAggregates(): Flow<List<DeckCardAggregate>>
+
+    @Query("""
+        SELECT deckId,
+               COUNT(*) AS totalCount,
+               COALESCE(SUM(CASE WHEN status = 'REVIEW' THEN 1 ELSE 0 END), 0) AS knownCount,
+               COALESCE(SUM(CASE WHEN cramDifficulty = 'DIFFICULT' OR (cramDifficulty = 'NONE' AND (status = 'RELEARNING' OR status = 'LEARNING')) THEN 1 ELSE 0 END), 0) AS difficultCount,
+               COALESCE(SUM(CASE WHEN status = 'NEW' THEN 1 ELSE 0 END), 0) AS newCount,
+               COALESCE(SUM(CASE WHEN status != 'NEW' AND (dueAt IS NULL OR dueAt <= :nowMs) THEN 1 ELSE 0 END), 0) AS dueCount,
+               COALESCE(SUM(CASE WHEN cramDifficulty = 'EASY' THEN 1 ELSE 0 END), 0) AS cramEasyCount,
+               COALESCE(SUM(CASE WHEN cramDifficulty = 'MODERATE' THEN 1 ELSE 0 END), 0) AS cramModerateCount,
+               COALESCE(SUM(CASE WHEN cramDifficulty = 'DIFFICULT' THEN 1 ELSE 0 END), 0) AS cramDifficultCount
+        FROM cards
+        WHERE deletedAt IS NULL
+        GROUP BY deckId
+    """)
+    suspend fun getDeckCardAggregatesOnce(nowMs: Long = System.currentTimeMillis()): List<DeckCardAggregate>
+
+    @Query("SELECT id, deckId, status, cramDifficulty, dueAt FROM cards WHERE deletedAt IS NULL")
+    suspend fun getStatProjectionsOnce(): List<CardStatProjection>
+
+    @Query("SELECT * FROM cards WHERE deckId = :deckId AND deletedAt IS NULL ORDER BY sortOrder ASC, createdAt ASC LIMIT :limit OFFSET :offset")
+    suspend fun getByDeckPagedOnce(deckId: String, limit: Int, offset: Int): List<CardEntity>
+
+    @Query("SELECT COUNT(*) FROM cards WHERE deckId = :deckId AND deletedAt IS NULL")
+    fun observeCountByDeck(deckId: String): Flow<Int>
+
+    @Query("SELECT COUNT(*) FROM cards WHERE deckId = :deckId AND deletedAt IS NULL")
+    suspend fun getCountByDeckOnce(deckId: String): Int
+
+    @Query("SELECT id FROM cards WHERE deckId = :deckId AND deletedAt IS NULL ORDER BY sortOrder ASC, createdAt ASC")
+    suspend fun getCardIdsByDeckOnce(deckId: String): List<String>
+
+    @Query("SELECT COUNT(*) FROM cards WHERE deletedAt IS NULL")
+    fun observeTotalCount(): Flow<Int>
+
+    @Query("SELECT * FROM cards WHERE deletedAt IS NULL LIMIT :limit OFFSET :offset")
+    suspend fun getPagedOnce(limit: Int, offset: Int): List<CardEntity>
 
     @Query("SELECT * FROM cards WHERE deletedAt IS NULL")
     fun observeAll(): Flow<List<CardEntity>>

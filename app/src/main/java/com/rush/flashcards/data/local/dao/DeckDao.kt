@@ -210,6 +210,9 @@ interface DeckDao {
     @Query("UPDATE decks SET categoryId = :categoryId, updatedAt = :updatedAt WHERE id = :id")
     suspend fun assignCategory(id: String, categoryId: String?, updatedAt: Long = System.currentTimeMillis())
 
+    @Query("UPDATE decks SET categoryId = NULL, updatedAt = :updatedAt WHERE categoryId = :categoryId")
+    suspend fun clearCategoryFromDecks(categoryId: String, updatedAt: Long = System.currentTimeMillis())
+
     @Query("UPDATE decks SET lastStudiedAt = :timestamp, updatedAt = :timestamp WHERE id = :id")
     suspend fun updateLastStudied(id: String, timestamp: Long? = System.currentTimeMillis())
 
