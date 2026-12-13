@@ -36,6 +36,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import com.rush.flashcards.data.drive.GoogleDriveBackupCoordinator
 import com.rush.flashcards.data.export.ExportFormat
 import com.rush.flashcards.data.local.dao.DeckWithStats
 import com.rush.flashcards.data.local.entity.CardEntity
@@ -366,7 +367,11 @@ fun DeckDetailScreen(
                                                 onClick = {
                                                     showExportMenu = false
                                                     val safeName = deck.title.replace(Regex("[^a-zA-Z0-9_-]"), "_")
-                                                    val fileName = "$safeName.${fmt.extension}"
+                                                    val fileName = if (fmt == ExportFormat.APKG) {
+                                                        GoogleDriveBackupCoordinator.buildStandardBackupFilename(System.currentTimeMillis())
+                                                    } else {
+                                                        "$safeName.${fmt.extension}"
+                                                    }
                                                     if (fmt == ExportFormat.APKG) {
                                                         pendingApkgExportFileName = fileName
                                                     } else {

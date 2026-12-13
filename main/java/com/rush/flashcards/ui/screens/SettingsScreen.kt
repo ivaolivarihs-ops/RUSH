@@ -491,7 +491,7 @@ fun SettingsScreen(
                         var selectedIds by remember(driveStatus.availableBackups) {
                             mutableStateOf(
                                 driveStatus.availableBackups
-                                    .filter { !it.name.startsWith("RUSH_Backup_") && it.name != "rush_sync_latest.apkg" }
+                                    .filter { !it.name.endsWith(" RUSH.apkg") && !it.name.startsWith("RUSH_Backup_") && it.name != "rush_sync_latest.apkg" }
                                     .map { it.id }
                                     .toSet()
                             )
@@ -543,7 +543,7 @@ fun SettingsScreen(
                                         )
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(file.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                                            val kind = if (file.name.startsWith("RUSH_Backup_")) {
+                                            val kind = if (file.name.endsWith(" RUSH.apkg") || file.name.startsWith("RUSH_Backup_")) {
                                                 "Dated snapshot"
                                             } else if (file.name == "rush_sync_latest.apkg") {
                                                 "Auto-sync snapshot"

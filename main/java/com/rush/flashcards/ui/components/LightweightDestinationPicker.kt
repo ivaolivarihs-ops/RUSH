@@ -41,11 +41,6 @@ sealed interface MoveSelectionRequest {
     }
 }
 
-private enum class DestinationPickerMode {
-    SEARCH,
-    BROWSE_FOLDERS
-}
-
 @OptIn(ExperimentalMaterial3Api::class, FlowPreview::class)
 @Composable
 fun LightweightDestinationPickerSheet(
@@ -78,12 +73,12 @@ fun LightweightDestinationPickerSheet(
         }.take(5)
     }
 
-    var pickerMode by remember { mutableStateOf(DestinationPickerMode.SEARCH) }
-    var browsingParentId by remember { mutableStateOf<String?>(null) }
-    var searchResults by remember(searchIndex, excludedIds) {
-        mutableStateOf(searchIndex.search("", excludedIds))
-    }
+    // Null means browsing root major decks; non-null navigates into a nested deck by internal parent ID
+    var currentParentId by remember { mutableStateOf<String?>(null) }
     var activeDebouncedQuery by remember { mutableStateOf("") }
+    var searchResults by remember(searchIndex, excludedIds) {
+        mutableStateOf<List<DestinationIndexEntry>>(emptyList())
+    }
 
     var hasPicked by remember { mutableStateOf(false) }
     var selectedTargetId by remember { mutableStateOf<String?>(null) }
@@ -99,62 +94,42 @@ fun LightweightDestinationPickerSheet(
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 20.dp)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                val label = when (request) {
-                    is MoveSelectionRequest.MoveDecks -> "Move ${request.itemCount} Deck(s)"
-                    is MoveSelectionRequest.MoveCards -> "Move ${request.itemCount} Flashcard(s)"
-                }
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold
-                )
-                SingleChoiceSegmentedButtonRow {
-                    SegmentedButton(
-                        selected = pickerMode == DestinationPickerMode.SEARCH,
-                        onClick = { pickerMode = DestinationPickerMode.SEARCH },
-                        shape = SegmentedButtonDefaults.itemShape(0, 2),
-                        icon = {}
-                    ) { Text("Search") }
-                    SegmentedButton(
-                        selected = pickerMode == DestinationPickerMode.BROWSE_FOLDERS,
-                        onClick = { pickerMode = DestinationPickerMode.BROWSE_FOLDERS },
-                        shape = SegmentedButtonDefaults.itemShape(1, 2),
-                        icon = {}
-                    ) { Text("Folders") }
-                }
+            val headerTitle = when (request) {
+                is MoveSelectionRequest.MoveDecks -> "Move ${request.itemCount} Deck(s)"
+                is MoveSelectionRequest.MoveCards -> "Move ${request.itemCount} Flashcard(s)"
             }
+            Text(
+                text = headerTitle,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
 
-            if (pickerMode == DestinationPickerMode.SEARCH) {
-                IsolatedDestinationSearchInput(
-                    searchIndex = searchIndex,
-                    excludedIds = excludedIds,
-                    onResultsReady = { query, results ->
-                        activeDebouncedQuery = query
-                        searchResults = results
-                    }
-                )
-            } else {
-                val currentFolder = browsingParentId?.let { searchIndex.entriesById[it] }
+            IsolatedDestinationSearchInput(
+                searchIndex = searchIndex,
+                excludedIds = excludedIds,
+                onResultsReady = { query, results ->
+                    activeDebouncedQuery = query
+                    searchResults = results
+                }
+            )
+
+            // Current folder header (name-only: displays only current deck title, never paths or IDs)
+            if (activeDebouncedQuery.isEmpty() && currentParentId != null) {
+                val currentFolder = currentParentId?.let { searchIndex.entriesById[it] }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    if (browsingParentId != null) {
-                        IconButton(
-                            onClick = { browsingParentId = currentFolder?.parentDeckId }
-                        ) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Up one folder")
-                        }
+                    IconButton(
+                        onClick = { currentParentId = currentFolder?.parentDeckId }
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                     Text(
-                        text = currentFolder?.path ?: "All Top-Level Folders",
-                        style = MaterialTheme.typography.labelLarge,
+                        text = currentFolder?.title.orEmpty(),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
@@ -168,20 +143,48 @@ fun LightweightDestinationPickerSheet(
                     .fillMaxWidth()
                     .heightIn(min = 180.dp, max = 340.dp)
             ) {
-                if (pickerMode == DestinationPickerMode.SEARCH) {
-                    if (activeDebouncedQuery.isEmpty() && recentEntries.isNotEmpty()) {
+                if (activeDebouncedQuery.isNotEmpty()) {
+                    if (allowTopLevelHome && "home".contains(activeDebouncedQuery)) {
+                        item(key = "__search_home__") {
+                            NameOnlyDestinationRow(
+                                name = "Home",
+                                selected = hasPicked && selectedTargetId == null,
+                                onSelect = {
+                                    selectedTargetId = null
+                                    hasPicked = true
+                                }
+                            )
+                        }
+                    }
+                    items(searchResults, key = { it.id }) { entry ->
+                        NameOnlyDestinationRow(
+                            name = entry.title,
+                            selected = hasPicked && selectedTargetId == entry.id,
+                            onSelect = {
+                                selectedTargetId = entry.id
+                                hasPicked = true
+                            },
+                            onOpenNested = if (entry.hasChildren) {
+                                {
+                                    currentParentId = entry.id
+                                    activeDebouncedQuery = ""
+                                }
+                            } else null
+                        )
+                    }
+                } else {
+                    if (currentParentId == null && recentEntries.isNotEmpty()) {
                         item(key = "__recent_header__") {
                             Text(
-                                "Recently Used",
+                                text = "Recent",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)
                             )
                         }
                         items(recentEntries, key = { "recent_${it.id}" }) { entry ->
-                            DestinationRow(
-                                title = entry.title,
-                                subtitle = entry.path,
+                            NameOnlyDestinationRow(
+                                name = entry.title,
                                 selected = hasPicked && selectedTargetId == entry.id,
                                 onSelect = {
                                     selectedTargetId = entry.id
@@ -189,22 +192,15 @@ fun LightweightDestinationPickerSheet(
                                 }
                             )
                         }
-                        item(key = "__all_header__") {
+                        item(key = "__decks_header__") {
                             HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                            Text(
-                                "All Destinations",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(bottom = 2.dp)
-                            )
                         }
                     }
 
-                    if (allowTopLevelHome && (activeDebouncedQuery.isEmpty() || "top-level home".contains(activeDebouncedQuery))) {
-                        item(key = "__top_level_home__") {
-                            DestinationRow(
-                                title = "Top-level (Home)",
-                                subtitle = null,
+                    if (allowTopLevelHome && currentParentId == null) {
+                        item(key = "__root_home__") {
+                            NameOnlyDestinationRow(
+                                name = "Home",
                                 selected = hasPicked && selectedTargetId == null,
                                 onSelect = {
                                     selectedTargetId = null
@@ -214,46 +210,20 @@ fun LightweightDestinationPickerSheet(
                         }
                     }
 
-                    items(searchResults, key = { it.id }) { entry ->
-                        DestinationRow(
-                            title = entry.title,
-                            subtitle = if (entry.path != entry.title) entry.path else null,
-                            selected = hasPicked && selectedTargetId == entry.id,
-                            onSelect = {
-                                selectedTargetId = entry.id
-                                hasPicked = true
-                            }
-                        )
-                    }
-                } else {
-                    if (allowTopLevelHome && browsingParentId == null) {
-                        item(key = "__browse_home__") {
-                            DestinationRow(
-                                title = "Top-level (Home)",
-                                subtitle = null,
-                                selected = hasPicked && selectedTargetId == null,
-                                onSelect = {
-                                    selectedTargetId = null
-                                    hasPicked = true
-                                }
-                            )
-                        }
-                    }
-                    val folderChildren = remember(browsingParentId, searchIndex, excludedIds) {
-                        searchIndex.childrenByParent[browsingParentId].orEmpty()
+                    val levelEntries = remember(currentParentId, searchIndex, excludedIds) {
+                        searchIndex.childrenByParent[currentParentId].orEmpty()
                             .filter { it.id !in excludedIds }
                     }
-                    items(folderChildren, key = { "folder_${it.id}" }) { entry ->
-                        DestinationRow(
-                            title = entry.title,
-                            subtitle = null,
+                    items(levelEntries, key = { it.id }) { entry ->
+                        NameOnlyDestinationRow(
+                            name = entry.title,
                             selected = hasPicked && selectedTargetId == entry.id,
                             onSelect = {
                                 selectedTargetId = entry.id
                                 hasPicked = true
                             },
-                            onOpenFolder = if (entry.hasChildren) {
-                                { browsingParentId = entry.id }
+                            onOpenNested = if (entry.hasChildren) {
+                                { currentParentId = entry.id }
                             } else null
                         )
                     }
@@ -284,7 +254,7 @@ fun LightweightDestinationPickerSheet(
                         }
                     }
                 ) {
-                    Text(if (isExecutingMove) "Moving..." else "Move Here")
+                    Text(if (isExecutingMove) "Moving..." else "Move")
                 }
             }
         }
@@ -306,8 +276,12 @@ private fun IsolatedDestinationSearchInput(
             .distinctUntilChanged()
             .collectLatest { raw ->
                 val trimmed = raw.trim()
-                val matches = withContext(Dispatchers.Default) {
-                    searchIndex.search(trimmed, excludedIds)
+                val matches = if (trimmed.isEmpty()) {
+                    emptyList()
+                } else {
+                    withContext(Dispatchers.Default) {
+                        searchIndex.search(trimmed, excludedIds)
+                    }
                 }
                 onResultsReady(trimmed.lowercase(), matches)
             }
@@ -316,12 +290,12 @@ private fun IsolatedDestinationSearchInput(
     OutlinedTextField(
         value = queryText,
         onValueChange = { queryText = it },
-        label = { Text("Search destination folder or deck") },
+        label = { Text("Search deck name") },
         leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
         trailingIcon = {
             if (queryText.isNotEmpty()) {
                 IconButton(onClick = { queryText = "" }) {
-                    Icon(Icons.Filled.Clear, contentDescription = "Clear search")
+                    Icon(Icons.Filled.Clear, contentDescription = "Clear")
                 }
             }
         },
@@ -331,12 +305,11 @@ private fun IsolatedDestinationSearchInput(
 }
 
 @Composable
-private fun DestinationRow(
-    title: String,
-    subtitle: String?,
+private fun NameOnlyDestinationRow(
+    name: String,
     selected: Boolean,
     onSelect: () -> Unit,
-    onOpenFolder: (() -> Unit)? = null
+    onOpenNested: (() -> Unit)? = null
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -346,25 +319,23 @@ private fun DestinationRow(
             .padding(vertical = 4.dp)
     ) {
         RadioButton(selected = selected, onClick = onSelect)
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodyMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            if (!subtitle.isNullOrBlank()) {
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-        if (onOpenFolder != null) {
-            IconButton(onClick = onOpenFolder) {
+        Text(
+            text = name,
+            style = MaterialTheme.typography.bodyMedium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .weight(1f)
+                .clickable {
+                    if (onOpenNested != null) {
+                        onOpenNested()
+                    } else {
+                        onSelect()
+                    }
+                }
+        )
+        if (onOpenNested != null) {
+            IconButton(onClick = onOpenNested) {
                 Icon(
                     Icons.AutoMirrored.Filled.KeyboardArrowRight,
                     contentDescription = "Open subdecks"

@@ -2,23 +2,35 @@ package com.rush.flashcards.domain
 
 import com.rush.flashcards.data.local.entity.DeckEntity
 
+/**
+ * Lightweight internal destination entry.
+ * Holds internal deck/parent identifiers exclusively for navigation and move execution,
+ * while exposing only clean display titles to the UI.
+ */
 data class DestinationIndexEntry(
     val id: String,
     val title: String,
     val parentDeckId: String?,
     val isMainDeck: Boolean,
-    val path: String,
     val lowerTitle: String,
-    val lowerPath: String,
     val hasChildren: Boolean
 )
 
+/**
+ * Precomputed, immutable destination registry built off the main thread whenever
+ * decks are created, renamed, moved, or deleted.
+ * Completely decoupled from flashcard contents, media, and Anki export structures.
+ */
 data class DestinationSearchIndex(
     val entries: List<DestinationIndexEntry> = emptyList(),
     val entriesById: Map<String, DestinationIndexEntry> = emptyMap(),
     val childrenByParent: Map<String?, List<DestinationIndexEntry>> = emptyMap(),
     val topLevelEntries: List<DestinationIndexEntry> = emptyList()
 ) {
+    /**
+     * Collects all descendant IDs (inclusive of [rootId]) using the pre-grouped adjacency map
+     * so a deck cannot be moved into itself or any nested subdeck.
+     */
     fun collectBlockedSubtree(rootId: String, out: MutableSet<String>) {
         val queue = ArrayDeque<String>()
         if (out.add(rootId)) queue.add(rootId)
@@ -30,6 +42,10 @@ data class DestinationSearchIndex(
         }
     }
 
+    /**
+     * Fast, indexed name-only search over pre-lowercased deck and subdeck titles.
+     * Supports multi-token queries (e.g. "cardio rhythm") and ranks prefix matches first.
+     */
     fun search(
         rawQuery: String,
         excludedIds: Set<String> = emptySet(),
@@ -44,33 +60,34 @@ data class DestinationSearchIndex(
             return if (excludedIds.isEmpty()) entries else entries.filter { it.id !in excludedIds }
         }
 
-        val titleHits = ArrayList<DestinationIndexEntry>()
-        val pathHits = ArrayList<DestinationIndexEntry>()
+        val prefixHits = ArrayList<DestinationIndexEntry>()
+        val substringHits = ArrayList<DestinationIndexEntry>()
+        val firstToken = tokens[0]
 
         for (entry in entries) {
             if (entry.id in excludedIds) continue
             var matchesAll = true
             for (i in tokens.indices) {
-                if (!entry.lowerPath.contains(tokens[i])) {
+                if (!entry.lowerTitle.contains(tokens[i])) {
                     matchesAll = false
                     break
                 }
             }
             if (matchesAll) {
-                if (entry.lowerTitle.contains(tokens[0])) {
-                    titleHits.add(entry)
+                if (entry.lowerTitle.startsWith(firstToken)) {
+                    prefixHits.add(entry)
                 } else {
-                    pathHits.add(entry)
+                    substringHits.add(entry)
                 }
-                if (titleHits.size + pathHits.size >= limit) break
+                if (prefixHits.size + substringHits.size >= limit) break
             }
         }
 
-        if (pathHits.isEmpty()) return titleHits
-        if (titleHits.isEmpty()) return pathHits
-        return ArrayList<DestinationIndexEntry>(titleHits.size + pathHits.size).apply {
-            addAll(titleHits)
-            addAll(pathHits)
+        if (substringHits.isEmpty()) return prefixHits
+        if (prefixHits.isEmpty()) return substringHits
+        return ArrayList<DestinationIndexEntry>(prefixHits.size + substringHits.size).apply {
+            addAll(prefixHits)
+            addAll(substringHits)
         }
     }
 
@@ -82,48 +99,28 @@ data class DestinationSearchIndex(
             val activeDecks = decks.filter { it.deletedAt == null && !it.isArchived }
             if (activeDecks.isEmpty()) return EMPTY
 
-            val byId = HashMap<String, DeckEntity>(activeDecks.size * 2)
             val rawChildren = HashMap<String?, MutableList<DeckEntity>>()
             for (d in activeDecks) {
-                byId[d.id] = d
                 rawChildren.getOrPut(d.parentDeckId) { ArrayList() }.add(d)
-            }
-
-            val pathCache = HashMap<String, String>(activeDecks.size * 2)
-            fun resolvePath(deckId: String): String {
-                pathCache[deckId]?.let { return it }
-                val chain = ArrayList<String>(4)
-                val visited = HashSet<String>(4)
-                var curr: DeckEntity? = byId[deckId]
-                while (curr != null && visited.add(curr.id)) {
-                    chain.add(curr.title)
-                    curr = curr.parentDeckId?.let { byId[it] }
-                }
-                val built = chain.asReversed().joinToString(" / ")
-                pathCache[deckId] = built
-                return built
             }
 
             val builtEntries = ArrayList<DestinationIndexEntry>(activeDecks.size)
             val entryMap = HashMap<String, DestinationIndexEntry>(activeDecks.size * 2)
 
             for (d in activeDecks) {
-                val path = resolvePath(d.id)
                 val item = DestinationIndexEntry(
                     id = d.id,
                     title = d.title,
                     parentDeckId = d.parentDeckId,
                     isMainDeck = d.isMainDeck,
-                    path = path,
                     lowerTitle = d.title.lowercase(),
-                    lowerPath = path.lowercase(),
                     hasChildren = !rawChildren[d.id].isNullOrEmpty()
                 )
                 builtEntries.add(item)
                 entryMap[d.id] = item
             }
 
-            builtEntries.sortBy { it.lowerPath }
+            builtEntries.sortBy { it.lowerTitle }
 
             val childrenByParent = HashMap<String?, List<DestinationIndexEntry>>(rawChildren.size * 2)
             for ((parentId, children) in rawChildren) {
