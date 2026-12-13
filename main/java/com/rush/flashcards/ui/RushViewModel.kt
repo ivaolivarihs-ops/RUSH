@@ -19,6 +19,7 @@ import com.rush.flashcards.data.repository.ApkgDuplicateStrategy
 import com.rush.flashcards.data.repository.ApkgImportSummary
 import com.rush.flashcards.data.repository.GlobalSearchResults
 import com.rush.flashcards.domain.*
+import com.rush.flashcards.ui.components.MoveSelectionRequest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
@@ -111,6 +112,39 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     private val quizletImporter = QuizletImporter()
     private val bulkImporter = BulkImporter()
     private val undoRedoManager = UndoRedoManager()
+
+    val destinationSearchIndex: StateFlow<DestinationSearchIndex> = repo.observeDestinationSearchIndex()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, DestinationSearchIndex.EMPTY)
+
+    private val _activeMoveRequest = MutableStateFlow<MoveSelectionRequest?>(null)
+    val activeMoveRequest: StateFlow<MoveSelectionRequest?> = _activeMoveRequest.asStateFlow()
+
+    private val _isExecutingMove = MutableStateFlow(false)
+    val isExecutingMove: StateFlow<Boolean> = _isExecutingMove.asStateFlow()
+
+    private val _recentDestinationIds = MutableStateFlow<List<String>>(emptyList())
+    val recentDestinationIds: StateFlow<List<String>> = _recentDestinationIds.asStateFlow()
+
+    fun openMoveDecksPicker(deckIds: Set<String>) {
+        if (deckIds.isEmpty()) return
+        _activeMoveRequest.value = MoveSelectionRequest.MoveDecks(deckIds)
+    }
+
+    fun openMoveCardsPicker(cardIds: Set<String>, sourceDeckId: String? = null) {
+        if (cardIds.isEmpty()) return
+        _activeMoveRequest.value = MoveSelectionRequest.MoveCards(cardIds, sourceDeckId)
+    }
+
+    fun closeMovePicker() {
+        if (!_isExecutingMove.value) {
+            _activeMoveRequest.value = null
+        }
+    }
+
+    private fun recordRecentDestination(destId: String?) {
+        if (destId.isNullOrBlank()) return
+        _recentDestinationIds.value = (listOf(destId) + _recentDestinationIds.value.filter { it != destId }).take(8)
+    }
 
     val allDecks: StateFlow<List<DeckWithStats>> = repo.observeAllDecks()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -399,10 +433,17 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun moveCardsToDeck(cardIds: List<String>, targetDeckId: String) {
-        if (cardIds.isEmpty()) return
+        if (cardIds.isEmpty() || _isExecutingMove.value) return
         viewModelScope.launch {
-            repo.moveCardsToDeck(cardIds, targetDeckId)
-            _statusMessage.value = "Moved ${cardIds.size} card(s)"
+            _isExecutingMove.value = true
+            try {
+                repo.moveCardsToDeck(cardIds, targetDeckId)
+                recordRecentDestination(targetDeckId)
+                _statusMessage.value = "Moved ${cardIds.size} card(s)"
+            } finally {
+                _isExecutingMove.value = false
+                _activeMoveRequest.value = null
+            }
         }
     }
 
@@ -474,13 +515,20 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun moveDecksToParent(deckIds: List<String>, newParentDeckId: String?) {
-        if (deckIds.isEmpty()) return
+        if (deckIds.isEmpty() || _isExecutingMove.value) return
         viewModelScope.launch {
-            val movedCount = repo.moveDecksToParent(deckIds, newParentDeckId)
-            _statusMessage.value = if (movedCount > 0) {
-                "Moved $movedCount deck(s)"
-            } else {
-                "Cannot move a deck into itself or its subdeck"
+            _isExecutingMove.value = true
+            try {
+                val movedCount = repo.moveDecksToParent(deckIds, newParentDeckId)
+                if (movedCount > 0) {
+                    recordRecentDestination(newParentDeckId)
+                    _statusMessage.value = "Moved $movedCount deck(s)"
+                } else {
+                    _statusMessage.value = "Cannot move a deck into itself or its subdeck"
+                }
+            } finally {
+                _isExecutingMove.value = false
+                _activeMoveRequest.value = null
             }
         }
     }

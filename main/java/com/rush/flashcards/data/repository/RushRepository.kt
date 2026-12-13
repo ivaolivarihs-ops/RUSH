@@ -163,6 +163,12 @@ class RushRepository(
         AnalyticsEngine.buildDeckDetailAnalytics(deckId, decks, scopedCards, scopedHistory)
     }
 
+    fun observeDestinationSearchIndex(): Flow<DestinationSearchIndex> =
+        deckDao.observeAllNonDeletedRaw()
+            .map { decks -> DestinationSearchIndex.buildFromDecks(decks) }
+            .flowOn(Dispatchers.Default)
+            .distinctUntilChanged()
+
     fun observeAllDecks(): Flow<List<DeckWithStats>> = hierarchicalDeckStatsFlow.map { statsMap ->
         statsMap.values
             .filter { !it.deck.isArchived }

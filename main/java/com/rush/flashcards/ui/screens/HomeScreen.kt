@@ -49,6 +49,7 @@ fun HomeScreen(
     onReorderDecks: (List<String>) -> Unit = {},
     allDecks: List<DeckWithStats> = topLevelDecks,
     onMoveDecks: (List<String>, String?) -> Unit = { _, _ -> },
+    onOpenMoveDecksPicker: ((Set<String>) -> Unit)? = null,
     onDeleteDecksBatch: (List<String>) -> Unit = {}
 ) {
     var editingDeck by remember { mutableStateOf<DeckWithStats?>(null) }
@@ -89,7 +90,7 @@ fun HomeScreen(
                         )
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = { showBulkMoveDialog = true }) {
+                        IconButton(onClick = { if (onOpenMoveDecksPicker != null) onOpenMoveDecksPicker(selectedDeckIds) else showBulkMoveDialog = true }) {
                             Icon(Icons.Filled.DriveFileMove, contentDescription = "Move Selected")
                         }
                         IconButton(onClick = { showBulkDeleteDialog = true }) {

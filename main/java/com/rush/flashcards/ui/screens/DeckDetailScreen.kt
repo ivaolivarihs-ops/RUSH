@@ -97,6 +97,8 @@ fun DeckDetailScreen(
     onMoveDecksBatch: (List<String>, String?) -> Unit = { ids, dest -> ids.forEach { onMoveSubdeck(it, dest) } },
     onDeleteDecksBatch: (List<String>) -> Unit = { ids -> ids.forEach { id -> onDeleteDeck(id, id == deck?.id) } },
     onMoveCardsBatch: (List<String>, String) -> Unit = { _, _ -> },
+    onOpenMoveDecksPicker: ((Set<String>) -> Unit)? = null,
+    onOpenMoveCardsPicker: ((Set<String>, String) -> Unit)? = null,
     onDeleteCardsBatch: (List<String>) -> Unit = { ids -> ids.forEach { onDeleteCard(it) } }
 ) {
     if (deck == null) {
@@ -197,8 +199,13 @@ fun DeckDetailScreen(
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             IconButton(onClick = {
-                                if (isSubdeckSelectionMode) showBulkSubdeckMoveDialog = true
-                                else showBulkCardMoveDialog = true
+                                if (isSubdeckSelectionMode) {
+                                    if (onOpenMoveDecksPicker != null) onOpenMoveDecksPicker(selectedSubdeckIds)
+                                    else showBulkSubdeckMoveDialog = true
+                                } else {
+                                    if (onOpenMoveCardsPicker != null) onOpenMoveCardsPicker(selectedCardIds, deck.id)
+                                    else showBulkCardMoveDialog = true
+                                }
                             }) {
                                 Icon(Icons.Filled.DriveFileMove, contentDescription = "Move Selected")
                             }
