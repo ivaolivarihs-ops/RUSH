@@ -20,8 +20,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
-import com.rush.flashcards.data.local.dao.DeckEntity
 import com.rush.flashcards.data.local.dao.DeckWithStats
+import com.rush.flashcards.data.local.entity.DeckEntity
 import com.rush.flashcards.domain.DeckOrganizer
 import com.rush.flashcards.ui.components.MainDeckGridTile
 import com.rush.flashcards.ui.components.StudyHeatmap

@@ -51,6 +51,7 @@ import com.rush.flashcards.ui.components.FormattedCardText
 import com.rush.flashcards.ui.components.LocalCardImageRow
 import java.io.File
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun DeckDetailScreen(
     deck: DeckEntity?,
