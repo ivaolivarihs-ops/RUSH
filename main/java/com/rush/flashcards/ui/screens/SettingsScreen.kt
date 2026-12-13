@@ -1,0 +1,824 @@
+package com.rush.flashcards.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.FormatSize
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import com.rush.flashcards.ui.theme.RushAppTheme
+import com.rush.flashcards.ui.theme.colorSchemeFor
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Restore
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.HelpOutline
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.rush.flashcards.data.drive.DriveBackupFile
+import com.rush.flashcards.data.drive.SyncState
+import kotlin.math.roundToInt
+import com.rush.flashcards.data.drive.DriveBackupStatus
+import com.rush.flashcards.data.drive.GoogleDriveLinkParser
+import java.text.DateFormat
+import java.util.Date
+
+@Composable
+fun SettingsScreen(
+    themeMode: String,
+    onSetThemeMode: (String) -> Unit,
+    textScale: Float = 1.0f,
+    onSetTextScale: (Float) -> Unit = {},
+    driveStatus: DriveBackupStatus,
+    onConnectDriveFolder: (String) -> Unit,
+    onDisconnectDriveFolder: () -> Unit,
+    onBackupNow: () -> Unit,
+    onRefreshDriveBackups: () -> Unit,
+    onToggleAutoSync: (Boolean) -> Unit,
+    onRestoreDriveFile: (DriveBackupFile) -> Unit,
+    onMassImportDriveFiles: (List<DriveBackupFile>) -> Unit = {},
+    onConfirmRestoreConflict: (Boolean) -> Unit,
+    onCancelRestoreConflict: () -> Unit
+) {
+    val clipboard = LocalClipboardManager.current
+    var folderLinkInput by remember(driveStatus.folderUrl) {
+        mutableStateOf(driveStatus.folderUrl.orEmpty())
+    }
+
+    Column(
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp)
+    ) {
+        val systemDark = isSystemInDarkTheme()
+        val activeTheme = remember(themeMode, systemDark) { RushAppTheme.fromKey(themeMode, systemDark) }
+        var previewTheme by remember(activeTheme) { mutableStateOf(activeTheme) }
+
+        ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Filled.Palette, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Column {
+                        Text("Theme Customization", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text(
+                            "Select a theme to preview its palette and apply it across RUSH.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    RushAppTheme.entries.forEach { theme ->
+                        val isPreviewing = previewTheme == theme
+                        val isApplied = activeTheme == theme
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            tonalElevation = if (isPreviewing) 4.dp else 1.dp,
+                            border = BorderStroke(
+                                width = if (isPreviewing) 2.dp else 1.dp,
+                                color = if (isPreviewing) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { previewTheme = theme }
+                        ) {
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.padding(12.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            theme.displayName,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            theme.subtitle,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    if (isApplied) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.Filled.CheckCircle,
+                                                contentDescription = "Active",
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Text(
+                                                "Active",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                    }
+                                }
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    theme.paletteSwatches.forEach { (_, swatchColor) ->
+                                        Box(
+                                            modifier = Modifier
+                                                .size(20.dp)
+                                                .clip(CircleShape)
+                                                .background(swatchColor)
+                                                .border(
+                                                    BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                                    CircleShape
+                                                )
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Visual Preview of the selected theme before applying
+                Text(
+                    "Preview: ${previewTheme.displayName}",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold
+                )
+                ThemeVisualPreviewCard(theme = previewTheme)
+
+                Button(
+                    onClick = { onSetThemeMode(previewTheme.key) },
+                    enabled = previewTheme != activeTheme,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        if (previewTheme == activeTheme) {
+                            "${previewTheme.displayName} Applied"
+                        } else {
+                            "Apply ${previewTheme.displayName}"
+                        }
+                    )
+                }
+            }
+        }
+
+        // Global Text Size Settings
+        ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Filled.FormatSize, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Column {
+                            Text("Text Size", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Text(
+                                "Scale text across flashcards, decks, and menus (${(textScale * 100).roundToInt()}%)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    TextButton(
+                        onClick = { onSetTextScale(1.0f) },
+                        enabled = textScale != 1.0f
+                    ) {
+                        Text("Reset")
+                    }
+                }
+                Slider(
+                    value = textScale.coerceIn(0.85f, 1.35f),
+                    onValueChange = { raw ->
+                        val snapped = (raw * 20f).roundToInt() / 20f
+                        onSetTextScale(snapped.coerceIn(0.85f, 1.35f))
+                    },
+                    valueRange = 0.85f..1.35f,
+                    steps = 9
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    val presets = listOf(
+                        "Smaller" to 0.85f,
+                        "Default" to 1.0f,
+                        "Larger" to 1.15f,
+                        "XL" to 1.30f
+                    )
+                    presets.forEach { (label, value) ->
+                        val selected = kotlin.math.abs(textScale - value) < 0.03f
+                        FilterChip(
+                            selected = selected,
+                            onClick = { onSetTextScale(value) },
+                            label = { Text(label, maxLines = 1) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+        }
+
+        ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val icon = when {
+                        driveStatus.isSyncing || driveStatus.isRestoring -> Icons.Filled.CloudSync
+                        !driveStatus.isOnline || !driveStatus.isConnected -> Icons.Filled.CloudOff
+                        else -> Icons.Filled.CloudDone
+                    }
+                    Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "Google Drive Backup & Sync",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = driveStatus.statusText,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (driveStatus.lastSyncError != null) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.primary
+                            }
+                        )
+                    }
+                }
+
+                Text(
+                    "Create a folder in Google Drive, copy its folder link, and paste it below. " +
+                        "RUSH automatically synchronizes decks, flashcards, cloze cards, images, FSRS/Cram scheduling, and study history in APKG format.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                OutlinedTextField(
+                    value = folderLinkInput,
+                    onValueChange = { newText ->
+                        folderLinkInput = newText
+                        if (!driveStatus.isConnected &&
+                            !driveStatus.isConnecting &&
+                            newText.contains("drive.google.com", ignoreCase = true) &&
+                            GoogleDriveLinkParser.extractFolderId(newText) != null
+                        ) {
+                            onConnectDriveFolder(newText)
+                        }
+                    },
+                    label = { Text("Google Drive Folder Link") },
+                    placeholder = { Text("https://drive.google.com/drive/folders/...") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Button(
+                        onClick = { onConnectDriveFolder(folderLinkInput) },
+                        enabled = folderLinkInput.isNotBlank() && !driveStatus.isConnecting,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        if (driveStatus.isConnecting) {
+                            CircularProgressIndicator(
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(16.dp),
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                            Spacer(Modifier.width(8.dp))
+                        }
+                        Text(if (driveStatus.isConnected) "Reconnect Folder" else "Connect Folder")
+                    }
+
+                    if (driveStatus.isConnected) {
+                        OutlinedButton(onClick = onDisconnectDriveFolder) {
+                            Text("Disconnect")
+                        }
+                    }
+                }
+
+                if (driveStatus.lastSyncError != null) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = driveStatus.lastSyncError,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                }
+
+                if (driveStatus.needsApiConsoleSetup) {
+                    Surface(
+                        tonalElevation = 2.dp,
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.padding(12.dp)
+                        ) {
+                            Text(
+                                "One-Time Google Cloud Setup",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                "1. Open Google Cloud Console → Enable 'Google Drive API'.\n" +
+                                    "2. Configure OAuth Consent Screen (External → add your email as Test User).\n" +
+                                    "3. Create Credentials → OAuth Client ID → Android.\n" +
+                                    "4. Enter this Package Name and SHA-1:",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                            Text(
+                                "Package: ${driveStatus.appPackageName}",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            if (!driveStatus.appSha1.isNullOrBlank()) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        "SHA-1: ${driveStatus.appSha1}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    TextButton(
+                                        onClick = { clipboard.setText(AnnotatedString(driveStatus.appSha1)) }
+                                    ) {
+                                        Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Copy")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (driveStatus.isConnected) {
+                    HorizontalDivider()
+
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            "Connected Folder: ${driveStatus.folderName ?: driveStatus.folderId}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        if (!driveStatus.accountName.isNullOrBlank()) {
+                            Text(
+                                "Account: ${driveStatus.accountName}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Text(
+                            text = "Last auto-sync: ${
+                                driveStatus.lastSyncedAt?.let { formatTimestamp(it) } ?: "Never"
+                            }",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "Last dated backup: ${
+                                driveStatus.lastSuccessfulBackupAt?.let { formatTimestamp(it) } ?: "Never"
+                            }",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Auto-sync changes", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            Text(
+                                "Updates rolling sync file automatically when online (never creates dated snapshots)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = driveStatus.autoSyncEnabled,
+                            onCheckedChange = onToggleAutoSync
+                        )
+                    }
+
+
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        Button(
+                            onClick = onBackupNow,
+                            enabled = !driveStatus.isSyncing && !driveStatus.isRestoring,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Filled.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (driveStatus.isSyncing) "Backing up..." else "Backup Now")
+                        }
+                        OutlinedButton(
+                            onClick = onRefreshDriveBackups,
+                            enabled = !driveStatus.isSyncing && !driveStatus.isRestoring
+                        ) {
+                            Icon(Icons.Filled.Refresh, contentDescription = "Refresh", modifier = Modifier.size(18.dp))
+                        }
+                    }
+
+                    HorizontalDivider()
+
+                    Text(
+                        "Available Backups in Folder (${driveStatus.availableBackups.size})",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+
+                    if (driveStatus.availableBackups.isEmpty()) {
+                        Text(
+                            "No backups detected in this folder yet. Tap Backup Now to create one.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        var selectedIds by remember(driveStatus.availableBackups) {
+                            mutableStateOf(
+                                driveStatus.availableBackups
+                                    .filter { !it.name.startsWith("RUSH_Backup_") && it.name != "rush_sync_latest.apkg" }
+                                    .map { it.id }
+                                    .toSet()
+                            )
+                        }
+                        val selectedFiles = driveStatus.availableBackups.filter { it.id in selectedIds }
+
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        val targets = if (selectedFiles.isNotEmpty()) selectedFiles else driveStatus.availableBackups
+                                        onMassImportDriveFiles(targets)
+                                    },
+                                    enabled = !driveStatus.isRestoring && !driveStatus.isSyncing && driveStatus.availableBackups.isNotEmpty()
+                                ) {
+                                    Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        if (selectedFiles.isNotEmpty()) {
+                                            "Mass Import (${selectedFiles.size})"
+                                        } else {
+                                            "Mass Import All (${driveStatus.availableBackups.size})"
+                                        }
+                                    )
+                                }
+                            }
+                            driveStatus.availableBackups.forEach { file ->
+                                val isChecked = file.id in selectedIds
+                                Surface(
+                                    tonalElevation = 1.dp,
+                                    shape = MaterialTheme.shapes.small,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        modifier = Modifier.padding(6.dp)
+                                    ) {
+                                        Checkbox(
+                                            checked = isChecked,
+                                            onCheckedChange = { checked ->
+                                                selectedIds = if (checked) selectedIds + file.id else selectedIds - file.id
+                                            },
+                                            enabled = !driveStatus.isRestoring && !driveStatus.isSyncing
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(file.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                            val kind = if (file.name.startsWith("RUSH_Backup_")) {
+                                                "Dated snapshot"
+                                            } else if (file.name == "rush_sync_latest.apkg") {
+                                                "Auto-sync snapshot"
+                                            } else {
+                                                "APKG package"
+                                            }
+                                            Text(
+                                                "$kind • ${formatSize(file.sizeBytes)} • ${
+                                                    if (file.modifiedAtMs > 0L) formatTimestamp(file.modifiedAtMs) else "Unknown date"
+                                                }",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        TextButton(
+                                            onClick = { onRestoreDriveFile(file) },
+                                            enabled = !driveStatus.isRestoring && !driveStatus.isSyncing
+                                        ) {
+                                            Icon(Icons.Filled.Restore, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Restore")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        GuidesSectionCard()
+    }
+
+    val conflict = driveStatus.pendingRestoreConflict
+    if (conflict != null) {
+        AlertDialog(
+            onDismissRequest = onCancelRestoreConflict,
+            icon = {
+                Icon(
+                    Icons.Filled.Warning,
+                    contentDescription = null,
+                    tint = if (conflict.isBackupOlderThanLocal) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                )
+            },
+            title = {
+                Text(
+                    if (conflict.isBackupOlderThanLocal) "Older Backup Warning" else "Confirm Restore Backup"
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (conflict.isBackupOlderThanLocal) {
+                        Text(
+                            "Your current device data has newer study activity than this backup. " +
+                                "Replacing local data will overwrite newer progress.",
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    Text(
+                        "Current device: ${conflict.localDeckCount} deck(s), ${conflict.localCardCount} card(s), " +
+                            "${conflict.localReviewCount} review(s)\n" +
+                            "Last activity: ${if (conflict.localLatestActivityAt > 0L) formatTimestamp(conflict.localLatestActivityAt) else "None"}",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    if (conflict.validatedSyncMeta != null) {
+                        Text(
+                            "Backup (${conflict.driveFile.name}): ${conflict.backupDeckCount} deck(s), " +
+                                "${conflict.backupCardCount} card(s), ${conflict.backupReviewCount} review(s)\n" +
+                                "Backup date: ${formatTimestamp(conflict.backupTimestampMs)}",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    } else {
+                        Text(
+                            "Backup (${conflict.driveFile.name})\nBackup date: ${formatTimestamp(conflict.backupTimestampMs)}",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = { onConfirmRestoreConflict(true) },
+                    colors = if (conflict.isBackupOlderThanLocal) {
+                        ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError
+                        )
+                    } else {
+                        ButtonDefaults.buttonColors()
+                    }
+                ) {
+                    Text("Restore & Replace")
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (conflict.validatedSyncMeta != null) {
+                        TextButton(onClick = { onConfirmRestoreConflict(false) }) {
+                            Text("Merge")
+                        }
+                    }
+                    TextButton(onClick = onCancelRestoreConflict) {
+                        Text("Cancel")
+                    }
+                }
+            }
+        )
+    }
+}
+
+private fun formatTimestamp(epochMs: Long): String {
+    return DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(epochMs))
+}
+
+private fun formatSize(bytes: Long): String {
+    return when {
+        bytes < 1024L -> "$bytes B"
+        bytes < 1024L * 1024L -> "${bytes / 1024L} KB"
+        else -> String.format("%.1f MB", bytes / (1024.0 * 1024.0))
+    }
+}
+
+
+@Composable
+private fun ThemeVisualPreviewCard(theme: RushAppTheme) {
+    val previewScheme = remember(theme) { colorSchemeFor(theme) }
+    MaterialTheme(colorScheme = previewScheme) {
+        Surface(
+            color = previewScheme.background,
+            shape = RoundedCornerShape(14.dp),
+            border = BorderStroke(1.dp, previewScheme.outlineVariant),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.padding(12.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        "RUSH • Study Preview",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = previewScheme.onBackground
+                    )
+                    Surface(
+                        color = previewScheme.secondaryContainer,
+                        shape = RoundedCornerShape(6.dp)
+                    ) {
+                        Text(
+                            "12 due",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = previewScheme.onSecondaryContainer,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+
+                LinearProgressIndicator(
+                    progress = { 0.65f },
+                    color = previewScheme.primary,
+                    trackColor = previewScheme.surfaceVariant,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Surface(
+                    color = previewScheme.surface,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, previewScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.padding(12.dp)
+                    ) {
+                        Text(
+                            "Sample Flashcard",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = previewScheme.onSurface
+                        )
+                        Text(
+                            "Readable contrast across background, cards, and controls.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = previewScheme.onSurfaceVariant
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Surface(
+                                color = previewScheme.primary,
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Text(
+                                    "RECALL",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = previewScheme.onPrimary,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
+                            }
+                            Surface(
+                                color = previewScheme.primaryContainer,
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Text(
+                                    "CRAM",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = previewScheme.onPrimaryContainer,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+
+@Composable
+private fun GuidesSectionCard() {
+    var expanded by remember { mutableStateOf(false) }
+    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded }
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Filled.HelpOutline, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Text("Guides & Tips", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                }
+                Icon(
+                    if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                    contentDescription = if (expanded) "Collapse" else "Expand"
+                )
+            }
+
+            if (expanded) {
+                HorizontalDivider()
+                GuideItem(
+                    title = "Cloze Deletions (Highlight-to-Cloze)",
+                    body = "In the card editor, highlight any word or phrase in the Question field and tap Cloze to wrap it as {{c1::text}}. Multiple clozes are auto-numbered and tested separately in Recall and Cram."
+                )
+                GuideItem(
+                    title = "Formatting & Swap Front/Back",
+                    body = "Use **bold**, *italic*, __underline__, `code`, or • lists in Question and Answer. Tap the swap icon between Question and Answer to flip text and images without resetting study progress."
+                )
+                GuideItem(
+                    title = "APKG Import & Export",
+                    body = "Import or export Anki (.apkg) packages with or without study progress. Importing with progress maps SM-2 intervals and due dates into FSRS-6 while preserving existing RUSH cards."
+                )
+                GuideItem(
+                    title = "Deck Organization & Quizlet Folders",
+                    body = "Main Decks act as folders for Subdecks. Import a Quizlet folder link to create a Main Deck with each set as a Subdeck, or move decks and categorize them via search."
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun GuideItem(title: String, body: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(title, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+        Text(body, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}

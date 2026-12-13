@@ -1,0 +1,428 @@
+package com.rush.flashcards.domain
+
+import com.rush.flashcards.data.local.dao.CardStatProjection
+import com.rush.flashcards.data.local.dao.DeckWithStats
+import com.rush.flashcards.data.local.entity.CardEntity
+import com.rush.flashcards.data.local.entity.CategoryEntity
+import com.rush.flashcards.data.local.entity.CardStatus
+import com.rush.flashcards.data.local.entity.CramDifficulty
+import com.rush.flashcards.data.local.entity.DeckEntity
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import kotlin.random.Random
+
+data class YearlyHeatmapStats(
+    val year: Int,
+    val totalCardsInCollection: Int,
+    val activeStudyDays: Int,
+    val currentStreak: Int,
+    val cardsStudiedInYear: Int
+)
+
+data class DeckModeStats(
+    val childDeckCount: Int = 0,
+    val totalDescendantDecks: Int = 0,
+    val totalCards: Int = 0,
+    val dueCards: Int = 0,
+    val newCards: Int = 0,
+    val easyCount: Int = 0,
+    val moderateCount: Int = 0,
+    val difficultCount: Int = 0,
+    val unassignedCount: Int = 0
+)
+
+object DeckOrganizer {
+
+    enum class DeckSortMode {
+        RECENTLY_STUDIED,
+        ALPHABETICAL,
+        PINNED_AND_FAVORITES,
+        COMPLETION_DESC
+    }
+
+    fun sortDecks(decks: List<DeckWithStats>, mode: DeckSortMode): List<DeckWithStats> {
+        return when (mode) {
+            DeckSortMode.RECENTLY_STUDIED -> decks.sortedWith(
+                compareByDescending<DeckWithStats> { it.deck.lastStudiedAt ?: 0L }
+                    .thenBy { it.deck.title.lowercase() }
+            )
+            DeckSortMode.ALPHABETICAL -> decks.sortedBy { it.deck.title.lowercase() }
+            DeckSortMode.PINNED_AND_FAVORITES -> decks.sortedWith(
+                compareByDescending<DeckWithStats> { it.deck.isPinned }
+                    .thenByDescending { it.deck.isFavorite }
+                    .thenByDescending { it.deck.updatedAt }
+            )
+            DeckSortMode.COMPLETION_DESC -> decks.sortedByDescending {
+                completionPercent(it.totalCards, it.knownCards)
+            }
+        }
+    }
+
+    fun isCardDueForRecall(card: CardEntity, nowMs: Long = System.currentTimeMillis()): Boolean {
+        return (card.status == CardStatus.NEW && card.dueAt == null) ||
+            (card.dueAt != null && card.dueAt <= nowMs)
+    }
+
+    fun nextDueTimestamp(cards: List<CardEntity>, nowMs: Long = System.currentTimeMillis()): Long? {
+        return cards.mapNotNull { it.dueAt }
+            .filter { it > nowMs }
+            .minOrNull()
+    }
+
+    fun buildStudyQueue(cards: List<CardEntity>, nowMs: Long = System.currentTimeMillis()): List<CardEntity> {
+        val due = cards.filter { it.dueAt != null && it.dueAt <= nowMs }.sortedBy { it.dueAt }
+        val newCards = cards.filter { it.status == CardStatus.NEW && it.dueAt == null }
+        val seen = HashSet<String>()
+        return (due + newCards).filter { seen.add(it.id) }
+    }
+
+    /**
+     * Collects [rootDeckId] and all descendant deck IDs across arbitrary nesting levels,
+     * with cycle protection.
+     */
+    fun collectDescendantDeckIds(rootDeckId: String, allDecks: List<DeckEntity>): List<String> {
+        val childrenByParent = allDecks.groupBy { it.parentDeckId }
+        val result = mutableListOf<String>()
+        val visited = HashSet<String>()
+        val queue = ArrayDeque<String>()
+        queue.add(rootDeckId)
+        visited.add(rootDeckId)
+
+        while (queue.isNotEmpty()) {
+            val current = queue.removeFirst()
+            result.add(current)
+            childrenByParent[current].orEmpty().forEach { child ->
+                if (visited.add(child.id)) {
+                    queue.add(child.id)
+                }
+            }
+        }
+        return result
+    }
+
+    /**
+     * Builds breadcrumb path from top-level ancestor down to [deckId].
+     */
+    fun buildBreadcrumbs(deckId: String, allDecks: List<DeckEntity>): List<DeckEntity> {
+        val byId = allDecks.associateBy { it.id }
+        val path = mutableListOf<DeckEntity>()
+        val visited = HashSet<String>()
+        var current = byId[deckId]
+        while (current != null && visited.add(current.id)) {
+            path.add(current)
+            current = current.parentDeckId?.let { byId[it] }
+        }
+        return path.reversed()
+    }
+
+    /**
+     * Returns true if moving [movingDeckId] under [targetParentId] would create a cycle.
+     */
+    fun wouldCreateCycle(
+        movingDeckId: String,
+        targetParentId: String?,
+        allDecks: List<DeckEntity>
+    ): Boolean {
+        if (targetParentId == null) return false
+        if (movingDeckId == targetParentId) return true
+        val descendants = collectDescendantDeckIds(movingDeckId, allDecks).toSet()
+        return targetParentId in descendants
+    }
+
+    /**
+     * Builds a combined RECALL queue from [rootDeckId] and all descendant decks.
+     * Prioritizes due/new cards, interleaves across decks, and guarantees zero duplicate cards.
+     */
+    fun buildCombinedRecursiveQueue(
+        rootDeckId: String,
+        allDecks: List<DeckEntity>,
+        cardsByDeck: Map<String, List<CardEntity>>,
+        nowMs: Long = System.currentTimeMillis(),
+        random: Random = Random.Default
+    ): List<CardEntity> {
+        val scopeIds = collectDescendantDeckIds(rootDeckId, allDecks)
+        val scopedMap = scopeIds.associateWith { cardsByDeck[it].orEmpty() }
+        return buildCombinedMainDeckQueue(scopedMap, nowMs, random)
+    }
+
+    /**
+     * Builds a combined study queue across subdecks: prioritizes due/new cards, interleaves
+     * round-robin so all subdecks are represented, and prevents duplicate cards.
+     */
+    fun buildCombinedMainDeckQueue(
+        cardsBySubdeck: Map<String, List<CardEntity>>,
+        nowMs: Long = System.currentTimeMillis(),
+        random: Random = Random.Default
+    ): List<CardEntity> {
+        val buckets = cardsBySubdeck.values
+            .filter { it.isNotEmpty() }
+            .map { subCards ->
+                val dueAndNew = subCards.filter { isCardDueForRecall(it, nowMs) }
+                    .sortedBy { it.dueAt ?: Long.MAX_VALUE }
+                ArrayDeque(dueAndNew)
+            }
+            .filter { it.isNotEmpty() }
+            .shuffled(random)
+
+        val result = mutableListOf<CardEntity>()
+        val seenIds = HashSet<String>()
+        var anyRemaining = true
+        while (anyRemaining) {
+            anyRemaining = false
+            for (q in buckets) {
+                if (q.isNotEmpty()) {
+                    anyRemaining = true
+                    val card = q.removeFirst()
+                    if (seenIds.add(card.id)) {
+                        result.add(card)
+                    }
+                }
+            }
+        }
+        return result
+    }
+
+    /**
+     * Builds a CRAM study queue for a deck (and optional descendants).
+     * When [filterDifficulty] is non-null, only cards in that category are included, shuffled randomly.
+     * When [filterDifficulty] is null, all cards are included with DIFFICULT prioritized first.
+     */
+    fun buildCramQueue(
+        cards: List<CardEntity>,
+        filterDifficulty: CramDifficulty? = null,
+        random: Random = Random.Default
+    ): List<CardEntity> {
+        val seen = HashSet<String>()
+        val unique = cards.filter { seen.add(it.id) }
+        return if (filterDifficulty != null) {
+            unique.filter { it.cramDifficulty == filterDifficulty }.shuffled(random)
+        } else {
+            val difficult = unique.filter { it.cramDifficulty == CramDifficulty.DIFFICULT }
+                .sortedByDescending { it.difficulty }
+            val moderate = unique.filter { it.cramDifficulty == CramDifficulty.MODERATE }
+                .sortedByDescending { it.difficulty }
+            val unassigned = unique.filter { it.cramDifficulty == CramDifficulty.NONE }.shuffled(random)
+            val easy = unique.filter { it.cramDifficulty == CramDifficulty.EASY }
+                .sortedByDescending { it.difficulty }
+            difficult + moderate + unassigned + easy
+        }
+    }
+
+    fun computeDeckModeStats(
+        rootDeckId: String,
+        allDecks: List<DeckEntity>,
+        allCards: List<CardEntity>,
+        nowMs: Long = System.currentTimeMillis()
+    ): DeckModeStats {
+        val descendantIds = collectDescendantDeckIds(rootDeckId, allDecks)
+        val scopeSet = descendantIds.toSet()
+        val directChildren = allDecks.count { it.parentDeckId == rootDeckId }
+        val scopedCards = allCards.filter { it.deckId in scopeSet }
+        val seen = HashSet<String>()
+        val uniqueCards = scopedCards.filter { seen.add(it.id) }
+
+        var due = 0
+        var newCount = 0
+        var easy = 0
+        var moderate = 0
+        var difficult = 0
+        var unassigned = 0
+
+        for (c in uniqueCards) {
+            if (c.status == CardStatus.NEW) newCount++
+            else if (c.dueAt != null && c.dueAt <= nowMs) due++
+
+            when (c.cramDifficulty) {
+                CramDifficulty.EASY -> easy++
+                CramDifficulty.MODERATE -> moderate++
+                CramDifficulty.DIFFICULT -> difficult++
+                CramDifficulty.NONE -> unassigned++
+            }
+        }
+
+        return DeckModeStats(
+            childDeckCount = directChildren,
+            totalDescendantDecks = (descendantIds.size - 1).coerceAtLeast(0),
+            totalCards = uniqueCards.size,
+            dueCards = due,
+            newCards = newCount,
+            easyCount = easy,
+            moderateCount = moderate,
+            difficultCount = difficult,
+            unassignedCount = unassigned
+        )
+    }
+
+    fun buildDeckPathLabel(deckId: String, allDecks: List<DeckEntity>): String {
+        val crumbs = buildBreadcrumbs(deckId, allDecks)
+        return crumbs.joinToString(" / ") { it.title }
+    }
+
+    fun buildHeatmapCounts(
+        timestamps: List<Long>,
+        zoneId: ZoneId = ZoneId.systemDefault()
+    ): Map<LocalDate, Int> {
+        val counts = HashMap<LocalDate, Int>()
+        for (ts in timestamps) {
+            val date = Instant.ofEpochMilli(ts).atZone(zoneId).toLocalDate()
+            counts[date] = (counts[date] ?: 0) + 1
+        }
+        return counts
+    }
+
+    fun computeYearlyHeatmapStats(
+        dailyCounts: Map<LocalDate, Int>,
+        selectedYear: Int,
+        totalCardsInCollection: Int,
+        today: LocalDate = LocalDate.now()
+    ): YearlyHeatmapStats {
+        var activeDays = 0
+        var totalStudiedInYear = 0
+        for ((date, count) in dailyCounts) {
+            if (date.year == selectedYear && count > 0) {
+                activeDays++
+                totalStudiedInYear += count
+            }
+        }
+
+        var streak = 0
+        var cursor = if ((dailyCounts[today] ?: 0) > 0) today else today.minusDays(1)
+        while ((dailyCounts[cursor] ?: 0) > 0) {
+            streak++
+            cursor = cursor.minusDays(1)
+        }
+
+        return YearlyHeatmapStats(
+            year = selectedYear,
+            totalCardsInCollection = totalCardsInCollection,
+            activeStudyDays = activeDays,
+            currentStreak = streak,
+            cardsStudiedInYear = totalStudiedInYear
+        )
+    }
+
+    fun computeHierarchicalDeckStatsFromProjections(
+        allDecks: List<DeckEntity>,
+        projections: List<CardStatProjection>,
+        allCategories: List<CategoryEntity>
+    ): Map<String, DeckWithStats> {
+        val categoriesById = allCategories.associateBy { it.id }
+        val cardsByDeck = projections.groupBy { it.deckId }
+        val directChildCountByParent = allDecks.groupingBy { it.parentDeckId }.eachCount()
+
+        return allDecks.associate { deck ->
+            val scopeIds = collectDescendantDeckIds(deck.id, allDecks)
+            val seen = HashSet<String>()
+            var total = 0
+            var known = 0
+            var difficult = 0
+            for (did in scopeIds) {
+                cardsByDeck[did]?.forEach { card ->
+                    if (seen.add(card.id)) {
+                        total++
+                        when (card.status) {
+                            CardStatus.REVIEW -> known++
+                            CardStatus.LEARNING, CardStatus.RELEARNING -> difficult++
+                            CardStatus.NEW -> Unit
+                        }
+                    }
+                }
+            }
+            deck.id to DeckWithStats(
+                deck = deck,
+                totalCards = total,
+                knownCards = known,
+                difficultCards = difficult,
+                categoryName = deck.categoryId?.let { categoriesById[it]?.name },
+                subdeckCount = directChildCountByParent[deck.id] ?: 0
+            )
+        }
+    }
+
+    fun computeDeckModeStatsFromProjections(
+        rootDeckId: String,
+        allDecks: List<DeckEntity>,
+        projections: List<CardStatProjection>,
+        nowMs: Long = System.currentTimeMillis()
+    ): DeckModeStats {
+        val descendantIds = collectDescendantDeckIds(rootDeckId, allDecks)
+        val scopeSet = descendantIds.toSet()
+        val directChildren = allDecks.count { it.parentDeckId == rootDeckId }
+        val seen = HashSet<String>()
+
+        var total = 0
+        var due = 0
+        var newCount = 0
+        var easy = 0
+        var moderate = 0
+        var difficult = 0
+        var unassigned = 0
+
+        for (c in projections) {
+            if (c.deckId !in scopeSet || !seen.add(c.id)) continue
+            total++
+            if (c.status == CardStatus.NEW) newCount++
+            else if (c.dueAt != null && c.dueAt <= nowMs) due++
+
+            when (c.cramDifficulty) {
+                CramDifficulty.EASY -> easy++
+                CramDifficulty.MODERATE -> moderate++
+                CramDifficulty.DIFFICULT -> difficult++
+                CramDifficulty.NONE -> unassigned++
+            }
+        }
+
+        return DeckModeStats(
+            childDeckCount = directChildren,
+            totalDescendantDecks = (descendantIds.size - 1).coerceAtLeast(0),
+            totalCards = total,
+            dueCards = due,
+            newCards = newCount,
+            easyCount = easy,
+            moderateCount = moderate,
+            difficultCount = difficult,
+            unassignedCount = unassigned
+        )
+    }
+
+    fun computeHierarchicalDeckStats(
+        allDecks: List<DeckEntity>,
+        allCards: List<CardEntity>,
+        allCategories: List<CategoryEntity>
+    ): Map<String, DeckWithStats> {
+        val categoriesById = allCategories.associateBy { it.id }
+        val cardsByDeck = allCards.groupBy { it.deckId }
+        val directChildCountByParent = allDecks.groupingBy { it.parentDeckId }.eachCount()
+
+        return allDecks.associate { deck ->
+            val scopeIds = collectDescendantDeckIds(deck.id, allDecks)
+            val seen = HashSet<String>()
+            val uniqueCards = ArrayList<CardEntity>()
+            for (did in scopeIds) {
+                cardsByDeck[did]?.forEach { card ->
+                    if (seen.add(card.id)) {
+                        uniqueCards.add(card)
+                    }
+                }
+            }
+            val known = uniqueCards.count { it.status == CardStatus.REVIEW }
+            val difficult = uniqueCards.count {
+                it.status == CardStatus.LEARNING || it.status == CardStatus.RELEARNING
+            }
+            deck.id to DeckWithStats(
+                deck = deck,
+                totalCards = uniqueCards.size,
+                knownCards = known,
+                difficultCards = difficult,
+                categoryName = deck.categoryId?.let { categoriesById[it]?.name },
+                subdeckCount = directChildCountByParent[deck.id] ?: 0
+            )
+        }
+    }
+
+    fun completionPercent(totalCards: Int, knownCards: Int): Int {
+        if (totalCards <= 0) return 0
+        return ((knownCards.toFloat() / totalCards.toFloat()) * 100f).toInt().coerceIn(0, 100)
+    }
+}

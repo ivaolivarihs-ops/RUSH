@@ -1,0 +1,2 @@
+-keep class com.rush.flashcards.data.backup.** { *; }
+-keepattributes *Annotation*, InnerClasses

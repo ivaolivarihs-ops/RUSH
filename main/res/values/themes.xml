@@ -1,0 +1,3 @@
+<resources>
+    <style name="Theme.RUSH" parent="android:Theme.Material.Light.NoActionBar" />
+</resources>
