@@ -6,7 +6,10 @@ import com.rush.flashcards.data.local.entity.CategoryEntity
 import com.rush.flashcards.data.local.entity.DeckEntity
 import com.rush.flashcards.data.local.entity.ReviewHistoryEntity
 import com.rush.flashcards.data.local.entity.ReviewRating
+import com.rush.flashcards.data.local.dao.DeckCardAggregate
+import com.rush.flashcards.data.local.entity.CramDifficulty
 import com.rush.flashcards.domain.AnalyticsEngine
+import com.rush.flashcards.domain.DeckOrganizer
 import com.rush.flashcards.ui.DeckCardsPagingState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -80,5 +83,46 @@ class DeckPagingAndCategoryDeletionTest {
         )
         assertEquals(150, finalPage.cards.size)
         assertFalse(finalPage.hasMore)
+    }
+
+    @Test
+    fun `sql aggregate stats accurately roll up subdecks into main deck without loading cards`() {
+        val main = DeckEntity(id = "m1", title = "Medicine", isMainDeck = true)
+        val sub1 = DeckEntity(id = "s1", title = "Cardiology", parentDeckId = "m1")
+        val sub2 = DeckEntity(id = "s2", title = "Neurology", parentDeckId = "m1")
+        val aggregates = listOf(
+            DeckCardAggregate("s1", totalCount = 1200, knownCount = 700, difficultCount = 200, newCount = 300, dueCount = 150, cramEasyCount = 600, cramModerateCount = 400, cramDifficultCount = 200),
+            DeckCardAggregate("s2", totalCount = 800, knownCount = 500, difficultCount = 100, newCount = 200, dueCount = 100, cramEasyCount = 450, cramModerateCount = 250, cramDifficultCount = 100)
+        )
+
+        val stats = DeckOrganizer.computeHierarchicalDeckStatsFromAggregates(listOf(main, sub1, sub2), aggregates)
+        assertEquals(2000, stats["m1"]?.totalCards)
+        assertEquals(1200, stats["m1"]?.knownCards)
+        assertEquals(300, stats["m1"]?.difficultCards)
+        assertEquals(2, stats["m1"]?.subdeckCount)
+
+        val modeStats = DeckOrganizer.computeDeckModeStatsFromAggregates("m1", listOf(main, sub1, sub2), aggregates)
+        assertEquals(2000, modeStats.totalCards)
+        assertEquals(250, modeStats.dueCards)
+        assertEquals(500, modeStats.newCards)
+        assertEquals(1050, modeStats.easyCount)
+        assertEquals(650, modeStats.moderateCount)
+        assertEquals(300, modeStats.difficultCount)
+    }
+
+    @Test
+    fun `cram queue filters by selected difficulty set and supports ALL`() {
+        val cards = listOf(
+            CardEntity(id = "1", deckId = "d1", front = "Q1", back = "A1", cramDifficulty = CramDifficulty.EASY),
+            CardEntity(id = "2", deckId = "d1", front = "Q2", back = "A2", cramDifficulty = CramDifficulty.MODERATE),
+            CardEntity(id = "3", deckId = "d1", front = "Q3", back = "A3", cramDifficulty = CramDifficulty.DIFFICULT)
+        )
+
+        val easyAndMod = DeckOrganizer.buildCramQueue(cards, setOf(CramDifficulty.EASY, CramDifficulty.MODERATE))
+        assertEquals(2, easyAndMod.size)
+        assertTrue(easyAndMod.none { it.cramDifficulty == CramDifficulty.DIFFICULT })
+
+        val all = DeckOrganizer.buildCramQueue(cards, emptySet())
+        assertEquals(3, all.size)
     }
 }
