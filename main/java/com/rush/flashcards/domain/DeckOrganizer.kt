@@ -105,8 +105,11 @@ object DeckOrganizer {
     /**
      * Builds breadcrumb path from top-level ancestor down to [deckId].
      */
-    fun buildBreadcrumbs(deckId: String, allDecks: List<DeckEntity>): List<DeckEntity> {
-        val byId = allDecks.associateBy { it.id }
+    fun buildBreadcrumbs(
+        deckId: String,
+        allDecks: List<DeckEntity>,
+        byId: Map<String, DeckEntity> = allDecks.associateBy { it.id }
+    ): List<DeckEntity> {
         val path = mutableListOf<DeckEntity>()
         val visited = HashSet<String>()
         var current = byId[deckId]
@@ -115,6 +118,25 @@ object DeckOrganizer {
             current = current.parentDeckId?.let { byId[it] }
         }
         return path.reversed()
+    }
+
+    fun collectDescendantDeckIdsIndexed(
+        rootDeckId: String,
+        childrenByParent: Map<String?, List<DeckEntity>>
+    ): HashSet<String> {
+        val visited = HashSet<String>()
+        val queue = ArrayDeque<String>()
+        queue.add(rootDeckId)
+        visited.add(rootDeckId)
+        while (queue.isNotEmpty()) {
+            val current = queue.removeFirst()
+            childrenByParent[current].orEmpty().forEach { child ->
+                if (visited.add(child.id)) {
+                    queue.add(child.id)
+                }
+            }
+        }
+        return visited
     }
 
     /**
@@ -276,8 +298,12 @@ object DeckOrganizer {
         )
     }
 
-    fun buildDeckPathLabel(deckId: String, allDecks: List<DeckEntity>): String {
-        val crumbs = buildBreadcrumbs(deckId, allDecks)
+    fun buildDeckPathLabel(
+        deckId: String,
+        allDecks: List<DeckEntity>,
+        byId: Map<String, DeckEntity> = allDecks.associateBy { it.id }
+    ): String {
+        val crumbs = buildBreadcrumbs(deckId, allDecks, byId)
         return crumbs.joinToString(" / ") { it.title }
     }
 
