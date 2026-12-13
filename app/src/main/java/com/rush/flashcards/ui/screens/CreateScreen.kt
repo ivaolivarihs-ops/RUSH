@@ -115,7 +115,7 @@ fun CreateScreen(
                     FilterChip(
                         selected = selectedCatId == null,
                         onClick = { selectedCatId = null },
-                        label = { Text("Uncategorized") }
+                        label = { Text("No Category") }
                     )
                     categories.forEach { cat ->
                         FilterChip(

@@ -84,7 +84,8 @@ data class ImportedApkgDeck(
     val mainDeckTitle: String?,
     val title: String,
     val cards: List<ImportedApkgCard>,
-    val pathSegments: List<String> = emptyList()
+    val pathSegments: List<String> = emptyList(),
+    val categoryName: String? = null
 )
 
 class ApkgPackageManager(
@@ -126,7 +127,8 @@ class ApkgPackageManager(
         outputStream: OutputStream,
         includeProgress: Boolean = true,
         historyByCard: Map<String, List<ReviewHistoryEntity>> = emptyMap(),
-        embeddedRushMetaJson: String? = null
+        embeddedRushMetaJson: String? = null,
+        categoryNamesByDeckId: Map<String, String> = emptyMap()
     ): ApkgExportSummary {
         val tempDbFile = File.createTempFile("rush_apkg_", ".anki2", cacheDir)
         val nowMs = System.currentTimeMillis()
@@ -314,6 +316,13 @@ class ApkgPackageManager(
                     zos.closeEntry()
                 }
 
+                val catMetaJson = buildCategoryMetaJson(decks, categoryNamesByDeckId)
+                if (catMetaJson != null) {
+                    zos.putNextEntry(ZipEntry("rush_categories_meta.json"))
+                    zos.write(catMetaJson.toByteArray(Charsets.UTF_8))
+                    zos.closeEntry()
+                }
+
                 if (!embeddedRushMetaJson.isNullOrBlank()) {
                     zos.putNextEntry(ZipEntry("rush_sync_meta.json"))
                     zos.write(embeddedRushMetaJson.toByteArray(Charsets.UTF_8))
@@ -345,6 +354,7 @@ class ApkgPackageManager(
             var db21File: File? = null
             var db21bFile: File? = null
             var mediaRawFile: File? = null
+            var categoriesMetaJson: String? = null
             val numberedMediaFiles = mutableMapOf<String, File>()
 
             ZipInputStream(inputStream).use { zis ->
@@ -374,6 +384,9 @@ class ApkgPackageManager(
                             val out = File(tempDir, "media_raw")
                             out.outputStream().use { zis.copyTo(it, bufferSize = 65_536) }
                             mediaRawFile = out
+                        }
+                        name == "rush_categories_meta.json" -> {
+                            categoriesMetaJson = zis.readBytes().toString(Charsets.UTF_8)
                         }
                         name.all { it.isDigit() } && name.isNotEmpty() -> {
                             val out = File(tempDir, "media_$name")
@@ -633,6 +646,7 @@ class ApkgPackageManager(
                 db.close()
             }
 
+            val categoryByDeckPath = parseCategoryMetaJson(categoriesMetaJson)
             return cardsByDeckPath.entries
                 .filter { it.value.isNotEmpty() }
                 .map { (fullPath, cards) ->
@@ -644,7 +658,8 @@ class ApkgPackageManager(
                         mainDeckTitle = mainTitle,
                         title = leafTitle,
                         cards = cards,
-                        pathSegments = if (segments.isNotEmpty()) segments else listOf(fullPath)
+                        pathSegments = if (segments.isNotEmpty()) segments else listOf(fullPath),
+                        categoryName = categoryByDeckPath[fullPath]
                     )
                 }
         } finally {
@@ -1209,6 +1224,45 @@ class ApkgPackageManager(
         val digest = MessageDigest.getInstance("SHA-1").digest(plain.toByteArray(Charsets.UTF_8))
         val hex8 = digest.take(4).joinToString("") { "%02x".format(it) }
         return hex8.toLong(16)
+    }
+
+    internal fun buildCategoryMetaJson(
+        decks: List<DeckEntity>,
+        categoryNamesByDeckId: Map<String, String>
+    ): String? {
+        val categoryEntries = decks.mapNotNull { deck ->
+            val catName = categoryNamesByDeckId[deck.id]
+                ?.trim()
+                ?.takeIf { it.isNotBlank() && !it.equals("Uncategorized", ignoreCase = true) }
+                ?: return@mapNotNull null
+            val crumbs = DeckOrganizer.buildBreadcrumbs(deck.id, decks)
+            val fullAnkiName = if (crumbs.isNotEmpty()) crumbs.joinToString("::") { it.title } else deck.title
+            fullAnkiName to catName
+        }
+        if (categoryEntries.isEmpty()) return null
+        return buildJsonObject {
+            put("decks", buildJsonObject {
+                categoryEntries.forEach { (path, catName) ->
+                    put(path, catName)
+                }
+            })
+        }.toString()
+    }
+
+    internal fun parseCategoryMetaJson(rawJson: String?): Map<String, String> {
+        if (rawJson.isNullOrBlank()) return emptyMap()
+        return runCatching {
+            val root = json.parseToJsonElement(rawJson).jsonObject
+            val decksObj = root["decks"]?.jsonObject ?: return emptyMap()
+            buildMap {
+                decksObj.forEach { (deckPath, value) ->
+                    val cat = (value as? JsonPrimitive)?.content
+                        ?.trim()
+                        ?.takeIf { it.isNotBlank() && !it.equals("Uncategorized", ignoreCase = true) }
+                    if (cat != null) put(deckPath, cat)
+                }
+            }
+        }.getOrDefault(emptyMap())
     }
 }
 

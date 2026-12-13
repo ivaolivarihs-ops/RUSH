@@ -41,6 +41,9 @@ interface ReviewHistoryDao {
     @Query("SELECT * FROM review_history WHERE deckId IN (:deckIds) AND deletedAt IS NULL")
     suspend fun getByDeckIdsOnce(deckIds: List<String>): List<ReviewHistoryEntity>
 
+    @Query("SELECT * FROM review_history WHERE cardId = :cardId AND deletedAt IS NULL")
+    suspend fun getByCardOnce(cardId: String): List<ReviewHistoryEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(entry: ReviewHistoryEntity)
 

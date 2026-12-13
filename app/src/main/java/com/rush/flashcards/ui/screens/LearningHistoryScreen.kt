@@ -46,31 +46,35 @@ import java.util.*
 @Composable
 fun LearningHistoryScreen(
     history: List<ReviewHistoryItem>,
-    allHistory: List<ReviewHistoryEntity>,
-    allDecks: List<DeckWithStats>,
-    allCards: List<CardEntity>,
-    categories: List<CategoryEntity> = emptyList(),
+    dashboard: StudyAnalyticsDashboard?,
+    selectedDetail: DeckDetailAnalytics?,
+    onRequestRefreshDashboard: () -> Unit = {},
+    onSelectDeckForDetail: (String?) -> Unit = {},
     heatmapCounts: Map<LocalDate, Int>,
     totalCardsCount: Int,
     totalReviews: Int,
     knownReviews: Int,
     onOpenDeck: (String) -> Unit = {}
 ) {
-    val deckEntities = remember(allDecks) { allDecks.map { it.deck } }
-    val dashboard = remember(deckEntities, allCards, allHistory, categories) {
-        AnalyticsEngine.buildDashboard(
-            decks = deckEntities,
-            cards = allCards,
-            history = allHistory,
-            categories = categories
-        )
+    LaunchedEffect(Unit) {
+        onRequestRefreshDashboard()
     }
     var selectedDeckId by remember { mutableStateOf<String?>(null) }
     var selectedCategoryProgress by remember { mutableStateOf<CategoryLearningProgress?>(null) }
     var showRawLog by remember { mutableStateOf(false) }
 
-    val selectedDetail: DeckDetailAnalytics? = remember(selectedDeckId, deckEntities, allCards, allHistory) {
-        selectedDeckId?.let { AnalyticsEngine.buildDeckDetailAnalytics(it, deckEntities, allCards, allHistory) }
+    LaunchedEffect(selectedDeckId) {
+        onSelectDeckForDetail(selectedDeckId)
+    }
+
+    if (dashboard == null) {
+        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                CircularProgressIndicator()
+                Text("Calculating statistics...", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        return
     }
 
     LazyColumn(
@@ -83,6 +87,71 @@ fun LearningHistoryScreen(
                 dailyCounts = heatmapCounts,
                 totalCardsInCollection = totalCardsCount
             )
+        }
+
+        // Collection-wide Learned Progress Overview
+        item {
+            val ov = dashboard.collectionOverview
+            ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = CramColors.Easy)
+                            Text("Learning Progress", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        }
+                        Text(
+                            "${ov.overallLearningPercent}%",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = CramColors.Easy
+                        )
+                    }
+
+                    val elig = ov.eligibleCards.coerceAtLeast(1)
+                    val lPct = if (ov.eligibleCards > 0) ((ov.learnedCards * 100f) / elig).toInt() else 0
+                    val dPct = if (ov.eligibleCards > 0) ((ov.difficultCards * 100f) / elig).toInt() else 0
+                    val nPct = (100 - lPct - dPct).coerceAtLeast(0)
+                    if (ov.eligibleCards > 0) {
+                        SegmentedCategoryProgressBar(
+                            learnedPercent = lPct,
+                            difficultPercent = dPct,
+                            needsReviewPercent = nPct
+                        )
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        StatMetricBox(
+                            label = "Learned",
+                            value = "${ov.learnedCards}",
+                            sub = "of ${ov.eligibleCards} reviewed",
+                            valueColor = CramColors.Easy,
+                            modifier = Modifier.weight(1f)
+                        )
+                        StatMetricBox(
+                            label = "Difficult",
+                            value = "${ov.difficultCards}",
+                            sub = "Again / lapses",
+                            valueColor = CramColors.Difficult,
+                            modifier = Modifier.weight(1f)
+                        )
+                        StatMetricBox(
+                            label = "Needs Review",
+                            value = "${ov.needsReviewCards}",
+                            sub = "${ov.newCards} new",
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Text(
+                        "Total unique cards: ${ov.totalCards} • Formula: (Learned / Eligible) × 100 (new cards excluded)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
         }
 
         // Personalized Review Recommendations with Dual Concentric Circular Progress Rings

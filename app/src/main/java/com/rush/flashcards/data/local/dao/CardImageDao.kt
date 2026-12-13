@@ -6,6 +6,9 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface CardImageDao {
+    @Query("SELECT ci.* FROM card_images ci INNER JOIN cards c ON c.id = ci.cardId WHERE c.deckId = :deckId AND c.deletedAt IS NULL ORDER BY ci.sortOrder ASC")
+    fun observeByDeck(deckId: String): Flow<List<CardImageEntity>>
+
     @Query("SELECT * FROM card_images WHERE cardId = :cardId ORDER BY sortOrder ASC")
     fun observeByCard(cardId: String): Flow<List<CardImageEntity>>
 

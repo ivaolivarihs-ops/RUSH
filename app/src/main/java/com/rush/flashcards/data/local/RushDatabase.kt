@@ -20,7 +20,7 @@ import com.rush.flashcards.data.local.entity.*
         AppSettingsEntity::class,
         ActivityLogEntity::class
     ],
-    version = 7,
+    version = 8,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
@@ -81,6 +81,17 @@ abstract class RushDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_cards_deck_deleted_sort ON cards(deckId, deletedAt, sortOrder, createdAt)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_cards_deleted_status_due ON cards(deletedAt, status, dueAt)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_history_deleted_reviewed ON review_history(deletedAt, reviewedAt)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_categories_deleted_name ON categories(deletedAt, name)")
+                db.execSQL("UPDATE decks SET categoryId = NULL WHERE categoryId IN (SELECT id FROM categories WHERE LOWER(TRIM(name)) = 'uncategorized')")
+                db.execSQL("DELETE FROM categories WHERE LOWER(TRIM(name)) = 'uncategorized'")
+            }
+        }
+
         fun getInstance(context: Context): RushDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -88,7 +99,7 @@ abstract class RushDatabase : RoomDatabase() {
                     RushDatabase::class.java,
                     "rush_flashcards.db"
                 )
-                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
                     .fallbackToDestructiveMigration()
                     .build()
                     .also { INSTANCE = it }

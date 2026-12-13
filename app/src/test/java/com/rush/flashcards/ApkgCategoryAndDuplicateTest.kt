@@ -1,0 +1,134 @@
+package com.rush.flashcards
+
+import com.rush.flashcards.data.export.ApkgPackageManager
+import com.rush.flashcards.data.local.dao.CardStatProjection
+import com.rush.flashcards.data.local.entity.CardEntity
+import com.rush.flashcards.data.local.entity.CardStatus
+import com.rush.flashcards.data.local.entity.CategoryEntity
+import com.rush.flashcards.data.local.entity.CramDifficulty
+import com.rush.flashcards.data.local.entity.DeckEntity
+import com.rush.flashcards.data.repository.ApkgDuplicatePreview
+import com.rush.flashcards.data.repository.ApkgDuplicateStrategy
+import com.rush.flashcards.data.repository.ApkgImportSummary
+import com.rush.flashcards.domain.AnalyticsEngine
+import com.rush.flashcards.domain.DeckOrganizer
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ApkgCategoryAndDuplicateTest {
+
+    @Test
+    fun `category metadata round-trips assigned categories and omits unassigned or Uncategorized`() {
+        val manager = ApkgPackageManager()
+        val main = DeckEntity(id = "d1", title = "Medicine", isMainDeck = true)
+        val sub = DeckEntity(id = "d2", title = "Cardiology", parentDeckId = "d1", categoryId = "cat1")
+        val blankDeck = DeckEntity(id = "d3", title = "General", categoryId = null)
+        val legacyDeck = DeckEntity(id = "d4", title = "Legacy", categoryId = "cat2")
+
+        val json = manager.buildCategoryMetaJson(
+            decks = listOf(main, sub, blankDeck, legacyDeck),
+            categoryNamesByDeckId = mapOf(
+                "d2" to "Clinical Rotations",
+                "d4" to "Uncategorized"
+            )
+        )
+
+        val parsed = manager.parseCategoryMetaJson(json)
+        assertEquals("Clinical Rotations", parsed["Medicine::Cardiology"])
+        assertNull(parsed["General"])
+        assertNull(parsed["Legacy"])
+        assertNull(manager.buildCategoryMetaJson(listOf(blankDeck), emptyMap()))
+        assertTrue(manager.parseCategoryMetaJson(null).isEmpty())
+    }
+
+    @Test
+    fun `duplicate strategies and summary models expose all three modes`() {
+        val strategies = ApkgDuplicateStrategy.entries
+        assertEquals(3, strategies.size)
+        assertTrue(strategies.contains(ApkgDuplicateStrategy.KEEP_EXISTING))
+        assertTrue(strategies.contains(ApkgDuplicateStrategy.IMPORT_SEPARATE))
+        assertTrue(strategies.contains(ApkgDuplicateStrategy.UPDATE_EXISTING))
+
+        val preview = ApkgDuplicatePreview(totalCards = 120, duplicateCount = 15, deckCount = 3)
+        assertEquals(15, preview.duplicateCount)
+
+        val summary = ApkgImportSummary(
+            decksAdded = 1,
+            cardsAdded = 105,
+            duplicatesSkipped = 0,
+            reviewsImported = 40,
+            cardsUpdated = 15
+        )
+        assertEquals(15, summary.cardsUpdated)
+    }
+
+    @Test
+    fun `projection stats match hierarchical deck and mode counts`() {
+        val main = DeckEntity(id = "m1", title = "Science", isMainDeck = true)
+        val sub = DeckEntity(id = "s1", title = "Biology", parentDeckId = "m1")
+        val projections = listOf(
+            CardStatProjection("c1", "s1", CardStatus.NEW, CramDifficulty.NONE, null),
+            CardStatProjection("c2", "s1", CardStatus.REVIEW, CramDifficulty.EASY, 500L),
+            CardStatProjection("c3", "s1", CardStatus.RELEARNING, CramDifficulty.DIFFICULT, 1500L)
+        )
+
+        val deckStats = DeckOrganizer.computeHierarchicalDeckStatsFromProjections(
+            decks = listOf(main, sub),
+            projections = projections,
+            nowMs = 1000L
+        )
+        assertEquals(3, deckStats["m1"]?.totalCards)
+        assertEquals(1, deckStats["m1"]?.dueCount)
+        assertEquals(1, deckStats["m1"]?.newCount)
+        assertEquals(1, deckStats["m1"]?.knownCards)
+        assertEquals(1, deckStats["m1"]?.difficultCards)
+
+        val modeStats = DeckOrganizer.computeDeckModeStatsFromProjections(
+            deckId = "s1",
+            decks = listOf(main, sub),
+            projections = projections,
+            nowMs = 1000L
+        )
+        assertEquals(3, modeStats.totalCount)
+        assertEquals(2, modeStats.dueOrNewCount)
+        assertEquals(1, modeStats.difficultCramCount)
+    }
+
+    @Test
+    fun `analytics overview excludes new cards from learning percentage and omits Uncategorized`() {
+        val cat = CategoryEntity(id = "cat1", name = "Anatomy")
+        val deckWithCat = DeckEntity(id = "d1", title = "Bones", categoryId = "cat1")
+        val deckNoCat = DeckEntity(id = "d2", title = "Misc", categoryId = null)
+
+        val cards = listOf(
+            CardEntity(id = "1", deckId = "d1", front = "F1", back = "B1", status = CardStatus.REVIEW, difficulty = 3.0),
+            CardEntity(id = "2", deckId = "d1", front = "F2", back = "B2", status = CardStatus.REVIEW, difficulty = 3.5),
+            CardEntity(id = "3", deckId = "d1", front = "F3", back = "B3", status = CardStatus.RELEARNING, difficulty = 8.0),
+            CardEntity(id = "4", deckId = "d1", front = "F4", back = "B4", status = CardStatus.LEARNING, difficulty = 5.0),
+            CardEntity(id = "5", deckId = "d2", front = "F5", back = "B5", status = CardStatus.NEW, difficulty = 5.0)
+        )
+
+        val dashboard = AnalyticsEngine.buildDashboard(
+            categories = listOf(cat),
+            decks = listOf(deckWithCat, deckNoCat),
+            cards = cards,
+            history = emptyList()
+        )
+
+        val ov = dashboard.collectionOverview
+        assertEquals(5, ov.totalCards)
+        assertEquals(4, ov.eligibleCards)
+        assertEquals(2, ov.learnedCards)
+        assertEquals(1, ov.difficultCards)
+        assertEquals(1, ov.needsReviewCards)
+        assertEquals(1, ov.newCards)
+        assertEquals(50.0, ov.overallLearningPercent, 0.01)
+
+        assertEquals(1, dashboard.categoryProgress.size)
+        assertEquals("Anatomy", dashboard.categoryProgress.first().categoryName)
+        assertFalse(dashboard.categoryProgress.any { it.categoryName.equals("Uncategorized", ignoreCase = true) })
+    }
+}

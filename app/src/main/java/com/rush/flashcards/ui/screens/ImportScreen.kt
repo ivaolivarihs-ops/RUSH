@@ -17,6 +17,8 @@ import androidx.compose.ui.unit.dp
 import com.rush.flashcards.data.importer.*
 import com.rush.flashcards.data.local.dao.DeckWithStats
 import com.rush.flashcards.data.local.entity.CategoryEntity
+import com.rush.flashcards.data.repository.ApkgDuplicateStrategy
+import com.rush.flashcards.ui.PendingApkgImport
 import com.rush.flashcards.data.repository.ApkgImportSummary
 import com.rush.flashcards.ui.QuizletBatchItemStatus
 import com.rush.flashcards.ui.QuizletBulkImportState
@@ -46,9 +48,9 @@ fun ImportScreen(
     quizletBulkState: QuizletBulkImportState = QuizletBulkImportState(),
     bulkRawText: String,
     bulkParseResult: BulkParseResult?,
-    pendingApkgFileName: String? = null,
+    pendingApkgImport: PendingApkgImport? = null,
     apkgImportSummary: ApkgImportSummary? = null,
-    onConfirmApkgImport: (Boolean) -> Unit = {},
+    onConfirmApkgImport: (Boolean, ApkgDuplicateStrategy) -> Unit = { _, _ -> },
     onCancelApkgImport: () -> Unit = {},
     onDismissApkgSummary: () -> Unit = {},
     onImportQuizletUrl: (String, String?) -> Unit,
@@ -809,17 +811,43 @@ fun ImportScreen(
         }
     }
 
-    pendingApkgFileName?.let { fileName ->
-        var includeProgress by remember { mutableStateOf(true) }
+    pendingApkgImport?.let { pending ->
+        var includeProgress by remember(pending.uri) { mutableStateOf(true) }
+        var duplicateStrategy by remember(pending.uri) { mutableStateOf(ApkgDuplicateStrategy.KEEP_EXISTING) }
         AlertDialog(
             onDismissRequest = onCancelApkgImport,
             title = { Text("APKG Import Options") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     Text(
-                        "File: $fileName",
+                        "File: ${pending.fileName}",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (pending.isScanning) {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        Text(
+                            "Scanning package for cards and duplicates...",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        pending.preview?.let { preview ->
+                            Text(
+                                "${preview.totalCards} card(s) in ${preview.deckCount} deck(s) • ${preview.duplicateCount} duplicate(s) found",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (preview.duplicateCount > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    Text(
+                        "Study Progress",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold
                     )
                     Row(
                         verticalAlignment = Alignment.Top,
@@ -829,7 +857,7 @@ fun ImportScreen(
                         Column {
                             Text("Import with Progress", fontWeight = FontWeight.SemiBold)
                             Text(
-                                "Imports flashcards together with supported review history, intervals, due dates, and cloze deletions. Existing RUSH progress is preserved.",
+                                "Imports flashcards together with supported review history, intervals, due dates, and cloze deletions.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -849,15 +877,47 @@ fun ImportScreen(
                             )
                         }
                     }
-                    Text(
-                        "Selected: ${if (includeProgress) "Import with Progress" else "Import without Progress"}",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary
-                    )
+
+                    if (pending.preview == null || pending.preview.duplicateCount > 0) {
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                        Text(
+                            if (pending.preview != null) {
+                                "Duplicate Cards (${pending.preview.duplicateCount})"
+                            } else {
+                                "Duplicate Cards"
+                            },
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        ApkgDuplicateStrategy.entries.forEach { strategy ->
+                            Row(
+                                verticalAlignment = Alignment.Top,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { duplicateStrategy = strategy }
+                            ) {
+                                RadioButton(
+                                    selected = duplicateStrategy == strategy,
+                                    onClick = { duplicateStrategy = strategy }
+                                )
+                                Column {
+                                    Text(strategy.label, fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        strategy.description,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             },
             confirmButton = {
-                Button(onClick = { onConfirmApkgImport(includeProgress) }) {
+                Button(
+                    enabled = !pending.isScanning,
+                    onClick = { onConfirmApkgImport(includeProgress, duplicateStrategy) }
+                ) {
                     Text("Import")
                 }
             },
@@ -877,6 +937,9 @@ fun ImportScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Decks added: ${summary.decksAdded}")
                     Text("Cards added: ${summary.cardsAdded}")
+                    if (summary.cardsUpdated > 0) {
+                        Text("Cards updated: ${summary.cardsUpdated}")
+                    }
                     if (summary.duplicatesSkipped > 0) {
                         Text("Duplicates skipped: ${summary.duplicatesSkipped}")
                     }
