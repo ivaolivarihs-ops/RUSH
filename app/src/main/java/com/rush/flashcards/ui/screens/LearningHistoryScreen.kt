@@ -10,6 +10,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Category
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Insights
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.*
@@ -37,6 +38,7 @@ import com.rush.flashcards.domain.DeckAnalyticsSummary
 import com.rush.flashcards.domain.DeckDetailAnalytics
 import com.rush.flashcards.domain.DeckPerformanceCategory
 import com.rush.flashcards.domain.FsrsScheduler
+import com.rush.flashcards.domain.StudyAnalyticsDashboard
 import com.rush.flashcards.ui.components.CramColors
 import com.rush.flashcards.ui.components.StudyHeatmap
 import java.text.SimpleDateFormat
@@ -403,8 +405,10 @@ fun LearningHistoryScreen(
     }
 
     selectedCategoryProgress?.let { cat ->
-        val matchingDecks = remember(cat.categoryId, allDecks) {
-            allDecks.filter { it.deck.categoryId == cat.categoryId }
+        val matchingDecks = remember(cat.categoryId, dashboard) {
+            (dashboard.majorDecks + dashboard.subdecks)
+                .distinctBy { it.deck.id }
+                .filter { it.deck.categoryId == cat.categoryId }
         }
         AlertDialog(
             onDismissRequest = { selectedCategoryProgress = null },
