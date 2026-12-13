@@ -104,10 +104,10 @@ class ApkgCategoryAndDuplicateTest {
         val deckNoCat = DeckEntity(id = "d2", title = "Misc", categoryId = null)
 
         val cards = listOf(
-            CardEntity(id = "1", deckId = "d1", front = "F1", back = "B1", status = CardStatus.REVIEW, difficulty = 3.0),
-            CardEntity(id = "2", deckId = "d1", front = "F2", back = "B2", status = CardStatus.REVIEW, difficulty = 3.5),
-            CardEntity(id = "3", deckId = "d1", front = "F3", back = "B3", status = CardStatus.RELEARNING, difficulty = 8.0),
-            CardEntity(id = "4", deckId = "d1", front = "F4", back = "B4", status = CardStatus.LEARNING, difficulty = 5.0),
+            CardEntity(id = "1", deckId = "d1", front = "F1", back = "B1", status = CardStatus.REVIEW, difficulty = 3.0, stability = 5.0, intervalDays = 5.0, reviewCount = 3),
+            CardEntity(id = "2", deckId = "d1", front = "F2", back = "B2", status = CardStatus.REVIEW, difficulty = 3.5, stability = 4.0, intervalDays = 4.0, reviewCount = 2),
+            CardEntity(id = "3", deckId = "d1", front = "F3", back = "B3", status = CardStatus.RELEARNING, difficulty = 8.0, reviewCount = 3, lapses = 2),
+            CardEntity(id = "4", deckId = "d1", front = "F4", back = "B4", status = CardStatus.LEARNING, difficulty = 5.0, reviewCount = 1),
             CardEntity(id = "5", deckId = "d2", front = "F5", back = "B5", status = CardStatus.NEW, difficulty = 5.0)
         )
 
