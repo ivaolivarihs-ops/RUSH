@@ -473,6 +473,42 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun moveDecksToParent(deckIds: List<String>, newParentDeckId: String?) {
+        if (deckIds.isEmpty()) return
+        viewModelScope.launch {
+            val movedCount = repo.moveDecksToParent(deckIds, newParentDeckId)
+            _statusMessage.value = if (movedCount > 0) {
+                "Moved $movedCount deck(s)"
+            } else {
+                "Cannot move a deck into itself or its subdeck"
+            }
+        }
+    }
+
+    fun deleteDecksBatch(deckIds: List<String>) {
+        if (deckIds.isEmpty()) return
+        viewModelScope.launch {
+            val deletedAt = repo.softDeleteDecks(deckIds)
+            deckIds.distinct().forEach { id ->
+                undoRedoManager.record(UndoableAction.SoftDeleteDeck(id, deletedAt))
+            }
+            syncUndoState()
+            _statusMessage.value = "Moved ${deckIds.distinct().size} deck(s) to Trash"
+        }
+    }
+
+    fun deleteCardsBatch(cardIds: List<String>) {
+        if (cardIds.isEmpty()) return
+        viewModelScope.launch {
+            val deletedAt = repo.softDeleteCardsBatch(cardIds)
+            cardIds.distinct().forEach { id ->
+                undoRedoManager.record(UndoableAction.SoftDeleteCard(id, deletedAt))
+            }
+            syncUndoState()
+            _statusMessage.value = "Moved ${cardIds.distinct().size} card(s) to Trash"
+        }
+    }
+
     fun reorderDecks(orderedDeckIds: List<String>) {
         if (orderedDeckIds.isEmpty()) return
         viewModelScope.launch {

@@ -276,7 +276,10 @@ fun RushAppShell(vm: RushViewModel) {
                         onNavigateImport = { navController.navigate(RushRoutes.IMPORT) },
                         onNavigateCreate = { navController.navigate(RushRoutes.CREATE) },
                         onNavigateExport = { navController.navigate(RushRoutes.EXPORT) },
-                        onReorderDecks = vm::reorderDecks
+                        onReorderDecks = vm::reorderDecks,
+                        allDecks = allDecks,
+                        onMoveDecks = vm::moveDecksToParent,
+                        onDeleteDecksBatch = vm::deleteDecksBatch
                     )
                 }
                 composable(RushRoutes.ALL_DECKS) {
@@ -546,7 +549,11 @@ fun RushAppShell(vm: RushViewModel) {
                         onReorderSubdecks = vm::reorderDecks,
                         onSwapCardImages = vm::swapCardImages,
                         onBulkSwapCards = vm::swapCardsFrontAndBack,
-                        onBulkSwapDeckTree = vm::swapDeckTreeFrontAndBack
+                        onBulkSwapDeckTree = vm::swapDeckTreeFrontAndBack,
+                        onMoveDecksBatch = vm::moveDecksToParent,
+                        onDeleteDecksBatch = vm::deleteDecksBatch,
+                        onMoveCardsBatch = vm::moveCardsToDeck,
+                        onDeleteCardsBatch = vm::deleteCardsBatch
                     )
                 }
                 composable(RushRoutes.REVIEWER) { entry ->

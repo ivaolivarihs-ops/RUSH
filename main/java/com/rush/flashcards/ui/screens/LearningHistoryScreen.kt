@@ -432,7 +432,7 @@ fun LearningHistoryScreen(
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text(
-                                    "${d.deck.title} (${d.totalCards})",
+                                    "${d.deck.title} (${d.cardCount})",
                                     style = MaterialTheme.typography.bodyMedium,
                                     modifier = Modifier.weight(1f),
                                     maxLines = 1,

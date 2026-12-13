@@ -4,7 +4,9 @@ import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -49,6 +51,7 @@ import com.rush.flashcards.ui.components.FormattedCardText
 import com.rush.flashcards.ui.components.LocalCardImageRow
 import java.io.File
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun DeckDetailScreen(
     deck: DeckEntity?,
@@ -87,7 +90,11 @@ fun DeckDetailScreen(
     onReorderSubdecks: (List<String>) -> Unit = {},
     onSwapCardImages: (String) -> Unit = {},
     onBulkSwapCards: (List<String>) -> Unit = {},
-    onBulkSwapDeckTree: (String) -> Unit = {}
+    onBulkSwapDeckTree: (String) -> Unit = {},
+    onMoveDecksBatch: (List<String>, String?) -> Unit = { ids, dest -> ids.forEach { onMoveSubdeck(it, dest) } },
+    onDeleteDecksBatch: (List<String>) -> Unit = { ids -> ids.forEach { id -> onDeleteDeck(id, id == deck?.id) } },
+    onMoveCardsBatch: (List<String>, String) -> Unit = { _, _ -> },
+    onDeleteCardsBatch: (List<String>) -> Unit = { ids -> ids.forEach { onDeleteCard(it) } }
 ) {
     if (deck == null) {
         Box(modifier = Modifier.fillMaxSize().padding(24.dp)) { Text("Deck not found.") }
@@ -107,6 +114,12 @@ fun DeckDetailScreen(
     var selectedStudyMode by remember { mutableStateOf<StudyMode?>(null) }
     var isSelectionMode by remember { mutableStateOf(false) }
     var selectedCardIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var selectedSubdeckIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val isSubdeckSelectionMode = selectedSubdeckIds.isNotEmpty()
+    var showBulkSubdeckMoveDialog by remember { mutableStateOf(false) }
+    var showBulkSubdeckDeleteDialog by remember { mutableStateOf(false) }
+    var showBulkCardMoveDialog by remember { mutableStateOf(false) }
+    var showBulkCardDeleteDialog by remember { mutableStateOf(false) }
     var pendingBulkSwapIds by remember { mutableStateOf<List<String>?>(null) }
     var showTreeSwapConfirm by remember { mutableStateOf(false) }
     var localSubdecks by remember(subdecks) { mutableStateOf(subdecks) }
@@ -150,12 +163,58 @@ fun DeckDetailScreen(
             }
         }
     ) { padding ->
-        LazyColumn(
-            state = listState,
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-            modifier = Modifier.fillMaxSize().padding(padding)
-        ) {
+        Column(modifier = Modifier.fillMaxSize().padding(padding)) {
+            if (isSubdeckSelectionMode || (isSelectionMode && selectedCardIds.isNotEmpty())) {
+                val activeCount = if (isSubdeckSelectionMode) selectedSubdeckIds.size else selectedCardIds.size
+                Surface(
+                    tonalElevation = 3.dp,
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(onClick = {
+                                selectedSubdeckIds = emptySet()
+                                selectedCardIds = emptySet()
+                                isSelectionMode = false
+                            }) {
+                                Icon(Icons.Filled.Close, contentDescription = "Cancel Selection")
+                            }
+                            Text(
+                                "$activeCount selected",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(onClick = {
+                                if (isSubdeckSelectionMode) showBulkSubdeckMoveDialog = true
+                                else showBulkCardMoveDialog = true
+                            }) {
+                                Icon(Icons.Filled.DriveFileMove, contentDescription = "Move Selected")
+                            }
+                            IconButton(onClick = {
+                                if (isSubdeckSelectionMode) showBulkSubdeckDeleteDialog = true
+                                else showBulkCardDeleteDialog = true
+                            }) {
+                                Icon(Icons.Filled.Delete, contentDescription = "Delete Selected", tint = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+                }
+            }
+            LazyColumn(
+                state = listState,
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.weight(1f).fillMaxWidth()
+            ) {
             item {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -530,7 +589,8 @@ fun DeckDetailScreen(
                                     Modifier.border(2.dp, MaterialTheme.colorScheme.primary, MaterialTheme.shapes.medium)
                                 } else Modifier
                             )
-                            .pointerInput(sub.deck.id, localSubdecks.size) {
+                            .pointerInput(sub.deck.id, localSubdecks.size, isSubdeckSelectionMode) {
+                                if (isSubdeckSelectionMode) return@pointerInput
                                 detectDragGesturesAfterLongPress(
                                     onDragStart = {
                                         draggingSubdeckId = sub.deck.id
@@ -569,14 +629,26 @@ fun DeckDetailScreen(
                                 )
                             }
                     ) {
+                        val isSubSelected = sub.deck.id in selectedSubdeckIds
                         DeckCard(
                             item = enrichedSub,
-                            onOpenDeck = { onOpenSubdeck(sub.deck.id) },
+                            onOpenDeck = {
+                                if (isSubdeckSelectionMode) {
+                                    selectedSubdeckIds = if (isSubSelected) selectedSubdeckIds - sub.deck.id else selectedSubdeckIds + sub.deck.id
+                                } else {
+                                    onOpenSubdeck(sub.deck.id)
+                                }
+                            },
                             onStudyDeck = { onStudySubdeck(sub.deck.id) },
                             onToggleFavorite = { onToggleDeckFavorite(sub.deck.id, sub.deck.isFavorite) },
                             onEditDeck = { renamingDeckTarget = sub.deck.id to sub.deck.title },
                             onMoveDeck = { movingSubdeckId = sub.deck.id },
-                            onDeleteDeck = { deletingDeckTarget = Triple(sub.deck.id, sub.deck.title, sub.subdeckCount > 0) }
+                            onDeleteDeck = { deletingDeckTarget = Triple(sub.deck.id, sub.deck.title, sub.subdeckCount > 0) },
+                            isSelectionMode = isSubdeckSelectionMode,
+                            isSelected = isSubSelected,
+                            onLongPress = {
+                                selectedSubdeckIds = if (isSubSelected) selectedSubdeckIds - sub.deck.id else selectedSubdeckIds + sub.deck.id
+                            }
                         )
                     }
                 }
@@ -684,21 +756,52 @@ fun DeckDetailScreen(
                         val isSelected = card.id in selectedCardIds
 
                         Card(
+                            colors = CardDefaults.cardColors(
+                                containerColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                            ),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable {
-                                    if (isSelectionMode) {
+                                .then(
+                                    if (isSelected) {
+                                        Modifier.border(1.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(12.dp))
+                                    } else Modifier
+                                )
+                                .combinedClickable(
+                                    onClick = {
+                                        if (isSelectionMode) {
+                                            selectedCardIds = if (isSelected) selectedCardIds - card.id else selectedCardIds + card.id
+                                        } else {
+                                            editingCard = card
+                                        }
+                                    },
+                                    onLongClick = {
+                                        isSelectionMode = true
                                         selectedCardIds = if (isSelected) selectedCardIds - card.id else selectedCardIds + card.id
-                                    } else {
-                                        editingCard = card
                                     }
-                                }
+                                )
                         ) {
                             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                DifficultyIndicatorBar(
-                                    difficulty = card.cramDifficulty,
-                                    interactive = false
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    if (isSelectionMode) {
+                                        Checkbox(
+                                            checked = isSelected,
+                                            onCheckedChange = {
+                                                selectedCardIds = if (isSelected) selectedCardIds - card.id else selectedCardIds + card.id
+                                            }
+                                        )
+                                    }
+                                    Box(modifier = Modifier.weight(1f)) {
+                                        DifficultyIndicatorBar(
+                                            difficulty = card.cramDifficulty,
+                                            interactive = false
+                                        )
+                                    }
+                                }
                                 FormattedCardText(
                                     text = card.front,
                                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
@@ -763,6 +866,7 @@ fun DeckDetailScreen(
                                 }
                             }
                         }
+                    }
                     }
                 }
             }
@@ -968,6 +1072,197 @@ fun DeckDetailScreen(
             },
             dismissButton = {
                 TextButton(onClick = { movingSubdeckId = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showBulkSubdeckMoveDialog && selectedSubdeckIds.isNotEmpty()) {
+        var searchBulkMove by remember { mutableStateOf("") }
+        var targetParentId by remember { mutableStateOf<String?>(null) }
+        var hasPickedTarget by remember { mutableStateOf(false) }
+        val validTargets = remember(selectedSubdeckIds, allDeckEntities, searchBulkMove) {
+            val q = searchBulkMove.trim().lowercase()
+            allDeckEntities.filter { candidate ->
+                candidate.id !in selectedSubdeckIds &&
+                    selectedSubdeckIds.none { selId -> DeckOrganizer.wouldCreateCycle(selId, candidate.id, allDeckEntities) }
+            }.map { candidate ->
+                candidate to DeckOrganizer.buildDeckPathLabel(candidate.id, allDeckEntities)
+            }.filter { (_, path) ->
+                q.isBlank() || path.lowercase().contains(q)
+            }.sortedBy { it.second.lowercase() }
+        }
+        AlertDialog(
+            onDismissRequest = { showBulkSubdeckMoveDialog = false },
+            title = { Text("Move ${selectedSubdeckIds.size} Deck(s)") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = searchBulkMove,
+                        onValueChange = { searchBulkMove = it },
+                        label = { Text("Search Main Deck or Subdeck") },
+                        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState())
+                    ) {
+                        if (searchBulkMove.isBlank() || "top-level home".contains(searchBulkMove.trim().lowercase())) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { targetParentId = null; hasPickedTarget = true }
+                                    .padding(vertical = 4.dp)
+                            ) {
+                                RadioButton(
+                                    selected = hasPickedTarget && targetParentId == null,
+                                    onClick = { targetParentId = null; hasPickedTarget = true }
+                                )
+                                Text("Top-level (Home)", style = MaterialTheme.typography.bodyMedium)
+                            }
+                        }
+                        validTargets.forEach { (candidate, path) ->
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { targetParentId = candidate.id; hasPickedTarget = true }
+                                    .padding(vertical = 4.dp)
+                            ) {
+                                RadioButton(
+                                    selected = hasPickedTarget && targetParentId == candidate.id,
+                                    onClick = { targetParentId = candidate.id; hasPickedTarget = true }
+                                )
+                                Text(path, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = hasPickedTarget,
+                    onClick = {
+                        onMoveDecksBatch(selectedSubdeckIds.toList(), targetParentId)
+                        showBulkSubdeckMoveDialog = false
+                        selectedSubdeckIds = emptySet()
+                    }
+                ) { Text("Move") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBulkSubdeckMoveDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showBulkSubdeckDeleteDialog && selectedSubdeckIds.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { showBulkSubdeckDeleteDialog = false },
+            title = { Text("Delete ${selectedSubdeckIds.size} Subdeck(s)?") },
+            text = {
+                Text("Selected subdecks, nested subdecks, and their flashcards will be moved to Trash. You can restore them from Trash.")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onDeleteDecksBatch(selectedSubdeckIds.toList())
+                        showBulkSubdeckDeleteDialog = false
+                        selectedSubdeckIds = emptySet()
+                    }
+                ) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBulkSubdeckDeleteDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showBulkCardMoveDialog && selectedCardIds.isNotEmpty()) {
+        var searchCardDest by remember { mutableStateOf("") }
+        var targetDeckId by remember { mutableStateOf<String?>(null) }
+        val destOptions = remember(allDeckEntities, deck.id, searchCardDest) {
+            val q = searchCardDest.trim().lowercase()
+            allDeckEntities
+                .filter { it.id != deck.id }
+                .map { it to DeckOrganizer.buildDeckPathLabel(it.id, allDeckEntities) }
+                .filter { (_, path) -> q.isBlank() || path.lowercase().contains(q) }
+                .sortedBy { it.second.lowercase() }
+        }
+        AlertDialog(
+            onDismissRequest = { showBulkCardMoveDialog = false },
+            title = { Text("Move ${selectedCardIds.size} Flashcard(s)") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = searchCardDest,
+                        onValueChange = { searchCardDest = it },
+                        label = { Text("Search destination deck or subdeck") },
+                        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState())
+                    ) {
+                        destOptions.forEach { (candidate, path) ->
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { targetDeckId = candidate.id }
+                                    .padding(vertical = 4.dp)
+                            ) {
+                                RadioButton(
+                                    selected = targetDeckId == candidate.id,
+                                    onClick = { targetDeckId = candidate.id }
+                                )
+                                Text(path, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = targetDeckId != null,
+                    onClick = {
+                        targetDeckId?.let { dest ->
+                            onMoveCardsBatch(selectedCardIds.toList(), dest)
+                        }
+                        showBulkCardMoveDialog = false
+                        selectedCardIds = emptySet()
+                        isSelectionMode = false
+                    }
+                ) { Text("Move") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBulkCardMoveDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showBulkCardDeleteDialog && selectedCardIds.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { showBulkCardDeleteDialog = false },
+            title = { Text("Delete ${selectedCardIds.size} Flashcard(s)?") },
+            text = {
+                Text("Selected flashcards and their review history will be moved to Trash. You can restore them from Trash.")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onDeleteCardsBatch(selectedCardIds.toList())
+                        showBulkCardDeleteDialog = false
+                        selectedCardIds = emptySet()
+                        isSelectionMode = false
+                    }
+                ) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBulkCardDeleteDialog = false }) { Text("Cancel") }
             }
         )
     }
