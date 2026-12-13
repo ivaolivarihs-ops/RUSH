@@ -76,25 +76,25 @@ class ApkgCategoryAndDuplicateTest {
         )
 
         val deckStats = DeckOrganizer.computeHierarchicalDeckStatsFromProjections(
-            decks = listOf(main, sub),
+            allDecks = listOf(main, sub),
             projections = projections,
-            nowMs = 1000L
+            allCategories = emptyList()
         )
         assertEquals(3, deckStats["m1"]?.totalCards)
-        assertEquals(1, deckStats["m1"]?.dueCount)
-        assertEquals(1, deckStats["m1"]?.newCount)
         assertEquals(1, deckStats["m1"]?.knownCards)
         assertEquals(1, deckStats["m1"]?.difficultCards)
+        assertEquals(1, deckStats["m1"]?.subdeckCount)
 
         val modeStats = DeckOrganizer.computeDeckModeStatsFromProjections(
-            deckId = "s1",
-            decks = listOf(main, sub),
+            rootDeckId = "s1",
+            allDecks = listOf(main, sub),
             projections = projections,
             nowMs = 1000L
         )
-        assertEquals(3, modeStats.totalCount)
-        assertEquals(2, modeStats.dueOrNewCount)
-        assertEquals(1, modeStats.difficultCramCount)
+        assertEquals(3, modeStats.totalCards)
+        assertEquals(1, modeStats.dueCards)
+        assertEquals(1, modeStats.newCards)
+        assertEquals(1, modeStats.difficultCount)
     }
 
     @Test
@@ -104,10 +104,10 @@ class ApkgCategoryAndDuplicateTest {
         val deckNoCat = DeckEntity(id = "d2", title = "Misc", categoryId = null)
 
         val cards = listOf(
-            CardEntity(id = "1", deckId = "d1", front = "F1", back = "B1", status = CardStatus.REVIEW, difficulty = 3.0, stability = 5.0, intervalDays = 5.0, reviewCount = 3),
-            CardEntity(id = "2", deckId = "d1", front = "F2", back = "B2", status = CardStatus.REVIEW, difficulty = 3.5, stability = 4.0, intervalDays = 4.0, reviewCount = 2),
-            CardEntity(id = "3", deckId = "d1", front = "F3", back = "B3", status = CardStatus.RELEARNING, difficulty = 8.0, reviewCount = 3, lapses = 2),
-            CardEntity(id = "4", deckId = "d1", front = "F4", back = "B4", status = CardStatus.LEARNING, difficulty = 5.0, reviewCount = 1),
+            CardEntity(id = "1", deckId = "d1", front = "F1", back = "B1", status = CardStatus.REVIEW, difficulty = 3.0),
+            CardEntity(id = "2", deckId = "d1", front = "F2", back = "B2", status = CardStatus.REVIEW, difficulty = 3.5),
+            CardEntity(id = "3", deckId = "d1", front = "F3", back = "B3", status = CardStatus.RELEARNING, difficulty = 8.0),
+            CardEntity(id = "4", deckId = "d1", front = "F4", back = "B4", status = CardStatus.LEARNING, difficulty = 5.0),
             CardEntity(id = "5", deckId = "d2", front = "F5", back = "B5", status = CardStatus.NEW, difficulty = 5.0)
         )
 
@@ -125,7 +125,7 @@ class ApkgCategoryAndDuplicateTest {
         assertEquals(1, ov.difficultCards)
         assertEquals(1, ov.needsReviewCards)
         assertEquals(1, ov.newCards)
-        assertEquals(50.0, ov.overallLearningPercent, 0.01)
+        assertEquals(50, ov.overallLearningPercent)
 
         assertEquals(1, dashboard.categoryProgress.size)
         assertEquals("Anatomy", dashboard.categoryProgress.first().categoryName)
