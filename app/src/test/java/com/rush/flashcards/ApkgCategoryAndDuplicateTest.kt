@@ -76,25 +76,25 @@ class ApkgCategoryAndDuplicateTest {
         )
 
         val deckStats = DeckOrganizer.computeHierarchicalDeckStatsFromProjections(
-            decks = listOf(main, sub),
+            allDecks = listOf(main, sub),
             projections = projections,
-            nowMs = 1000L
+            allCategories = emptyList()
         )
         assertEquals(3, deckStats["m1"]?.totalCards)
-        assertEquals(1, deckStats["m1"]?.dueCount)
-        assertEquals(1, deckStats["m1"]?.newCount)
         assertEquals(1, deckStats["m1"]?.knownCards)
         assertEquals(1, deckStats["m1"]?.difficultCards)
+        assertEquals(1, deckStats["m1"]?.subdeckCount)
 
         val modeStats = DeckOrganizer.computeDeckModeStatsFromProjections(
-            deckId = "s1",
-            decks = listOf(main, sub),
+            rootDeckId = "s1",
+            allDecks = listOf(main, sub),
             projections = projections,
             nowMs = 1000L
         )
-        assertEquals(3, modeStats.totalCount)
-        assertEquals(2, modeStats.dueOrNewCount)
-        assertEquals(1, modeStats.difficultCramCount)
+        assertEquals(3, modeStats.totalCards)
+        assertEquals(1, modeStats.dueCards)
+        assertEquals(1, modeStats.newCards)
+        assertEquals(1, modeStats.difficultCount)
     }
 
     @Test
@@ -125,7 +125,7 @@ class ApkgCategoryAndDuplicateTest {
         assertEquals(1, ov.difficultCards)
         assertEquals(1, ov.needsReviewCards)
         assertEquals(1, ov.newCards)
-        assertEquals(50.0, ov.overallLearningPercent, 0.01)
+        assertEquals(50, ov.overallLearningPercent)
 
         assertEquals(1, dashboard.categoryProgress.size)
         assertEquals("Anatomy", dashboard.categoryProgress.first().categoryName)
