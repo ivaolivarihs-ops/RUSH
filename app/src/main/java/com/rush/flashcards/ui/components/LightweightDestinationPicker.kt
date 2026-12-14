@@ -345,6 +345,3 @@ private fun NameOnlyDestinationRow(
         }
     }
 }
-```[cite: 278]
-
-Once you paste and save this into `app/src/main/java/com/rush/flashcards/ui/components/LightweightDestinationPicker.kt`[cite: 278] and commit/push the change, `:app:compileDebugKotlin` will pass that line.
