@@ -18,14 +18,19 @@ import kotlin.random.Random
 class DeckOrganizerTest {
 
     @Test
-    fun `buildStudyQueue prioritizes due cards before new and future cards`() {
+    fun `buildStudyQueue excludes future cards until due and prioritizes due before new`() {
         val now = 1_000_000L
         val futureCard = CardEntity(id = "1", deckId = "d", front = "F", back = "A", status = CardStatus.REVIEW, dueAt = now + 500_000L)
         val newCard = CardEntity(id = "2", deckId = "d", front = "N", back = "A", status = CardStatus.NEW)
         val dueCard = CardEntity(id = "3", deckId = "d", front = "D", back = "A", status = CardStatus.RELEARNING, dueAt = now - 10_000L)
 
         val queue = DeckOrganizer.buildStudyQueue(listOf(futureCard, newCard, dueCard), nowMs = now)
-        assertEquals(listOf("3", "2", "1"), queue.map { it.id })
+        assertEquals(listOf("3", "2"), queue.map { it.id })
+        assertEquals(now + 500_000L, DeckOrganizer.nextDueTimestamp(listOf(futureCard, newCard, dueCard), nowMs = now))
+
+        // Once the scheduled interval expires, the card becomes due for review
+        val queueAfter = DeckOrganizer.buildStudyQueue(listOf(futureCard), nowMs = now + 500_000L)
+        assertEquals(listOf("1"), queueAfter.map { it.id })
     }
 
     @Test
@@ -146,5 +151,39 @@ class DeckOrganizerTest {
 
         assertEquals(2, counts[LocalDate.of(2026, 3, 10)])
         assertEquals(1, counts[LocalDate.of(2026, 3, 11)])
+    }
+
+    @Test
+    fun `computeYearlyHeatmapStats calculates yearly active days, total studied, and streak`() {
+        val today = LocalDate.of(2026, 12, 12)
+        val counts = mapOf(
+            LocalDate.of(2025, 11, 10) to 12,
+            LocalDate.of(2025, 11, 11) to 8,
+            LocalDate.of(2026, 12, 10) to 5,
+            LocalDate.of(2026, 12, 11) to 10,
+            LocalDate.of(2026, 12, 12) to 15
+        )
+
+        val stats2026 = DeckOrganizer.computeYearlyHeatmapStats(
+            dailyCounts = counts,
+            selectedYear = 2026,
+            totalCardsInCollection = 140,
+            today = today
+        )
+        assertEquals(2026, stats2026.year)
+        assertEquals(140, stats2026.totalCardsInCollection)
+        assertEquals(3, stats2026.activeStudyDays)
+        assertEquals(3, stats2026.currentStreak)
+        assertEquals(30, stats2026.cardsStudiedInYear)
+
+        val stats2025 = DeckOrganizer.computeYearlyHeatmapStats(
+            dailyCounts = counts,
+            selectedYear = 2025,
+            totalCardsInCollection = 140,
+            today = today
+        )
+        assertEquals(2025, stats2025.year)
+        assertEquals(2, stats2025.activeStudyDays)
+        assertEquals(20, stats2025.cardsStudiedInYear)
     }
 }
