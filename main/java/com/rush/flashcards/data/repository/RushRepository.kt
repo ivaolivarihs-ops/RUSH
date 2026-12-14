@@ -163,6 +163,12 @@ class RushRepository(
         AnalyticsEngine.buildDeckDetailAnalytics(deckId, decks, scopedCards, scopedHistory)
     }
 
+    fun observeDestinationSearchIndex(): Flow<DestinationSearchIndex> =
+        deckDao.observeAllNonDeletedRaw()
+            .map { decks -> DestinationSearchIndex.buildFromDecks(decks) }
+            .flowOn(Dispatchers.Default)
+            .distinctUntilChanged()
+
     fun observeAllDecks(): Flow<List<DeckWithStats>> = hierarchicalDeckStatsFlow.map { statsMap ->
         statsMap.values
             .filter { !it.deck.isArchived }
@@ -323,8 +329,16 @@ class RushRepository(
         val distinctIds = deckIds.distinct()
         if (distinctIds.isEmpty()) return 0
         val allDecks = deckDao.getAllOnce()
+        val byId = allDecks.associateBy { it.id }
+        if (newParentDeckId != null && !byId.containsKey(newParentDeckId)) return 0
+        val childrenByParent = allDecks.groupBy { it.parentDeckId }
         val validIds = distinctIds.filter { id ->
-            id != newParentDeckId && !DeckOrganizer.wouldCreateCycle(id, newParentDeckId, allDecks)
+            val deck = byId[id] ?: return@filter false
+            if (deck.parentDeckId == newParentDeckId) return@filter false
+            if (newParentDeckId == null) return@filter true
+            if (id == newParentDeckId) return@filter false
+            val descendants = DeckOrganizer.collectDescendantDeckIdsIndexed(id, childrenByParent)
+            newParentDeckId !in descendants
         }
         if (validIds.isEmpty()) return 0
         val now = System.currentTimeMillis()
@@ -1067,10 +1081,13 @@ class RushRepository(
         notifyMutated()
     }
     suspend fun moveCardsToDeck(cardIds: List<String>, targetDeckId: String) {
-        if (cardIds.isEmpty()) return
+        val distinctIds = cardIds.distinct()
+        if (distinctIds.isEmpty() || targetDeckId.isBlank()) return
+        val targetDeck = deckDao.getById(targetDeckId) ?: return
+        if (targetDeck.deletedAt != null) return
         val now = System.currentTimeMillis()
         db.withTransaction {
-            cardIds.chunked(500).forEach { chunk ->
+            distinctIds.chunked(500).forEach { chunk ->
                 cardDao.moveCardsToDeck(chunk, targetDeckId, now)
                 historyDao.moveCardsToDeck(chunk, targetDeckId)
             }

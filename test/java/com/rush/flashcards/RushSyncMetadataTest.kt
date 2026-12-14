@@ -26,8 +26,8 @@ class RushSyncMetadataTest {
             RushSyncMetadata.companionFilenameFor("rush_sync_latest.apkg")
         )
         assertEquals(
-            "RUSH_Backup_2026-12-12_08-00.rushmeta.json",
-            RushSyncMetadata.companionFilenameFor("RUSH_Backup_2026-12-12_08-00.apkg")
+            "2026-12-13 09-30-15 AM RUSH.rushmeta.json",
+            RushSyncMetadata.companionFilenameFor("2026-12-13 09-30-15 AM RUSH.apkg")
         )
     }
 

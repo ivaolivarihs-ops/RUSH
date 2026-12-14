@@ -40,6 +40,7 @@ fun AllDecksScreen(
     onStudyDeck: (String) -> Unit,
     onToggleFavorite: (String, Boolean) -> Unit,
     onMoveCardsToDeck: (List<String>, String) -> Unit = { _, _ -> },
+    onOpenMoveCardsPicker: ((Set<String>, String?) -> Unit)? = null,
     onDeleteCards: (List<String>) -> Unit = {}
 ) {
     var activeTab by remember { mutableStateOf(AllDecksTab.DECKS) }
@@ -312,7 +313,7 @@ fun AllDecksScreen(
                                 if (selectedCardIds.isNotEmpty()) {
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         FilledTonalButton(
-                                            onClick = { showMoveDialog = true },
+                                            onClick = { if (onOpenMoveCardsPicker != null) onOpenMoveCardsPicker(selectedCardIds, null) else showMoveDialog = true },
                                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                                         ) {
                                             Icon(Icons.Filled.DriveFileMove, contentDescription = null, modifier = Modifier.size(18.dp))
