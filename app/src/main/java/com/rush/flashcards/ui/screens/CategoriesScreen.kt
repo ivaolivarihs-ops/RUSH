@@ -299,7 +299,7 @@ fun CategoriesScreen(
             title = { Text("Delete Category?") },
             text = {
                 Text(
-                    "Delete "${target.name}"? Your decks, subdecks, flashcards, and review history will NOT be deleted — any decks in this category will remain intact with no category assigned."
+                    "Delete \"${target.name}\"? Your decks, subdecks, flashcards, and review history will NOT be deleted — any decks in this category will remain intact with no category assigned."
                 )
             },
             confirmButton = {
