@@ -33,8 +33,8 @@ class DeckPagingAndCategoryDeletionTest {
             categoryId = remainingCat.id
         )
         val cards = listOf(
-            CardEntity(id = "c1", deckId = "d1", front = "Q1", back = "A1", status = CardStatus.REVIEW),
-            CardEntity(id = "c2", deckId = "d2", front = "Q2", back = "A2", status = CardStatus.LEARNING)
+            CardEntity(id = "c1", deckId = "d1", front = "Q1", back = "A1", status = CardStatus.REVIEW, stability = 4.0, intervalDays = 4.0, reviewCount = 2),
+            CardEntity(id = "c2", deckId = "d2", front = "Q2", back = "A2", status = CardStatus.LEARNING, reviewCount = 1)
         )
         val history = listOf(
             ReviewHistoryEntity(
