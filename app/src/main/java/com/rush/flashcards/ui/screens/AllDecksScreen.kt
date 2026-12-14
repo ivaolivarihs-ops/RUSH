@@ -40,7 +40,9 @@ fun AllDecksScreen(
     onStudyDeck: (String) -> Unit,
     onToggleFavorite: (String, Boolean) -> Unit,
     onMoveCardsToDeck: (List<String>, String) -> Unit = { _, _ -> },
-    onDeleteCards: (List<String>) -> Unit = {}
+    onOpenMoveCardsPicker: ((Set<String>, String?) -> Unit)? = null,
+    onDeleteCards: (List<String>) -> Unit = {},
+    moveCompletedTick: Int = 0
 ) {
     var activeTab by remember { mutableStateOf(AllDecksTab.DECKS) }
     var showCreateDialog by remember { mutableStateOf(false) }
@@ -52,6 +54,12 @@ fun AllDecksScreen(
     var selectedCardIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showMoveDialog by remember { mutableStateOf(false) }
     var showDeleteDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(moveCompletedTick) {
+        if (moveCompletedTick > 0) {
+            selectedCardIds = emptySet()
+        }
+    }
 
     val groupedRecentByDeck = remember(recentlyAddedCards, decks) {
         recentlyAddedCards
@@ -312,7 +320,7 @@ fun AllDecksScreen(
                                 if (selectedCardIds.isNotEmpty()) {
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         FilledTonalButton(
-                                            onClick = { showMoveDialog = true },
+                                            onClick = { if (onOpenMoveCardsPicker != null) onOpenMoveCardsPicker(selectedCardIds, currentDeckId) else showMoveDialog = true },
                                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                                         ) {
                                             Icon(Icons.Filled.DriveFileMove, contentDescription = null, modifier = Modifier.size(18.dp))
