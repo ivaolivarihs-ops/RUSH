@@ -49,7 +49,8 @@ class CardTypeIntegrationTest {
         val res = CardTypeDetector.detect(front = front, back = back, notes = notes)
 
         assertEquals(CardType.MULTIPLE_CHOICE, res.cardType)
-        val meta = assertNotNull(res.mcqMetadata)
+        assertNotNull(res.mcqMetadata)
+        val meta = res.mcqMetadata as McqMetadata
         assertEquals("Which vessel carries oxygenated blood from the lungs to the left atrium?", meta.question)
         assertEquals(listOf("A", "B", "C"), meta.choices.map { it.label })
         assertEquals("Pulmonary vein", meta.choices[1].text)
@@ -73,7 +74,8 @@ class CardTypeIntegrationTest {
         val res = CardTypeDetector.detect(front = front, back = "D. Choice D")
 
         assertEquals(CardType.MULTIPLE_CHOICE, res.cardType)
-        val meta = assertNotNull(res.mcqMetadata)
+        assertNotNull(res.mcqMetadata)
+        val meta = res.mcqMetadata as McqMetadata
         assertEquals(8, meta.choices.size)
         assertEquals("H", meta.choices.last().label)
         assertEquals("Choice H", meta.choices.last().text)
@@ -162,8 +164,9 @@ class CardTypeIntegrationTest {
         assertEquals(CardType.MULTIPLE_CHOICE, afterEdit.cardType)
         val parsed = CardTypeDetector.parseMcqMetadata(afterEdit.metadataJson)
         assertNotNull(parsed)
-        assertEquals("C", parsed!!.correctAnswer)
-        assertEquals("Gamma is the third letter.", parsed.rationale)
-        assertEquals(3, parsed.choices.size)
+        val meta = parsed as McqMetadata
+        assertEquals("C", meta.correctAnswer)
+        assertEquals("Gamma is the third letter.", meta.rationale)
+        assertEquals(3, meta.choices.size)
     }
 }
