@@ -1,15 +1,14 @@
-# RUSH Phase 1 — Feature Status
+# RUSH — Feature & Consolidation Status
 
-## Completed in Source Code
-- **Main Navigation & Drawer**: Home, All Decks, Major Decks / Categories, Favorites, Recently Studied, Learning History, Import, Settings, plus Global Search button in the TopAppBar.
-- **Local Room SQLite Storage**: Independent decks, categories, flashcards, favorites, review history, and settings.
-- **`.apkj` Backup & Restore**: Full export, single-deck export, archive inspection, selective deck restore, SHA-256 integrity check, and duplicate prevention.
-- **Quizlet Importer**: URL validation, `__NEXT_DATA__` & HTML parsing, explicit HTTP 403/anti-bot error handling, and manual text/CSV copy-paste fallback.
-- **Anki-Inspired Organizer**: Category grouping, favorite pinning, and Difficult-first study queue (`StudyEventHook` ready for Phase 2, zero dragon/RPG features).
-- **Flashcard Reviewer**: Flip card, Known / Difficult / Skip actions, card favorite toggle, and persistent review history.
-- **Unit Tests**: `ApkjBackupManagerTest`, `QuizletImporterTest`, and `DeckOrganizerTest`.
-- **App Icon**: Converted user-supplied RUSH icon into `mipmap-mdpi` through `mipmap-xxxhdpi` + `ic_rush_logo.png`.
+## Consolidated & Implemented in `app/src/`
+- **Standardized Single-Module Project Structure**: All production sources reside in `app/src/main/` and all 18 unit test suites reside in `app/src/test/`. Stale uncompiled root duplicates (`main/`, `test/`) and the legacy `RUSH-Android/` snapshot have been removed.
+- **Core Navigation & Screens**: Home, All Decks, Categories, Favorites, Recently Studied, Learning History, Reviewer, Create, Import, Export, Trash, Settings, and Global Search.
+- **Hierarchical Decks & Room Schema v8**: Independent decks and nested subdecks with migrations `2→3` through `7→8`, chunked 500-ID batch queries, and soft-delete Trash recovery.
+- **Navigation-Based Multi-Select Move Mode**: Off-main-thread `DestinationSearchIndex` and `LightweightDestinationPickerSheet` with debounced name search, recent destinations, and linear-time cycle prevention (`DeckOrganizer.collectDescendantDeckIdsIndexed`).
+- **FSRS & Cram Study Modes**: Full spaced-repetition scheduling (`FsrsScheduler`) plus non-destructive Cram mode, Cloze deletion support (`ClozeParser`), formatted text, and local card images (`CardImageStorage`).
+- **Anki `.apkg` (including Zstd `anki21b`), `.apkj`, Quizlet & Bulk Import/Export**: Full round-trip archive support with unified `YYYY-MM-DD hh-mm-ss AM/PM RUSH.apkg` naming.
+- **Google Drive Backup & Auto-Sync**: OAuth integration, folder/link resolution, incremental metadata manifest (`.rushmeta.json`), and snapshot cleanup retention.
+- **Unit Test Coverage (18 Suites)**: Covers FSRS scheduling, `.apkg`/`.apkj` import/export, Anki 2.1b Zstd decoding, Google Drive backup naming & sync metadata, multi-select move indexing & performance, deck paging/category deletion, Quizlet/bulk importers, Cloze parser, analytics engine, and undo/redo.
 
-## Pending / Needs Local Android SDK or User References
-- **Compiled `.apk` Binary**: Not compiled in the offline sandbox (requires Android SDK 35 & Gradle dependency download via Android Studio or the included GitHub Actions workflow).
-- **Anki Add-on Specifics & Search Button Placement**: Implemented with standard Material 3 TopAppBar search and clean organizer defaults; can be tailored once you share your Anki add-on code and search UI reference.
+## Requires Verification via GitHub Actions / Android SDK
+- Full Gradle compilation (`gradle assembleDebug`) and execution of all 18 JVM unit test suites (`gradle testDebugUnitTest`) in CI, as the consolidation environment does not execute Gradle or the Android SDK.
