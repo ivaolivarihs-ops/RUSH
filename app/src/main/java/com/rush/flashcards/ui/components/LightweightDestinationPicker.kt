@@ -83,6 +83,11 @@ fun LightweightDestinationPickerSheet(
     var hasPicked by remember { mutableStateOf(false) }
     var selectedTargetId by remember { mutableStateOf<String?>(null) }
 
+    val levelEntries = remember(currentParentId, searchIndex, excludedIds) {
+        searchIndex.childrenByParent[currentParentId].orEmpty()
+            .filter { it.id !in excludedIds }
+    }
+
     ModalBottomSheet(
         onDismissRequest = { if (!isExecutingMove) onDismiss() },
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -210,10 +215,6 @@ fun LightweightDestinationPickerSheet(
                         }
                     }
 
-                    val levelEntries = remember(currentParentId, searchIndex, excludedIds) {
-                        searchIndex.childrenByParent[currentParentId].orEmpty()
-                            .filter { it.id !in excludedIds }
-                    }
                     items(levelEntries, key = { it.id }) { entry ->
                         NameOnlyDestinationRow(
                             name = entry.title,
@@ -344,3 +345,6 @@ private fun NameOnlyDestinationRow(
         }
     }
 }
+```[cite: 278]
+
+Once you paste and save this into `app/src/main/java/com/rush/flashcards/ui/components/LightweightDestinationPicker.kt`[cite: 278] and commit/push the change, `:app:compileDebugKotlin` will pass that line.
