@@ -13,7 +13,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.rush.flashcards.data.drive.GoogleDriveBackupCoordinator
 import com.rush.flashcards.data.export.ExportFormat
 import com.rush.flashcards.data.local.dao.DeckWithStats
 
@@ -115,11 +114,7 @@ fun ExportScreen(
                             val first = allDecks.firstOrNull { it.deck.id in selectedDeckIds }?.deck?.title ?: "rush-decks"
                             first.replace(Regex("[^a-zA-Z0-9_-]"), "_")
                         }
-                        val fileName = if (selectedFormat == ExportFormat.APKG) {
-                            GoogleDriveBackupCoordinator.buildStandardBackupFilename(System.currentTimeMillis())
-                        } else {
-                            "$baseName.${selectedFormat.extension}"
-                        }
+                        val fileName = "$baseName.${selectedFormat.extension}"
                         if (selectedFormat == ExportFormat.APKG) {
                             pendingApkgExport = scopeIds to fileName
                         } else {

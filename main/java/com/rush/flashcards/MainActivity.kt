@@ -43,7 +43,6 @@ import com.rush.flashcards.data.local.entity.CardEntity
 import com.rush.flashcards.data.local.entity.CramDifficulty
 import com.rush.flashcards.data.local.entity.StudyMode
 import com.rush.flashcards.ui.RushViewModel
-import com.rush.flashcards.ui.components.LightweightDestinationPickerSheet
 import com.rush.flashcards.ui.navigation.RushRoutes
 import com.rush.flashcards.ui.screens.*
 import com.rush.flashcards.ui.theme.RushTheme
@@ -71,10 +70,6 @@ fun RushAppShell(vm: RushViewModel) {
     val snackbarHostState = remember { SnackbarHostState() }
 
     val allDecks by vm.allDecks.collectAsState()
-    val destinationSearchIndex by vm.destinationSearchIndex.collectAsState()
-    val activeMoveRequest by vm.activeMoveRequest.collectAsState()
-    val isExecutingMove by vm.isExecutingMove.collectAsState()
-    val recentDestinationIds by vm.recentDestinationIds.collectAsState()
     val totalCardCount by vm.totalCardCount.collectAsState()
     val topLevelDecks by vm.topLevelDecks.collectAsState()
     val favoriteDecks by vm.favoriteDecks.collectAsState()
@@ -284,7 +279,6 @@ fun RushAppShell(vm: RushViewModel) {
                         onReorderDecks = vm::reorderDecks,
                         allDecks = allDecks,
                         onMoveDecks = vm::moveDecksToParent,
-                        onOpenMoveDecksPicker = { vm.openMoveDecksPicker(it) },
                         onDeleteDecksBatch = vm::deleteDecksBatch
                     )
                 }
@@ -305,7 +299,6 @@ fun RushAppShell(vm: RushViewModel) {
                         },
                         onToggleFavorite = vm::toggleDeckFavorite,
                         onMoveCardsToDeck = vm::moveCardsToDeck,
-                        onOpenMoveCardsPicker = { ids, src -> vm.openMoveCardsPicker(ids, src) },
                         onDeleteCards = vm::softDeleteCards
                     )
                 }
@@ -560,8 +553,6 @@ fun RushAppShell(vm: RushViewModel) {
                         onMoveDecksBatch = vm::moveDecksToParent,
                         onDeleteDecksBatch = vm::deleteDecksBatch,
                         onMoveCardsBatch = vm::moveCardsToDeck,
-                        onOpenMoveDecksPicker = { vm.openMoveDecksPicker(it) },
-                        onOpenMoveCardsPicker = { ids, src -> vm.openMoveCardsPicker(ids, src) },
                         onDeleteCardsBatch = vm::deleteCardsBatch
                     )
                 }
@@ -767,18 +758,6 @@ private fun SyncStatusTopBarButton(
             contentDescription = "Sync status: ${syncState.label}",
             tint = tint,
             modifier = if (syncState == SyncState.SYNCING) Modifier.rotate(angle) else Modifier
-        )
-    }
-
-    activeMoveRequest?.let { req ->
-        LightweightDestinationPickerSheet(
-            request = req,
-            searchIndex = destinationSearchIndex,
-            recentDestinationIds = recentDestinationIds,
-            isExecutingMove = isExecutingMove,
-            onDismiss = vm::closeMovePicker,
-            onConfirmMoveDecks = vm::moveDecksToParent,
-            onConfirmMoveCards = vm::moveCardsToDeck
         )
     }
 }
