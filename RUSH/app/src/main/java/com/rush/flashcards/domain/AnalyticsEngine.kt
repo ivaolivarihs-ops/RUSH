@@ -516,8 +516,10 @@ object AnalyticsEngine {
     ): CardMasteryBucket {
         val againCount = cardHistory.count { it.rating == ReviewRating.AGAIN }
         return when {
-            againCount >= 2 || (card.lapses >= 2 && card.difficulty >= 5.5) -> CardMasteryBucket.DIFFICULT
-            card.reviewCount > 0 && card.status == CardStatus.REVIEW && (card.stability >= 3.0 || card.intervalDays >= 3.0) && againCount < 2 ->
+            againCount >= 2 ||
+                (card.lapses >= 2 && card.difficulty >= 5.5) ||
+                (card.status == CardStatus.RELEARNING && card.difficulty >= 6.5) -> CardMasteryBucket.DIFFICULT
+            card.status == CardStatus.REVIEW && againCount < 2 ->
                 CardMasteryBucket.LEARNED
             else -> CardMasteryBucket.NEEDS_REVIEW
         }
