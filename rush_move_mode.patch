@@ -1,0 +1,592 @@
+diff --git a/app/src/main/java/com/rush/flashcards/domain/move/MoveSelectionState.kt b/app/src/main/java/com/rush/flashcards/domain/move/MoveSelectionState.kt
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/app/src/main/java/com/rush/flashcards/domain/move/MoveSelectionState.kt
+@@ -0,0 +1,14 @@
++package com.rush.flashcards.domain.move
++
++data class MoveSelectionState(
++    val selectedDeckIds: Set<Long> = emptySet(),
++    val selectedCardIds: Set<Long> = emptySet(),
++    // Cache of all descendant IDs of currently selected decks to prevent cycles in O(1)
++    val forbiddenDestinationIds: Set<Long> = emptySet()
++) {
++    val isMoveModeActive: Boolean
++        get() = selectedDeckIds.isNotEmpty() || selectedCardIds.isNotEmpty()
++
++    val totalSelectedCount: Int
++        get() = selectedDeckIds.size + selectedCardIds.size
++}
+diff --git a/app/src/main/java/com/rush/flashcards/domain/move/DeckHierarchyValidator.kt b/app/src/main/java/com/rush/flashcards/domain/move/DeckHierarchyValidator.kt
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/app/src/main/java/com/rush/flashcards/domain/move/DeckHierarchyValidator.kt
+@@ -0,0 +1,31 @@
++package com.rush.flashcards.domain.move
++
++import com.rush.flashcards.data.local.dao.MoveOperationsDao
++import javax.inject.Inject
++
++data class DeckNode(
++    val id: Long,
++    val parentId: Long?
++)
++
++class DeckHierarchyValidator @Inject constructor(
++    private val moveOperationsDao: MoveOperationsDao
++) {
++    suspend fun getSelfAndDescendantIds(rootDeckIds: Set<Long>): Set<Long> {
++        val allNodes = moveOperationsDao.getAllDeckNodes()
++        val childrenMap = allNodes.groupBy { it.parentId }
++
++        val result = HashSet<Long>(rootDeckIds)
++        val queue = ArrayDeque(rootDeckIds)
++
++        while (queue.isNotEmpty()) {
++            val current = queue.removeFirst()
++            childrenMap[current]?.forEach { child ->
++                if (result.add(child.id)) {
++                    queue.addLast(child.id)
++                }
++            }
++        }
++        return result
++    }
++}
+diff --git a/app/src/main/java/com/rush/flashcards/domain/move/MoveSessionManager.kt b/app/src/main/java/com/rush/flashcards/domain/move/MoveSessionManager.kt
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/app/src/main/java/com/rush/flashcards/domain/move/MoveSessionManager.kt
+@@ -0,0 +1,79 @@
++package com.rush.flashcards.domain.move
++
++import kotlinx.coroutines.flow.MutableStateFlow
++import kotlinx.coroutines.flow.StateFlow
++import kotlinx.coroutines.flow.asStateFlow
++import kotlinx.coroutines.flow.update
++import javax.inject.Inject
++import javax.inject.Singleton
++
++@Singleton
++class MoveSessionManager @Inject constructor(
++    private val deckHierarchyValidator: DeckHierarchyValidator
++) {
++    private val _state = MutableStateFlow(MoveSelectionState())
++    val state: StateFlow<MoveSelectionState> = _state.asStateFlow()
++
++    suspend fun toggleDeckSelection(deckId: Long) {
++        val currentDecks = _state.value.selectedDeckIds
++        val updatedDecks = if (deckId in currentDecks) {
++            currentDecks - deckId
++        } else {
++            currentDecks + deckId
++        }
++        recalculateForbiddenDestinations(updatedDecks, _state.value.selectedCardIds)
++    }
++
++    suspend fun toggleCardSelection(cardId: Long) {
++        val currentCards = _state.value.selectedCardIds
++        val updatedCards = if (cardId in currentCards) {
++            currentCards - cardId
++        } else {
++            currentCards + cardId
++        }
++        _state.update { it.copy(selectedCardIds = updatedCards) }
++    }
++
++    suspend fun selectAll(deckIds: Collection<Long>, cardIds: Collection<Long>) {
++        val updatedDecks = _state.value.selectedDeckIds + deckIds
++        val updatedCards = _state.value.selectedCardIds + cardIds
++        recalculateForbiddenDestinations(updatedDecks, updatedCards)
++    }
++
++    private suspend fun recalculateForbiddenDestinations(
++        selectedDecks: Set<Long>,
++        selectedCards: Set<Long>
++    ) {
++        val forbidden = if (selectedDecks.isEmpty()) {
++            emptySet()
++        } else {
++            deckHierarchyValidator.getSelfAndDescendantIds(selectedDecks)
++        }
++        _state.update {
++            it.copy(
++                selectedDeckIds = selectedDecks,
++                selectedCardIds = selectedCards,
++                forbiddenDestinationIds = forbidden
++            )
++        }
++    }
++
++    fun isValidDestination(targetDeckId: Long?): Boolean {
++        val currentState = _state.value
++        if (!currentState.isMoveModeActive) return false
++
++        if (targetDeckId == null && currentState.selectedCardIds.isNotEmpty()) {
++            return false
++        }
++
++        if (targetDeckId != null && targetDeckId in currentState.forbiddenDestinationIds) {
++            return false
++        }
++
++        return true
++    }
++
++    fun clearSelection() {
++        _state.value = MoveSelectionState()
++    }
++}
+diff --git a/app/src/main/java/com/rush/flashcards/data/local/dao/MoveOperationsDao.kt b/app/src/main/java/com/rush/flashcards/data/local/dao/MoveOperationsDao.kt
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/app/src/main/java/com/rush/flashcards/data/local/dao/MoveOperationsDao.kt
+@@ -0,0 +1,49 @@
++package com.rush.flashcards.data.local.dao
++
++import androidx.room.Dao
++import androidx.room.Query
++import androidx.room.Transaction
++import com.rush.flashcards.domain.move.DeckNode
++
++@Dao
++interface MoveOperationsDao {
++
++    @Query("SELECT id, parentId FROM decks")
++    suspend fun getAllDeckNodes(): List<DeckNode>
++
++    @Query("UPDATE decks SET parentId = :newParentId, sortOrder = :newSortOrder WHERE id IN (:deckIds)")
++    suspend fun updateDecksParentBatch(deckIds: List<Long>, newParentId: Long?, newSortOrder: Int)
++
++    @Query("UPDATE cards SET deckId = :targetDeckId WHERE id IN (:cardIds)")
++    suspend fun updateCardsDeckBatch(cardIds: List<Long>, targetDeckId: Long)
++
++    @Query("SELECT COALESCE(MAX(sortOrder), -1) + 1 FROM decks WHERE parentId IS :parentId")
++    suspend fun getNextSortOrder(parentId: Long?): Int
++
++    @Transaction
++    suspend fun executeAtomicMove(
++        deckIds: Set<Long>,
++        cardIds: Set<Long>,
++        destinationDeckId: Long?
++    ) {
++        if (deckIds.isNotEmpty()) {
++            val nextOrder = getNextSortOrder(destinationDeckId)
++            deckIds.chunked(500).forEach { batch ->
++                updateDecksParentBatch(
++                    deckIds = batch,
++                    newParentId = destinationDeckId,
++                    newSortOrder = nextOrder
++                )
++            }
++        }
++
++        if (cardIds.isNotEmpty() && destinationDeckId != null) {
++            cardIds.chunked(500).forEach { batch ->
++                updateCardsDeckBatch(
++                    cardIds = batch,
++                    targetDeckId = destinationDeckId
++                )
++            }
++        }
++    }
++}
+diff --git a/app/src/main/java/com/rush/flashcards/data/local/dao/DeckReorderDao.kt b/app/src/main/java/com/rush/flashcards/data/local/dao/DeckReorderDao.kt
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/app/src/main/java/com/rush/flashcards/data/local/dao/DeckReorderDao.kt
+@@ -0,0 +1,23 @@
++package com.rush.flashcards.data.local.dao
++
++import androidx.room.Dao
++import androidx.room.Query
++import androidx.room.Transaction
++
++/**
++ * Strictly handles visual sort order within an existing parent deck.
++ * Never mutates parentId or deck hierarchy relationships.
++ */
++@Dao
++interface DeckReorderDao {
++
++    @Query("UPDATE decks SET sortOrder = :sortOrder WHERE id = :deckId")
++    suspend fun updateSortOrder(deckId: Long, sortOrder: Int)
++
++    @Transaction
++    suspend fun persistVisualOrder(orderedSiblingIds: List<Long>) {
++        orderedSiblingIds.forEachIndexed { index, deckId ->
++            updateSortOrder(deckId = deckId, sortOrder = index)
++        }
++    }
++}
+diff --git a/app/src/main/java/com/rush/flashcards/ui/move/MoveModeContainer.kt b/app/src/main/java/com/rush/flashcards/ui/move/MoveModeContainer.kt
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/app/src/main/java/com/rush/flashcards/ui/move/MoveModeContainer.kt
+@@ -0,0 +1,191 @@
++package com.rush.flashcards.ui.move
++
++import androidx.compose.animation.AnimatedVisibility
++import androidx.compose.animation.core.animateFloatAsState
++import androidx.compose.animation.core.tween
++import androidx.compose.animation.slideInVertically
++import androidx.compose.animation.slideOutVertically
++import androidx.compose.foundation.BorderStroke
++import androidx.compose.foundation.layout.*
++import androidx.compose.foundation.shape.RoundedCornerShape
++import androidx.compose.material.icons.Icons
++import androidx.compose.material.icons.filled.Add
++import androidx.compose.material.icons.filled.Close
++import androidx.compose.material3.*
++import androidx.compose.runtime.Composable
++import androidx.compose.runtime.getValue
++import androidx.compose.ui.Alignment
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.draw.drawWithContent
++import androidx.compose.ui.geometry.Offset
++import androidx.compose.ui.graphics.Brush
++import androidx.compose.ui.graphics.Color
++import androidx.compose.ui.graphics.drawscope.Stroke
++import androidx.compose.ui.text.font.FontWeight
++import androidx.compose.ui.unit.dp
++import com.rush.flashcards.domain.move.MoveSelectionState
++
++val MoveGlowRed = Color(0xFFE53935)
++
++@Composable
++fun MoveModeContainer(
++    moveState: MoveSelectionState,
++    isValidDestination: Boolean,
++    onMoveHereClick: () -> Unit,
++    onCancelMoveClick: () -> Unit,
++    content: @Composable () -> Unit
++) {
++    val glowAlpha by animateFloatAsState(
++        targetValue = if (moveState.isMoveModeActive) 1f else 0f,
++        animationSpec = tween(durationMillis = 250),
++        label = "MoveModeEdgeGlow"
++    )
++
++    Box(
++        modifier = Modifier
++            .fillMaxSize()
++            .drawWithContent {
++                drawContent()
++                if (glowAlpha > 0f) {
++                    val edgeThickness = 18.dp.toPx()
++                    val strokeWidth = 2.5.dp.toPx()
++                    val primaryGlow = MoveGlowRed.copy(alpha = 0.28f * glowAlpha)
++                    val borderStroke = MoveGlowRed.copy(alpha = 0.85f * glowAlpha)
++
++                    drawRect(
++                        brush = Brush.verticalGradient(
++                            colors = listOf(primaryGlow, Color.Transparent),
++                            startY = 0f,
++                            endY = edgeThickness
++                        ),
++                        size = size.copy(height = edgeThickness)
++                    )
++                    drawRect(
++                        brush = Brush.verticalGradient(
++                            colors = listOf(Color.Transparent, primaryGlow),
++                            startY = size.height - edgeThickness,
++                            endY = size.height
++                        ),
++                        topLeft = Offset(0f, size.height - edgeThickness),
++                        size = size.copy(height = edgeThickness)
++                    )
++                    drawRect(
++                        brush = Brush.horizontalGradient(
++                            colors = listOf(primaryGlow, Color.Transparent),
++                            startX = 0f,
++                            endX = edgeThickness
++                        ),
++                        size = size.copy(width = edgeThickness)
++                    )
++                    drawRect(
++                        brush = Brush.horizontalGradient(
++                            colors = listOf(Color.Transparent, primaryGlow),
++                            startX = size.width - edgeThickness,
++                            endX = size.width
++                        ),
++                        topLeft = Offset(size.width - edgeThickness, 0f),
++                        size = size.copy(width = edgeThickness)
++                    )
++                    drawRect(
++                        color = borderStroke,
++                        style = Stroke(width = strokeWidth)
++                    )
++                }
++            }
++    ) {
++        content()
++
++        AnimatedVisibility(
++            visible = moveState.isMoveModeActive,
++            enter = slideInVertically { fullHeight -> fullHeight },
++            exit = slideOutVertically { fullHeight -> fullHeight },
++            modifier = Modifier
++                .align(Alignment.BottomCenter)
++                .navigationBarsPadding()
++                .padding(horizontal = 16.dp, vertical = 12.dp)
++        ) {
++            MoveActionBottomBar(
++                selectedCount = moveState.totalSelectedCount,
++                isValidDestination = isValidDestination,
++                onMoveHereClick = onMoveHereClick,
++                onCancelClick = onCancelMoveClick
++            )
++        }
++    }
++}
++
++@Composable
++private fun MoveActionBottomBar(
++    selectedCount: Int,
++    isValidDestination: Boolean,
++    onMoveHereClick: () -> Unit,
++    onCancelClick: () -> Unit
++) {
++    Surface(
++        shape = RoundedCornerShape(16.dp),
++        color = MaterialTheme.colorScheme.surfaceContainerHigh,
++        border = BorderStroke(1.dp, MoveGlowRed.copy(alpha = 0.5f)),
++        shadowElevation = 8.dp,
++        modifier = Modifier.fillMaxWidth()
++    ) {
++        Row(
++            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
++            verticalAlignment = Alignment.CenterVertically,
++            horizontalArrangement = Arrangement.spacedBy(10.dp)
++        ) {
++            IconButton(
++                onClick = onCancelClick,
++                modifier = Modifier.size(40.dp)
++            ) {
++                Icon(
++                    imageVector = Icons.Default.Close,
++                    contentDescription = "Cancel Move",
++                    tint = MaterialTheme.colorScheme.onSurfaceVariant
++                )
++            }
++
++            Column(modifier = Modifier.weight(1f)) {
++                Text(
++                    text = "$selectedCount selected",
++                    style = MaterialTheme.typography.titleSmall,
++                    fontWeight = FontWeight.SemiBold,
++                    color = MaterialTheme.colorScheme.onSurface
++                )
++                Text(
++                    text = if (isValidDestination) "Navigate & tap Move Here" else "Cannot move here",
++                    style = MaterialTheme.typography.bodySmall,
++                    color = if (isValidDestination) {
++                        MaterialTheme.colorScheme.onSurfaceVariant
++                    } else {
++                        MoveGlowRed
++                    }
++                )
++            }
++
++            Button(
++                onClick = onMoveHereClick,
++                enabled = isValidDestination,
++                shape = RoundedCornerShape(12.dp),
++                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
++                colors = ButtonDefaults.buttonColors(
++                    containerColor = MoveGlowRed,
++                    contentColor = Color.White,
++                    disabledContainerColor = MaterialTheme.colorScheme.surfaceVariant,
++                    disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant
++                )
++            ) {
++                Icon(
++                    imageVector = Icons.Default.Add,
++                    contentDescription = null,
++                    modifier = Modifier.size(20.dp)
++                )
++                Spacer(modifier = Modifier.width(6.dp))
++                Text(
++                    text = "Move Here",
++                    style = MaterialTheme.typography.labelLarge,
++                    fontWeight = FontWeight.Bold
++                )
++            }
++        }
++    }
++}
+diff --git a/app/src/main/java/com/rush/flashcards/ui/move/MoveListItems.kt b/app/src/main/java/com/rush/flashcards/ui/move/MoveListItems.kt
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/app/src/main/java/com/rush/flashcards/ui/move/MoveListItems.kt
+@@ -0,0 +1,163 @@
++package com.rush.flashcards.ui.move
++
++import androidx.compose.foundation.BorderStroke
++import androidx.compose.foundation.ExperimentalFoundationApi
++import androidx.compose.foundation.combinedClickable
++import androidx.compose.foundation.layout.*
++import androidx.compose.foundation.shape.RoundedCornerShape
++import androidx.compose.material.icons.Icons
++import androidx.compose.material.icons.filled.DragHandle
++import androidx.compose.material.icons.filled.Folder
++import androidx.compose.material3.*
++import androidx.compose.runtime.Composable
++import androidx.compose.ui.Alignment
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.draw.alpha
++import androidx.compose.ui.text.font.FontWeight
++import androidx.compose.ui.text.style.TextOverflow
++import androidx.compose.ui.unit.dp
++
++@OptIn(ExperimentalFoundationApi::class)
++@Composable
++fun SelectableDeckRow(
++    deckId: Long,
++    title: String,
++    subtitle: String,
++    isSelected: Boolean,
++    isMoveModeActive: Boolean,
++    isForbiddenDestination: Boolean,
++    onNavigateIntoDeck: (Long) -> Unit,
++    onToggleSelect: (Long) -> Unit,
++    dragHandleModifier: Modifier = Modifier,
++    modifier: Modifier = Modifier
++) {
++    val rowAlpha = if (isMoveModeActive && isForbiddenDestination && !isSelected) 0.55f else 1f
++    val borderColor = if (isSelected) MoveGlowRed else MaterialTheme.colorScheme.outlineVariant
++    val containerColor = if (isSelected) {
++        MoveGlowRed.copy(alpha = 0.08f)
++    } else {
++        MaterialTheme.colorScheme.surface
++    }
++
++    Surface(
++        shape = RoundedCornerShape(12.dp),
++        color = containerColor,
++        border = BorderStroke(if (isSelected) 1.5.dp else 1.dp, borderColor),
++        modifier = modifier
++            .fillMaxWidth()
++            .alpha(rowAlpha)
++            .combinedClickable(
++                onClick = {
++                    if (!isMoveModeActive || !isForbiddenDestination) {
++                        onNavigateIntoDeck(deckId)
++                    }
++                },
++                onLongClick = { onToggleSelect(deckId) }
++            )
++    ) {
++        Row(
++            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
++            verticalAlignment = Alignment.CenterVertically,
++            horizontalArrangement = Arrangement.spacedBy(10.dp)
++        ) {
++            if (isMoveModeActive) {
++                Checkbox(
++                    checked = isSelected,
++                    onCheckedChange = { onToggleSelect(deckId) },
++                    colors = CheckboxDefaults.colors(checkedColor = MoveGlowRed)
++                )
++            } else {
++                Icon(
++                    imageVector = Icons.Default.Folder,
++                    contentDescription = null,
++                    tint = MaterialTheme.colorScheme.primary
++                )
++            }
++
++            Column(modifier = Modifier.weight(1f)) {
++                Text(
++                    text = title,
++                    style = MaterialTheme.typography.titleMedium,
++                    fontWeight = FontWeight.Medium,
++                    maxLines = 1,
++                    overflow = TextOverflow.Ellipsis
++                )
++                Text(
++                    text = subtitle,
++                    style = MaterialTheme.typography.bodySmall,
++                    color = MaterialTheme.colorScheme.onSurfaceVariant,
++                    maxLines = 1,
++                    overflow = TextOverflow.Ellipsis
++                )
++            }
++
++            if (!isMoveModeActive) {
++                Icon(
++                    imageVector = Icons.Default.DragHandle,
++                    contentDescription = "Reorder visually",
++                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
++                    modifier = dragHandleModifier.size(24.dp)
++                )
++            }
++        }
++    }
++}
++
++@OptIn(ExperimentalFoundationApi::class)
++@Composable
++fun SelectableCardRow(
++    cardId: Long,
++    frontPreview: String,
++    isSelected: Boolean,
++    isMoveModeActive: Boolean,
++    onOpenCard: (Long) -> Unit,
++    onToggleSelect: (Long) -> Unit,
++    modifier: Modifier = Modifier
++) {
++    val borderColor = if (isSelected) MoveGlowRed else MaterialTheme.colorScheme.outlineVariant
++    val containerColor = if (isSelected) {
++        MoveGlowRed.copy(alpha = 0.08f)
++    } else {
++        MaterialTheme.colorScheme.surface
++    }
++
++    Surface(
++        shape = RoundedCornerShape(12.dp),
++        color = containerColor,
++        border = BorderStroke(if (isSelected) 1.5.dp else 1.dp, borderColor),
++        modifier = modifier
++            .fillMaxWidth()
++            .combinedClickable(
++                onClick = {
++                    if (isMoveModeActive) {
++                        onToggleSelect(cardId)
++                    } else {
++                        onOpenCard(cardId)
++                    }
++                },
++                onLongClick = { onToggleSelect(cardId) }
++            )
++    ) {
++        Row(
++            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
++            verticalAlignment = Alignment.CenterVertically,
++            horizontalArrangement = Arrangement.spacedBy(10.dp)
++        ) {
++            if (isMoveModeActive) {
++                Checkbox(
++                    checked = isSelected,
++                    onCheckedChange = { onToggleSelect(cardId) },
++                    colors = CheckboxDefaults.colors(checkedColor = MoveGlowRed)
++                )
++            }
++
++            Text(
++                text = frontPreview,
++                style = MaterialTheme.typography.bodyMedium,
++                maxLines = 2,
++                overflow = TextOverflow.Ellipsis,
++                modifier = Modifier.weight(1f)
++            )
++        }
++    }
++}
