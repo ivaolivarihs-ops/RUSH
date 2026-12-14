@@ -1,4 +1,3 @@
-
 package com.rush.flashcards
 
 import com.rush.flashcards.data.local.entity.CardEntity
@@ -19,11 +18,7 @@ class CardTypeIntegrationTest {
     fun automaticBasicDetection_plainQuestionAndAnswer() {
         val front = "What is the primary pacemaker of the heart?"
         val back = "Sinoatrial (SA) node"
-        val res = CardTypeDetector.detect(
-            front = front,
-            back = back,
-            notes = "Cardiac physiology"
-        )
+        val res = CardTypeDetector.detect(front = front, back = back, notes = "Cardiac physiology")
 
         assertEquals(CardType.BASIC, res.cardType)
         assertFalse(res.isManualOverride)
@@ -48,7 +43,6 @@ class CardTypeIntegrationTest {
             B. Pulmonary vein
             C. Superior vena cava
         """.trimIndent()
-
         val back = "B. Pulmonary vein"
         val notes = "Pulmonary veins return oxygenated blood to the left atrium."
 
@@ -56,11 +50,7 @@ class CardTypeIntegrationTest {
 
         assertEquals(CardType.MULTIPLE_CHOICE, res.cardType)
         val meta = assertNotNull(res.mcqMetadata)
-
-        assertEquals(
-            "Which vessel carries oxygenated blood from the lungs to the left atrium?",
-            meta.question
-        )
+        assertEquals("Which vessel carries oxygenated blood from the lungs to the left atrium?", meta.question)
         assertEquals(listOf("A", "B", "C"), meta.choices.map { it.label })
         assertEquals("Pulmonary vein", meta.choices[1].text)
         assertEquals("B. Pulmonary vein", meta.correctAnswer)
@@ -80,12 +70,10 @@ class CardTypeIntegrationTest {
             G. Choice G
             H. Choice H
         """.trimIndent()
-
         val res = CardTypeDetector.detect(front = front, back = "D. Choice D")
 
         assertEquals(CardType.MULTIPLE_CHOICE, res.cardType)
         val meta = assertNotNull(res.mcqMetadata)
-
         assertEquals(8, meta.choices.size)
         assertEquals("H", meta.choices.last().label)
         assertEquals("Choice H", meta.choices.last().text)
@@ -99,11 +87,7 @@ class CardTypeIntegrationTest {
             A. First
             B. Second
         """.trimIndent()
-
-        val twoRes = CardTypeDetector.detect(
-            front = twoChoicesFront,
-            back = "A. First"
-        )
+        val twoRes = CardTypeDetector.detect(front = twoChoicesFront, back = "A. First")
         assertEquals(CardType.BASIC, twoRes.cardType)
 
         // Skipped label (A, B, D without C) -> not consecutive from A
@@ -113,11 +97,7 @@ class CardTypeIntegrationTest {
             B. Second
             D. Fourth
         """.trimIndent()
-
-        val skippedRes = CardTypeDetector.detect(
-            front = skippedFront,
-            back = "A. First"
-        )
+        val skippedRes = CardTypeDetector.detect(front = skippedFront, back = "A. First")
         assertEquals(CardType.BASIC, skippedRes.cardType)
     }
 
@@ -129,7 +109,6 @@ class CardTypeIntegrationTest {
             B. Opt 2
             C. Opt 3
         """.trimIndent()
-
         val card = CardEntity(
             id = "card-1",
             deckId = "deck-1",
@@ -137,20 +116,11 @@ class CardTypeIntegrationTest {
             back = "Opt 1",
             cardType = CardType.BASIC
         )
-
-        val manuallyOverridden = CardTypeDetector.classifyManually(
-            card,
-            CardType.BASIC
-        )
-
+        val manuallyOverridden = CardTypeDetector.classifyManually(card, CardType.BASIC)
         assertEquals(CardType.BASIC, manuallyOverridden.cardType)
-        assertTrue(
-            CardTypeDetector.isManualOverride(
-                manuallyOverridden.typeMetadataJson
-            )
-        )
+        assertTrue(CardTypeDetector.isManualOverride(manuallyOverridden.typeMetadataJson))
 
-        // Subsequent automatic detection must preserve BASIC override.
+        // Subsequent automatic detection (explicitCardType = null) must preserve BASIC override
         val afterEdit = CardTypeDetector.detect(
             front = mcqFront,
             back = "Opt 1",
@@ -158,7 +128,6 @@ class CardTypeIntegrationTest {
             existingMetadataJson = manuallyOverridden.typeMetadataJson,
             currentCardType = manuallyOverridden.cardType
         )
-
         assertEquals(CardType.BASIC, afterEdit.cardType)
         assertTrue(afterEdit.isManualOverride)
     }
@@ -175,19 +144,13 @@ class CardTypeIntegrationTest {
             correctAnswer = "C",
             rationale = "Gamma is the third letter."
         )
-
-        val encoded = CardTypeDetector.encodeMetadata(
-            initialMeta,
-            manualOverride = false
-        )
-
+        val encoded = CardTypeDetector.encodeMetadata(initialMeta, manualOverride = false)
         val updatedFront = """
             Original stem? (revised)
             A. Alpha
             B. Beta
             C. Gamma
         """.trimIndent()
-
         val afterEdit = CardTypeDetector.detect(
             front = updatedFront,
             back = "C",
@@ -197,9 +160,7 @@ class CardTypeIntegrationTest {
         )
 
         assertEquals(CardType.MULTIPLE_CHOICE, afterEdit.cardType)
-
         val parsed = CardTypeDetector.parseMcqMetadata(afterEdit.metadataJson)
-
         assertNotNull(parsed)
         assertEquals("C", parsed!!.correctAnswer)
         assertEquals("Gamma is the third letter.", parsed.rationale)
