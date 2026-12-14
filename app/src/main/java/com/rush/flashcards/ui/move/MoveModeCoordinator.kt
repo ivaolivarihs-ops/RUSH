@@ -1,22 +1,22 @@
 package com.rush.flashcards.ui.move
 
 import com.rush.flashcards.data.local.dao.MoveOperationsDao
+import com.rush.flashcards.domain.move.DeckHierarchyValidator
 import com.rush.flashcards.domain.move.MoveSelectionState
 import com.rush.flashcards.domain.move.MoveSessionManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
-import javax.inject.Inject
-import javax.inject.Singleton
 
 /**
  * Single entry-point coordinator connecting UI actions, MoveSessionManager state,
- * and atomic database moves.
+ * and atomic database moves without requiring external DI annotations.
  */
-@Singleton
-class MoveModeCoordinator @Inject constructor(
-    val sessionManager: MoveSessionManager,
-    private val moveOperationsDao: MoveOperationsDao
+class MoveModeCoordinator(
+    private val moveOperationsDao: MoveOperationsDao,
+    val sessionManager: MoveSessionManager = MoveSessionManager(
+        DeckHierarchyValidator(moveOperationsDao)
+    )
 ) {
     val state: StateFlow<MoveSelectionState> = sessionManager.state
 

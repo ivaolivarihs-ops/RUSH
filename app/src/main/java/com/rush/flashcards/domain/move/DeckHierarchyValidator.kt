@@ -1,14 +1,13 @@
 package com.rush.flashcards.domain.move
 
 import com.rush.flashcards.data.local.dao.MoveOperationsDao
-import javax.inject.Inject
 
 data class DeckNode(
     val id: Long,
     val parentId: Long?
 )
 
-class DeckHierarchyValidator @Inject constructor(
+class DeckHierarchyValidator(
     private val moveOperationsDao: MoveOperationsDao
 ) {
     suspend fun getSelfAndDescendantIds(rootDeckIds: Set<Long>): Set<Long> {
