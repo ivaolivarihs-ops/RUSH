@@ -1,0 +1,1 @@
+-keep class com.rush.flashcards.data.model.** { *; }
