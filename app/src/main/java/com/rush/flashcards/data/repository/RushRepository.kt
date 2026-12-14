@@ -420,12 +420,19 @@ class RushRepository(
             val imageEntities = mutableListOf<CardImageEntity>()
             uniquePairs.forEachIndexed { idx, pair ->
                 val cardId = UUID.randomUUID().toString()
+                val detectedType = CardTypeDetector.detect(
+                    front = pair.front,
+                    back = pair.back,
+                    notes = ""
+                )
                 cards.add(
                     CardEntity(
                         id = cardId,
                         deckId = deck.id,
                         front = pair.front,
                         back = pair.back,
+                        cardType = detectedType.cardType,
+                        typeMetadataJson = detectedType.metadataJson,
                         sortOrder = idx,
                         createdAt = now,
                         updatedAt = now
@@ -491,12 +498,19 @@ class RushRepository(
 
             val startOrder = cardDao.getByDeckOnce(deck.id).size
             val entities = filtered.mapIndexed { idx, row ->
+                val detectedType = CardTypeDetector.detect(
+                    front = row.front,
+                    back = row.back,
+                    notes = row.notes
+                )
                 CardEntity(
                     id = UUID.randomUUID().toString(),
                     deckId = deck.id,
                     front = row.front,
                     back = row.back,
                     notes = row.notes,
+                    cardType = detectedType.cardType,
+                    typeMetadataJson = detectedType.metadataJson,
                     sortOrder = startOrder + idx,
                     createdAt = now,
                     updatedAt = now
@@ -689,9 +703,19 @@ class RushRepository(
                                     existingCard.reviewCount == 0 ||
                                     importedLastRev > existingLastRev
                                 )
+                                val detectedImport = CardTypeDetector.detect(
+                                    front = c.front,
+                                    back = c.back,
+                                    notes = existingCard.notes,
+                                    existingMetadataJson = existingCard.typeMetadataJson,
+                                    isClozeModel = ClozeParser.hasClozeSyntax(c.front),
+                                    currentCardType = existingCard.cardType
+                                )
                                 val updatedCard = existingCard.copy(
                                     front = c.front,
                                     back = c.back,
+                                    cardType = detectedImport.cardType,
+                                    typeMetadataJson = detectedImport.metadataJson,
                                     cramDifficulty = if (shouldUpdateProgress) c.cramDifficulty else existingCard.cramDifficulty,
                                     lastCramStudiedAt = if (shouldUpdateProgress && c.cramDifficulty != CramDifficulty.NONE) c.lastReviewedAt else existingCard.lastCramStudiedAt,
                                     status = if (shouldUpdateProgress) c.status else existingCard.status,
@@ -771,11 +795,18 @@ class RushRepository(
                     }
 
                     val cardId = UUID.randomUUID().toString()
+                    val detectedNew = CardTypeDetector.detect(
+                        front = c.front,
+                        back = c.back,
+                        isClozeModel = ClozeParser.hasClozeSyntax(c.front)
+                    )
                     val newCard = CardEntity(
                         id = cardId,
                         deckId = deck.id,
                         front = c.front,
                         back = c.back,
+                        cardType = detectedNew.cardType,
+                        typeMetadataJson = detectedNew.metadataJson,
                         cramDifficulty = if (includeProgress) c.cramDifficulty else CramDifficulty.NONE,
                         lastCramStudiedAt = if (includeProgress && c.cramDifficulty != CramDifficulty.NONE) c.lastReviewedAt else null,
                         status = if (includeProgress) c.status else CardStatus.NEW,
@@ -954,15 +985,39 @@ class RushRepository(
         return result
     }
 
-    suspend fun addCard(deckId: String, front: String, back: String, notes: String = ""): CardEntity {
+    suspend fun addCard(
+        deckId: String,
+        front: String,
+        back: String,
+        notes: String = "",
+        explicitCardType: CardType? = null,
+        manualOverride: Boolean = false,
+        mcqMetadata: McqMetadata? = null
+    ): CardEntity {
         val now = System.currentTimeMillis()
         val existingCount = cardDao.getByDeckOnce(deckId).size
+        val trimmedFront = front.trim()
+        val trimmedBack = back.trim()
+        val trimmedNotes = notes.trim()
+        val detection = CardTypeDetector.detect(
+            front = trimmedFront,
+            back = trimmedBack,
+            notes = trimmedNotes,
+            explicitCardType = explicitCardType,
+            existingMetadataJson = CardTypeDetector.encodeMetadata(mcqMetadata, manualOverride),
+            isClozeModel = explicitCardType == CardType.CLOZE || ClozeParser.hasClozeSyntax(trimmedFront),
+            currentCardType = explicitCardType ?: CardType.BASIC,
+            manualOverride = manualOverride,
+            overrideMcqMetadata = mcqMetadata
+        )
         val card = CardEntity(
             id = UUID.randomUUID().toString(),
             deckId = deckId,
-            front = front.trim(),
-            back = back.trim(),
-            notes = notes.trim(),
+            front = trimmedFront,
+            back = trimmedBack,
+            notes = trimmedNotes,
+            cardType = detection.cardType,
+            typeMetadataJson = detection.metadataJson,
             sortOrder = existingCount,
             createdAt = now,
             updatedAt = now
@@ -979,15 +1034,35 @@ class RushRepository(
         newBack: String,
         newNotes: String = card.notes,
         newDeckId: String = card.deckId,
-        resetScheduling: Boolean = false
+        resetScheduling: Boolean = false,
+        explicitCardType: CardType? = null,
+        manualOverride: Boolean? = null,
+        mcqMetadata: McqMetadata? = null
     ) {
         val now = System.currentTimeMillis()
+        val trimmedFront = newFront.trim()
+        val trimmedBack = newBack.trim()
+        val trimmedNotes = newNotes.trim()
+        val resolvedManual = manualOverride ?: CardTypeDetector.isManualOverride(card.typeMetadataJson)
+        val detection = CardTypeDetector.detect(
+            front = trimmedFront,
+            back = trimmedBack,
+            notes = trimmedNotes,
+            explicitCardType = explicitCardType,
+            existingMetadataJson = card.typeMetadataJson,
+            isClozeModel = (explicitCardType == CardType.CLOZE) || (!resolvedManual && explicitCardType == null && ClozeParser.hasClozeSyntax(trimmedFront)),
+            currentCardType = explicitCardType ?: card.cardType,
+            manualOverride = resolvedManual,
+            overrideMcqMetadata = mcqMetadata
+        )
         val updated = if (resetScheduling) {
             card.copy(
                 deckId = newDeckId,
-                front = newFront.trim(),
-                back = newBack.trim(),
-                notes = newNotes.trim(),
+                front = trimmedFront,
+                back = trimmedBack,
+                notes = trimmedNotes,
+                cardType = detection.cardType,
+                typeMetadataJson = detection.metadataJson,
                 status = CardStatus.NEW,
                 difficulty = 5.0,
                 stability = 0.0,
@@ -1004,9 +1079,11 @@ class RushRepository(
         } else {
             card.copy(
                 deckId = newDeckId,
-                front = newFront.trim(),
-                back = newBack.trim(),
-                notes = newNotes.trim(),
+                front = trimmedFront,
+                back = trimmedBack,
+                notes = trimmedNotes,
+                cardType = detection.cardType,
+                typeMetadataJson = detection.metadataJson,
                 updatedAt = now
             )
         }
@@ -1026,6 +1103,9 @@ class RushRepository(
                 front = card.front,
                 back = card.back,
                 notes = card.notes,
+                categoryId = card.categoryId,
+                cardType = card.cardType,
+                typeMetadataJson = card.typeMetadataJson,
                 sortOrder = count,
                 createdAt = now,
                 updatedAt = now

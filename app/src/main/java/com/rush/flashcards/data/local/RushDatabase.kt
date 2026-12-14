@@ -20,7 +20,7 @@ import com.rush.flashcards.data.local.entity.*
         AppSettingsEntity::class,
         ActivityLogEntity::class
     ],
-    version = 8,
+    version = 9,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
@@ -92,6 +92,18 @@ abstract class RushDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE cards ADD COLUMN categoryId TEXT REFERENCES categories(id) ON DELETE SET NULL")
+                db.execSQL("ALTER TABLE cards ADD COLUMN cardType TEXT NOT NULL DEFAULT 'BASIC'")
+                db.execSQL("ALTER TABLE cards ADD COLUMN typeMetadataJson TEXT")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_cards_categoryId ON cards(categoryId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_cards_cardType ON cards(cardType)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_cards_category_deleted ON cards(categoryId, deletedAt)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_categories_parentCategoryId ON categories(parentCategoryId)")
+            }
+        }
+
         fun getInstance(context: Context): RushDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -99,7 +111,15 @@ abstract class RushDatabase : RoomDatabase() {
                     RushDatabase::class.java,
                     "rush_flashcards.db"
                 )
-                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
+                    .addMigrations(
+                        MIGRATION_2_3,
+                        MIGRATION_3_4,
+                        MIGRATION_4_5,
+                        MIGRATION_5_6,
+                        MIGRATION_6_7,
+                        MIGRATION_7_8,
+                        MIGRATION_8_9
+                    )
                     .fallbackToDestructiveMigration()
                     .build()
                     .also { INSTANCE = it }

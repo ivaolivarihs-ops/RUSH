@@ -8,6 +8,12 @@ enum class ReviewRating(val code: Int) { AGAIN(1), HARD(2), GOOD(3), EASY(4) }
 enum class CramDifficulty { NONE, EASY, MODERATE, DIFFICULT }
 enum class StudyMode { RECALL, CRAM }
 
+enum class CardType(val label: String) {
+    BASIC("Basic"),
+    CLOZE("Cloze Deletion"),
+    MULTIPLE_CHOICE("Multiple Choice")
+}
+
 class Converters {
     @TypeConverter fun fromDeckSourceType(v: DeckSourceType): String = v.name
     @TypeConverter fun toDeckSourceType(v: String): DeckSourceType =
@@ -24,6 +30,10 @@ class Converters {
     @TypeConverter fun fromCramDifficulty(v: CramDifficulty): String = v.name
     @TypeConverter fun toCramDifficulty(v: String): CramDifficulty =
         runCatching { CramDifficulty.valueOf(v) }.getOrDefault(CramDifficulty.NONE)
+
+    @TypeConverter fun fromCardType(v: CardType): String = v.name
+    @TypeConverter fun toCardType(v: String): CardType =
+        runCatching { CardType.valueOf(v) }.getOrDefault(CardType.BASIC)
 
     @TypeConverter
     fun fromActivityType(value: ActivityType): String = value.name

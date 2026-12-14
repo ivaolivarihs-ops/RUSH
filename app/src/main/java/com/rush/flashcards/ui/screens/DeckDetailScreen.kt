@@ -45,8 +45,10 @@ import com.rush.flashcards.data.local.entity.CardSide
 import com.rush.flashcards.data.local.entity.CategoryEntity
 import com.rush.flashcards.data.local.entity.CramDifficulty
 import com.rush.flashcards.data.local.entity.DeckEntity
+import com.rush.flashcards.data.local.entity.CardType
 import com.rush.flashcards.data.local.entity.StudyMode
 import com.rush.flashcards.domain.DeckOrganizer
+import com.rush.flashcards.domain.McqMetadata
 import com.rush.flashcards.ui.components.CardEditorDialog
 import com.rush.flashcards.ui.components.CramColors
 import com.rush.flashcards.ui.components.DeckCard
@@ -80,8 +82,8 @@ fun DeckDetailScreen(
     onCreateSubdeck: (title: String, description: String) -> Unit,
     onMoveSubdeck: (subdeckId: String, newParentId: String?) -> Unit,
     onToggleDeckFavorite: (String, Boolean) -> Unit,
-    onAddCardWithImages: (String, String, String, List<Uri>, List<Uri>) -> Unit,
-    onAutoSaveCard: (CardEntity, String, String, String, String, Boolean) -> Unit,
+    onAddCardWithImages: (String, String, String, List<Uri>, List<Uri>, CardType?, Boolean, McqMetadata?) -> Unit,
+    onAutoSaveCard: (CardEntity, String, String, String, String, Boolean, CardType?, Boolean?, McqMetadata?) -> Unit,
     onAttachImageToCard: (String, CardSide, Uri) -> Unit,
     onRemoveCardImage: (CardImageEntity) -> Unit,
     onDuplicateCard: (CardEntity) -> Unit,
@@ -933,8 +935,10 @@ fun DeckDetailScreen(
             allDecks = allDecks,
             cardImages = emptyList(),
             imageFileProvider = imageFileProvider,
-            onSaveNew = { f, b, n, fUris, bUris -> onAddCardWithImages(f, b, n, fUris, bUris) },
-            onAutoSaveExisting = { _, _, _, _, _, _ -> },
+            onSaveNew = { f, b, n, fUris, bUris, cType, manual, mcq ->
+                onAddCardWithImages(f, b, n, fUris, bUris, cType, manual, mcq)
+            },
+            onAutoSaveExisting = { _, _, _, _, _, _, _, _, _ -> },
             onAttachImageToExisting = { _, _, _ -> },
             onRemoveExistingImage = {},
             onDismiss = { showNewCardEditor = false }
@@ -986,7 +990,7 @@ fun DeckDetailScreen(
             allDecks = allDecks,
             cardImages = imagesByCard[liveCard.id].orEmpty(),
             imageFileProvider = imageFileProvider,
-            onSaveNew = { _, _, _, _, _ -> },
+            onSaveNew = { _, _, _, _, _, _, _, _ -> },
             onAutoSaveExisting = onAutoSaveCard,
             onAttachImageToExisting = onAttachImageToCard,
             onRemoveExistingImage = onRemoveCardImage,

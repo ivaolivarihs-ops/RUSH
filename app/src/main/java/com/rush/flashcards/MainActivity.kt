@@ -595,8 +595,8 @@ fun RushAppShell(vm: RushViewModel) {
                         },
                         onMoveSubdeck = vm::moveSubdeck,
                         onToggleDeckFavorite = vm::toggleDeckFavorite,
-                        onAddCardWithImages = { f, b, n, fUris, bUris ->
-                            vm.addCardWithImages(deckId, f, b, n, fUris, bUris)
+                        onAddCardWithImages = { f, b, n, fUris, bUris, cType, manual, mcq ->
+                            vm.addCardWithImages(deckId, f, b, n, fUris, bUris, cType, manual, mcq)
                         },
                         onAutoSaveCard = vm::updateCardContent,
                         onAttachImageToCard = vm::attachImageToCard,

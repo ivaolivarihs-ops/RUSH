@@ -698,9 +698,19 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun addCard(deckId: String, front: String, back: String, notes: String = "") {
+    fun addCard(
+        deckId: String,
+        front: String,
+        back: String,
+        notes: String = "",
+        explicitCardType: CardType? = null,
+        manualOverride: Boolean = false,
+        mcqMetadata: McqMetadata? = null
+    ) {
         if (front.isBlank() || (back.isBlank() && !ClozeParser.hasClozeSyntax(front))) return
-        viewModelScope.launch { repo.addCard(deckId, front, back, notes) }
+        viewModelScope.launch {
+            repo.addCard(deckId, front, back, notes, explicitCardType, manualOverride, mcqMetadata)
+        }
     }
 
     fun addCardWithImages(
@@ -709,11 +719,14 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
         back: String,
         notes: String,
         frontImgUris: List<Uri>,
-        backImgUris: List<Uri>
+        backImgUris: List<Uri>,
+        explicitCardType: CardType? = null,
+        manualOverride: Boolean = false,
+        mcqMetadata: McqMetadata? = null
     ) {
         if (front.isBlank() || (back.isBlank() && !ClozeParser.hasClozeSyntax(front))) return
         viewModelScope.launch {
-            val card = repo.addCard(deckId, front, back, notes)
+            val card = repo.addCard(deckId, front, back, notes, explicitCardType, manualOverride, mcqMetadata)
             withContext(Dispatchers.IO) {
                 frontImgUris.forEach { uri -> runCatching { repo.attachImageToCard(card.id, CardSide.FRONT, uri) } }
                 backImgUris.forEach { uri -> runCatching { repo.attachImageToCard(card.id, CardSide.BACK, uri) } }
@@ -728,11 +741,24 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
         newBack: String,
         newNotes: String,
         newDeckId: String,
-        resetScheduling: Boolean
+        resetScheduling: Boolean,
+        explicitCardType: CardType? = null,
+        manualOverride: Boolean? = null,
+        mcqMetadata: McqMetadata? = null
     ) {
         if (newFront.isBlank() || (newBack.isBlank() && !ClozeParser.hasClozeSyntax(newFront))) return
         viewModelScope.launch {
-            repo.updateCardContent(card, newFront, newBack, newNotes, newDeckId, resetScheduling)
+            repo.updateCardContent(
+                card = card,
+                newFront = newFront,
+                newBack = newBack,
+                newNotes = newNotes,
+                newDeckId = newDeckId,
+                resetScheduling = resetScheduling,
+                explicitCardType = explicitCardType,
+                manualOverride = manualOverride,
+                mcqMetadata = mcqMetadata
+            )
         }
     }
 

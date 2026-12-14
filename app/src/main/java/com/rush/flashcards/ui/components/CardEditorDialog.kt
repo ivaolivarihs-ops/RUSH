@@ -26,7 +26,11 @@ import com.rush.flashcards.data.local.dao.DeckWithStats
 import com.rush.flashcards.data.local.entity.CardEntity
 import com.rush.flashcards.data.local.entity.CardImageEntity
 import com.rush.flashcards.data.local.entity.CardSide
+import com.rush.flashcards.data.local.entity.CardType
+import com.rush.flashcards.domain.CardTypeDetector
 import com.rush.flashcards.domain.ClozeParser
+import com.rush.flashcards.domain.McqChoice
+import com.rush.flashcards.domain.McqMetadata
 import kotlinx.coroutines.delay
 import java.io.File
 
@@ -39,6 +43,7 @@ private data class ClozeChipItem(
 )
 
 private val EDITOR_CLOZE_REGEX = Regex("""\{\{c(\d+)::([^}]*?)(?:::([^}]*?))?\}\}""")
+private val MCQ_LABELS = listOf("A", "B", "C", "D", "E", "F", "G", "H")
 
 @Composable
 fun CardEditorDialog(
@@ -47,8 +52,27 @@ fun CardEditorDialog(
     allDecks: List<DeckWithStats>,
     cardImages: List<CardImageEntity>,
     imageFileProvider: (String) -> File?,
-    onSaveNew: (front: String, back: String, notes: String, frontImgUris: List<android.net.Uri>, backImgUris: List<android.net.Uri>) -> Unit,
-    onAutoSaveExisting: (card: CardEntity, front: String, back: String, notes: String, deckId: String, resetScheduling: Boolean) -> Unit,
+    onSaveNew: (
+        front: String,
+        back: String,
+        notes: String,
+        frontImgUris: List<android.net.Uri>,
+        backImgUris: List<android.net.Uri>,
+        explicitCardType: CardType?,
+        manualOverride: Boolean,
+        mcqMetadata: McqMetadata?
+    ) -> Unit,
+    onAutoSaveExisting: (
+        card: CardEntity,
+        front: String,
+        back: String,
+        notes: String,
+        deckId: String,
+        resetScheduling: Boolean,
+        explicitCardType: CardType?,
+        manualOverride: Boolean?,
+        mcqMetadata: McqMetadata?
+    ) -> Unit,
     onAttachImageToExisting: (cardId: String, side: CardSide, uri: android.net.Uri) -> Unit,
     onRemoveExistingImage: (CardImageEntity) -> Unit,
     onSwapExistingImages: (cardId: String) -> Unit = {},
@@ -73,9 +97,110 @@ fun CardEditorDialog(
     var showPreview by remember { mutableStateOf(false) }
     var imagesSwapped by remember(existingCard?.id) { mutableStateOf(false) }
 
+    val initialManualOverride = remember(existingCard?.id) {
+        CardTypeDetector.isManualOverride(existingCard?.typeMetadataJson)
+    }
+    var isManualOverride by remember(existingCard?.id) { mutableStateOf(initialManualOverride) }
+    var selectedCardType by remember(existingCard?.id) {
+        mutableStateOf(
+            if (initialManualOverride) existingCard?.cardType else null
+        )
+    }
+
+    val initialMcq = remember(existingCard?.id) {
+        CardTypeDetector.parseMcqMetadata(existingCard?.typeMetadataJson)
+    }
+    var mcqQuestion by remember(existingCard?.id) {
+        mutableStateOf(initialMcq?.question ?: (existingCard?.front ?: ""))
+    }
+    var mcqCorrectAnswer by remember(existingCard?.id) {
+        mutableStateOf(initialMcq?.correctAnswer ?: (existingCard?.back ?: ""))
+    }
+    var mcqRationale by remember(existingCard?.id) {
+        mutableStateOf(initialMcq?.rationale ?: (existingCard?.notes ?: ""))
+    }
+    var mcqChoiceTexts by remember(existingCard?.id) {
+        val map = initialMcq?.choices?.associate { it.label.uppercase() to it.text }.orEmpty()
+        val initialCount = maxOf(3, initialMcq?.choices?.size ?: 3).coerceIn(3, 8)
+        mutableStateOf(MCQ_LABELS.take(initialCount).map { label -> map[label] ?: "" })
+    }
+    var mcqMetadataEdited by remember(existingCard?.id) { mutableStateOf(false) }
+
     val front = frontValue.text
     val back = backValue.text
     val hasCloze = remember(front) { ClozeParser.hasClozeSyntax(front) }
+
+    val autoDetection = remember(front, back, notes, existingCard?.id) {
+        CardTypeDetector.detect(
+            front = front,
+            back = back,
+            notes = notes,
+            explicitCardType = null,
+            existingMetadataJson = existingCard?.typeMetadataJson,
+            isClozeModel = ClozeParser.hasClozeSyntax(front),
+            currentCardType = existingCard?.cardType ?: CardType.BASIC,
+            manualOverride = false
+        )
+    }
+
+    val effectiveCardType = selectedCardType ?: autoDetection.cardType
+
+    // Sync MCQ editor fields when auto-detected or when switching to MULTIPLE_CHOICE without prior manual edits
+    LaunchedEffect(effectiveCardType, autoDetection.mcqMetadata, mcqMetadataEdited) {
+        if (effectiveCardType == CardType.MULTIPLE_CHOICE && !mcqMetadataEdited) {
+            val detectedMeta = autoDetection.mcqMetadata
+            if (detectedMeta != null) {
+                if (detectedMeta.question.isNotBlank()) mcqQuestion = detectedMeta.question
+                if (!detectedMeta.correctAnswer.isNullOrBlank()) mcqCorrectAnswer = detectedMeta.correctAnswer
+                if (!detectedMeta.rationale.isNullOrBlank()) mcqRationale = detectedMeta.rationale
+                if (detectedMeta.choices.isNotEmpty()) {
+                    val byLabel = detectedMeta.choices.associate { it.label.uppercase() to it.text }
+                    val count = maxOf(3, detectedMeta.choices.size).coerceIn(3, 8)
+                    mcqChoiceTexts = MCQ_LABELS.take(count).map { l -> byLabel[l] ?: "" }
+                }
+            } else if (mcqQuestion.isBlank() && front.isNotBlank()) {
+                mcqQuestion = front
+            }
+        }
+    }
+
+    fun buildCurrentMcqMetadata(): McqMetadata? {
+        if (effectiveCardType != CardType.MULTIPLE_CHOICE) {
+            return if (mcqMetadataEdited) {
+                val choices = mcqChoiceTexts.mapIndexedNotNull { idx, txt ->
+                    val clean = txt.trim()
+                    if (clean.isNotEmpty()) McqChoice(MCQ_LABELS[idx], clean) else null
+                }
+                if (choices.isNotEmpty() || mcqQuestion.isNotBlank() || mcqCorrectAnswer.isNotBlank() || mcqRationale.isNotBlank()) {
+                    McqMetadata(
+                        question = mcqQuestion.trim().ifBlank { front.trim() },
+                        choices = choices,
+                        correctAnswer = mcqCorrectAnswer.trim().takeIf { it.isNotEmpty() } ?: back.trim().takeIf { it.isNotEmpty() },
+                        rationale = mcqRationale.trim().takeIf { it.isNotEmpty() } ?: notes.trim().takeIf { it.isNotEmpty() }
+                    )
+                } else null
+            } else {
+                autoDetection.mcqMetadata
+            }
+        }
+
+        val choices = mcqChoiceTexts.mapIndexedNotNull { idx, txt ->
+            val clean = txt.trim()
+            if (clean.isNotEmpty()) McqChoice(MCQ_LABELS[idx], clean) else null
+        }
+        val finalChoices = if (choices.isNotEmpty()) {
+            choices
+        } else {
+            autoDetection.mcqMetadata?.choices ?: MCQ_LABELS.take(3).map { McqChoice(it, "") }
+        }
+        return McqMetadata(
+            question = mcqQuestion.trim().ifBlank { front.trim() },
+            choices = finalChoices,
+            correctAnswer = mcqCorrectAnswer.trim().takeIf { it.isNotEmpty() } ?: back.trim().takeIf { it.isNotEmpty() },
+            rationale = mcqRationale.trim().takeIf { it.isNotEmpty() } ?: notes.trim().takeIf { it.isNotEmpty() }
+        )
+    }
+
     val canSave = front.isNotBlank() && (back.isNotBlank() || hasCloze)
 
     val frontImagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
@@ -98,17 +223,32 @@ fun CardEditorDialog(
         }
     }
 
-    // Debounced auto-save when editing an existing card (preserves FSRS scheduling & history)
     if (existingCard != null) {
-        LaunchedEffect(front, back, notes, selectedDeckId) {
+        LaunchedEffect(front, back, notes, selectedDeckId, selectedCardType, isManualOverride, mcqQuestion, mcqCorrectAnswer, mcqRationale, mcqChoiceTexts) {
+            val builtMeta = buildCurrentMcqMetadata()
+            val prevMeta = CardTypeDetector.parseMcqMetadata(existingCard.typeMetadataJson)
+            val prevManual = CardTypeDetector.isManualOverride(existingCard.typeMetadataJson)
             val changed = front.trim() != existingCard.front ||
                 back.trim() != existingCard.back ||
                 notes.trim() != existingCard.notes ||
-                selectedDeckId != existingCard.deckId
+                selectedDeckId != existingCard.deckId ||
+                isManualOverride != prevManual ||
+                (isManualOverride && selectedCardType != existingCard.cardType) ||
+                (mcqMetadataEdited && builtMeta != prevMeta)
             if (changed && canSave) {
                 saveStatus = "Saving..."
                 delay(700L)
-                onAutoSaveExisting(existingCard, front, back, notes, selectedDeckId, false)
+                onAutoSaveExisting(
+                    existingCard,
+                    front,
+                    back,
+                    notes,
+                    selectedDeckId,
+                    false,
+                    if (isManualOverride) selectedCardType else null,
+                    isManualOverride,
+                    builtMeta
+                )
                 saveStatus = "Saved"
             }
         }
@@ -221,6 +361,42 @@ fun CardEditorDialog(
                         .verticalScroll(rememberScrollState())
                         .padding(16.dp)
                 ) {
+                    // Card Type selector (Auto + manual override for BASIC, CLOZE, MULTIPLE_CHOICE)
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            if (isManualOverride) "Card Type (Manual Override: ${effectiveCardType.label})"
+                            else "Card Type (Auto: ${autoDetection.cardType.label})",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                        ) {
+                            FilterChip(
+                                selected = !isManualOverride,
+                                onClick = {
+                                    isManualOverride = false
+                                    selectedCardType = null
+                                },
+                                label = { Text("Auto") }
+                            )
+                            CardType.entries.forEach { type ->
+                                FilterChip(
+                                    selected = isManualOverride && selectedCardType == type,
+                                    onClick = {
+                                        isManualOverride = true
+                                        selectedCardType = type
+                                        if (type == CardType.MULTIPLE_CHOICE && mcqQuestion.isBlank()) {
+                                            mcqQuestion = front
+                                        }
+                                    },
+                                    label = { Text(type.label) }
+                                )
+                            }
+                        }
+                    }
+
                     // Compact toolbar with contextual Highlight-to-Cloze
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -263,7 +439,7 @@ fun CardEditorDialog(
                                 modifier = Modifier.padding(12.dp)
                             ) {
                                 Text(
-                                    if (clozeIndices.isNotEmpty()) "Cloze Preview (c${clozeIndices.first()} of ${clozeIndices.size})" else "Preview",
+                                    if (clozeIndices.isNotEmpty()) "Cloze Preview (c${clozeIndices.first()} of ${clozeIndices.size})" else "Preview (${effectiveCardType.label})",
                                     style = MaterialTheme.typography.labelLarge,
                                     color = MaterialTheme.colorScheme.primary,
                                     fontWeight = FontWeight.Bold
@@ -435,6 +611,82 @@ fun CardEditorDialog(
                         }
                     }
 
+                    if (effectiveCardType == CardType.MULTIPLE_CHOICE) {
+                        ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.padding(12.dp)
+                            ) {
+                                Text(
+                                    "Multiple Choice Metadata (A–H)",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                OutlinedTextField(
+                                    value = mcqQuestion,
+                                    onValueChange = { mcqQuestion = it; mcqMetadataEdited = true },
+                                    label = { Text("MCQ Question Stem") },
+                                    singleLine = false,
+                                    maxLines = 4,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                mcqChoiceTexts.forEachIndexed { idx, choiceVal ->
+                                    val label = MCQ_LABELS[idx]
+                                    OutlinedTextField(
+                                        value = choiceVal,
+                                        onValueChange = { updatedText ->
+                                            mcqMetadataEdited = true
+                                            mcqChoiceTexts = mcqChoiceTexts.mapIndexed { i, cur ->
+                                                if (i == idx) updatedText else cur
+                                            }
+                                        },
+                                        label = { Text("Choice $label") },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    if (mcqChoiceTexts.size < MCQ_LABELS.size) {
+                                        TextButton(
+                                            onClick = {
+                                                mcqMetadataEdited = true
+                                                mcqChoiceTexts = mcqChoiceTexts + ""
+                                            }
+                                        ) {
+                                            Text("+ Choice ${MCQ_LABELS[mcqChoiceTexts.size]}")
+                                        }
+                                    }
+                                    if (mcqChoiceTexts.size > 3) {
+                                        TextButton(
+                                            onClick = {
+                                                mcqMetadataEdited = true
+                                                mcqChoiceTexts = mcqChoiceTexts.dropLast(1)
+                                            }
+                                        ) {
+                                            Text("Remove Last")
+                                        }
+                                    }
+                                }
+                                OutlinedTextField(
+                                    value = mcqCorrectAnswer,
+                                    onValueChange = { mcqCorrectAnswer = it; mcqMetadataEdited = true },
+                                    label = { Text("Correct Answer") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                OutlinedTextField(
+                                    value = mcqRationale,
+                                    onValueChange = { mcqRationale = it; mcqMetadataEdited = true },
+                                    label = { Text("Rationale (optional)") },
+                                    minLines = 2,
+                                    maxLines = 4,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
+                    }
+
                     OutlinedTextField(
                         value = notes,
                         onValueChange = { notes = it },
@@ -479,7 +731,16 @@ fun CardEditorDialog(
                         OutlinedButton(onClick = onDismiss) { Text("Cancel") }
                         Button(
                             onClick = {
-                                onSaveNew(front, back, notes, pendingFrontUris, pendingBackUris)
+                                onSaveNew(
+                                    front,
+                                    back,
+                                    notes,
+                                    pendingFrontUris,
+                                    pendingBackUris,
+                                    if (isManualOverride) selectedCardType else null,
+                                    isManualOverride,
+                                    buildCurrentMcqMetadata()
+                                )
                                 onDismiss()
                             },
                             enabled = canSave
@@ -487,7 +748,17 @@ fun CardEditorDialog(
                     } else {
                         Button(
                             onClick = {
-                                onAutoSaveExisting(existingCard, front, back, notes, selectedDeckId, resetScheduling)
+                                onAutoSaveExisting(
+                                    existingCard,
+                                    front,
+                                    back,
+                                    notes,
+                                    selectedDeckId,
+                                    resetScheduling,
+                                    if (isManualOverride) selectedCardType else null,
+                                    isManualOverride,
+                                    buildCurrentMcqMetadata()
+                                )
                                 onDismiss()
                             },
                             enabled = canSave
