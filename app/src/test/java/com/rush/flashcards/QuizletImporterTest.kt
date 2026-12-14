@@ -1,10 +1,8 @@
 package com.rush.flashcards
 
+import com.rush.flashcards.data.importer.ImportResult
 import com.rush.flashcards.data.importer.QuizletImporter
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
+import org.junit.Assert.*
 import org.junit.Test
 
 class QuizletImporterTest {
@@ -12,31 +10,40 @@ class QuizletImporterTest {
     private val importer = QuizletImporter()
 
     @Test
-    fun `extractSetId and isValidQuizletUrl validate Quizlet set links`() {
-        val valid1 = "https://quizlet.com/987654321/anatomy-cranial-nerves-flash-cards/"
-        val valid2 = "https://www.quizlet.com/ph/123456/nursing-pharmacology-flash-cards/?x=1"
-        val invalid = "https://example.com/not-quizlet"
-
-        assertTrue(importer.isValidQuizletUrl(valid1))
-        assertTrue(importer.isValidQuizletUrl(valid2))
-        assertFalse(importer.isValidQuizletUrl(invalid))
-
-        assertEquals("987654321", importer.extractSetId(valid1))
-        assertEquals("123456", importer.extractSetId(valid2))
-        assertNull(importer.extractSetId(invalid))
+    fun `validates quizlet urls`() {
+        assertTrue(importer.isValidQuizletUrl("https://quizlet.com/123456/biology-flash-cards/"))
+        assertFalse(importer.isValidQuizletUrl("https://example.com/cards"))
     }
 
     @Test
-    fun `extractFallbackTitle parses readable title from Quizlet slug`() {
-        val url = "https://quizlet.com/987654321/anatomy-cranial-nerves-flash-cards/"
-        assertEquals("Anatomy Cranial Nerves", importer.extractFallbackTitle(url))
+    fun `parses NEXT_DATA json into independent study set`() {
+        val html = """
+            <html>
+              <head><meta property="og:title" content="Cell Biology | Quizlet"></head>
+              <body>
+                <script id="__NEXT_DATA__" type="application/json">
+                  {"props":{"pageProps":{"studiableData":{"studiableItems":[
+                    {"word":"Mitochondria","definition":"Powerhouse of the cell"},
+                    {"word":"Ribosome","definition":"Protein synthesis"}
+                  ]}}}}
+                </script>
+              </body>
+            </html>
+        """.trimIndent()
+
+        val result = importer.parseQuizletHtml(html, "https://quizlet.com/123/cell-bio/")
+        assertTrue(result is ImportResult.Success)
+        val success = result as ImportResult.Success
+        assertEquals("Cell Biology", success.studySet.title)
+        assertEquals(2, success.studySet.cards.size)
+        assertEquals("Mitochondria", success.studySet.cards[0].front)
     }
 
     @Test
-    fun `isQuizletFolderUrl and extractFolderFallbackTitle handle folder links`() {
-        val folderUrl = "https://quizlet.com/user/IvanJohn00/folders/finals-brunner-based-ms-lec?i=5i1dgu&x=1xqt"
-        assertTrue(importer.isQuizletFolderUrl(folderUrl))
-        assertFalse(importer.isQuizletFolderUrl("https://quizlet.com/123456/sample-flash-cards/"))
-        assertEquals("Finals Brunner Based Ms Lec", importer.extractFolderFallbackTitle(folderUrl))
+    fun `detects anti-bot challenge and returns access restricted error`() {
+        val html = "<html><title>Just a moment...</title><body>cf-browser-verification</body></html>"
+        val result = importer.parseQuizletHtml(html, "https://quizlet.com/123/blocked/")
+        assertTrue(result is ImportResult.Error)
+        assertTrue((result as ImportResult.Error).isAccessRestricted)
     }
 }

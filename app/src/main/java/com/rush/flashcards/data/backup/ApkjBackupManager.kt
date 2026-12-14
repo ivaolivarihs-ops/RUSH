@@ -1,6 +1,5 @@
 package com.rush.flashcards.data.backup
 
-import com.rush.flashcards.data.local.CardImageStorage
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.ByteArrayInputStream
@@ -22,8 +21,7 @@ class ApkjBackupManager(
     fun writeArchive(
         payload: ApkjPayload,
         scope: ExportScope,
-        outputStream: OutputStream,
-        imageStorage: CardImageStorage? = null
+        outputStream: OutputStream
     ): ApkjManifest {
         val payloadJson = json.encodeToString(payload)
         val payloadBytes = payloadJson.toByteArray(Charsets.UTF_8)
@@ -46,46 +44,20 @@ class ApkjBackupManager(
             zos.putNextEntry(ZipEntry(ApkjManifest.PAYLOAD_ENTRY))
             zos.write(payloadBytes)
             zos.closeEntry()
-
-            if (imageStorage != null) {
-                val exportedNames = mutableSetOf<String>()
-                payload.cardImages.forEach { img ->
-                    if (exportedNames.add(img.fileName)) {
-                        val file = imageStorage.getFile(img.fileName)
-                        if (file.exists()) {
-                            zos.putNextEntry(ZipEntry("images/${img.fileName}"))
-                            file.inputStream().use { it.copyTo(zos) }
-                            zos.closeEntry()
-                        }
-                    }
-                }
-            }
         }
         return manifest
     }
 
-    fun readArchive(
-        inputStream: InputStream,
-        imageStorage: CardImageStorage? = null
-    ): ApkjInspectResult {
+    fun readArchive(inputStream: InputStream): ApkjInspectResult {
         var manifestBytes: ByteArray? = null
         var payloadBytes: ByteArray? = null
 
         ZipInputStream(inputStream).use { zis ->
             var entry = zis.nextEntry
             while (entry != null) {
-                when {
-                    entry.name == ApkjManifest.MANIFEST_ENTRY -> manifestBytes = zis.readBytes()
-                    entry.name == ApkjManifest.PAYLOAD_ENTRY -> payloadBytes = zis.readBytes()
-                    entry.name.startsWith("images/") && imageStorage != null -> {
-                        val fileName = entry.name.removePrefix("images/")
-                        if (fileName.isNotBlank() && !fileName.contains("/")) {
-                            val target = imageStorage.getFile(fileName)
-                            if (!target.exists()) {
-                                target.outputStream().use { zis.copyTo(it) }
-                            }
-                        }
-                    }
+                when (entry.name) {
+                    ApkjManifest.MANIFEST_ENTRY -> manifestBytes = zis.readBytes()
+                    ApkjManifest.PAYLOAD_ENTRY -> payloadBytes = zis.readBytes()
                 }
                 zis.closeEntry()
                 entry = zis.nextEntry
@@ -114,13 +86,10 @@ class ApkjBackupManager(
         val selectedDecks = fullPayload.decks.filter { it.id in selectedDeckIds }
         val deckIdSet = selectedDecks.map { it.id }.toSet()
         val categoryIds = selectedDecks.mapNotNull { it.categoryId }.toSet()
-        val scopedCards = fullPayload.cards.filter { it.deckId in deckIdSet }
-        val scopedCardIds = scopedCards.map { it.id }.toSet()
         return ApkjPayload(
             categories = fullPayload.categories.filter { it.id in categoryIds },
             decks = selectedDecks,
-            cards = scopedCards,
-            cardImages = fullPayload.cardImages.filter { it.cardId in scopedCardIds },
+            cards = fullPayload.cards.filter { it.deckId in deckIdSet },
             reviewHistory = fullPayload.reviewHistory.filter { it.deckId in deckIdSet },
             settings = emptyList()
         )

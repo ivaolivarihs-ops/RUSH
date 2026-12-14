@@ -1,153 +1,54 @@
 package com.rush.flashcards.ui.components
 
-import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.border
-import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.rush.flashcards.data.local.dao.DeckWithStats
 import com.rush.flashcards.domain.DeckOrganizer
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun DeckCard(
     item: DeckWithStats,
     onOpenDeck: () -> Unit,
-    onStudyDeck: () -> Unit = onOpenDeck,
+    onStudyDeck: () -> Unit,
     onToggleFavorite: () -> Unit,
-    onEditDeck: (() -> Unit)? = null,
-    onMoveDeck: (() -> Unit)? = null,
-    onDeleteDeck: (() -> Unit)? = null,
-    isSelectionMode: Boolean = false,
-    isSelected: Boolean = false,
-    onLongPress: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val progress = DeckOrganizer.completionPercent(item.totalCards, item.knownCards)
-    var menuExpanded by remember { mutableStateOf(false) }
-
     ElevatedCard(
-        colors = CardDefaults.elevatedCardColors(
-            containerColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-            else MaterialTheme.colorScheme.surface
-        ),
         modifier = modifier
             .fillMaxWidth()
-            .then(
-                if (isSelected) {
-                    Modifier.border(1.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(12.dp))
-                } else Modifier
-            )
-            .combinedClickable(
-                onClick = {
-                    if (isSelectionMode) onLongPress?.invoke() else onOpenDeck()
-                },
-                onLongClick = onLongPress
-            )
+            .clickable(onClick = onOpenDeck)
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp)
-        ) {
-            if (isSelectionMode) {
-                Checkbox(
-                    checked = isSelected,
-                    onCheckedChange = { onLongPress?.invoke() }
-                )
-            }
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier.size(48.dp)
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
             ) {
-                CircularProgressIndicator(
-                    progress = { progress / 100f },
-                    strokeWidth = 4.dp,
-                    trackColor = MaterialTheme.colorScheme.surfaceVariant,
-                    modifier = Modifier.fillMaxSize()
-                )
-                Text(
-                    text = "$progress%",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary
-                )
-            }
-
-            Column(
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-                modifier = Modifier.weight(1f)
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    if (item.deck.isMainDeck) {
-                        Icon(
-                            Icons.Filled.Folder,
-                            contentDescription = "Main Deck",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = item.deck.title,
                         style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    if (item.deck.isMainDeck || item.subdeckCount > 0) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.secondaryContainer,
-                            shape = RoundedCornerShape(6.dp)
-                        ) {
-                            Text(
-                                text = "${item.subdeckCount} Subdeck${if (item.subdeckCount == 1) "" else "s"}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                            )
-                        }
-                    }
-                    Text(
-                        text = "${item.totalCards} Card${if (item.totalCards == 1) "" else "s"}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        fontWeight = FontWeight.SemiBold
                     )
                     if (!item.categoryName.isNullOrBlank()) {
-                        Text(
-                            text = "• ${item.categoryName}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                        Spacer(Modifier.height(4.dp))
+                        SuggestionChip(
+                            onClick = onOpenDeck,
+                            label = { Text(item.categoryName, style = MaterialTheme.typography.labelSmall) }
                         )
                     }
                 }
-            }
-
-            Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onToggleFavorite) {
                     Icon(
                         imageVector = if (item.deck.isFavorite) Icons.Filled.Star else Icons.Outlined.StarOutline,
@@ -155,197 +56,27 @@ fun DeckCard(
                         tint = if (item.deck.isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                if (onEditDeck != null || onDeleteDeck != null || onMoveDeck != null) {
-                    Box {
-                        IconButton(onClick = { menuExpanded = true }) {
-                            Icon(Icons.Filled.MoreVert, contentDescription = "Deck Options")
-                        }
-                        DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
-                            onEditDeck?.let {
-                                DropdownMenuItem(
-                                    text = { Text("Edit") },
-                                    onClick = { menuExpanded = false; it() }
-                                )
-                            }
-                            onMoveDeck?.let {
-                                DropdownMenuItem(
-                                    text = { Text("Move") },
-                                    onClick = { menuExpanded = false; it() }
-                                )
-                            }
-                            onDeleteDeck?.let {
-                                DropdownMenuItem(
-                                    text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
-                                    onClick = { menuExpanded = false; it() }
-                                )
-                            }
-                        }
-                    }
-                }
             }
-        }
-    }
-}
-
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-fun MainDeckGridTile(
-    item: DeckWithStats,
-    onOpenDeck: () -> Unit,
-    onStudyDeck: () -> Unit = onOpenDeck,
-    onToggleFavorite: () -> Unit,
-    onEditDeck: (() -> Unit)? = null,
-    onDeleteDeck: (() -> Unit)? = null,
-    isSelectionMode: Boolean = false,
-    isSelected: Boolean = false,
-    onLongPress: (() -> Unit)? = null,
-    modifier: Modifier = Modifier
-) {
-    val progress = DeckOrganizer.completionPercent(item.totalCards, item.knownCards)
-    var menuExpanded by remember { mutableStateOf(false) }
-
-    ElevatedCard(
-        colors = CardDefaults.elevatedCardColors(
-            containerColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-            else MaterialTheme.colorScheme.surface
-        ),
-        modifier = modifier
-            .heightIn(min = 128.dp)
-            .then(
-                if (isSelected) {
-                    Modifier.border(1.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(12.dp))
-                } else Modifier
+            Spacer(Modifier.height(8.dp))
+            LinearProgressIndicator(
+                progress = { progress / 100f },
+                modifier = Modifier.fillMaxWidth()
             )
-            .combinedClickable(
-                onClick = {
-                    if (isSelectionMode) onLongPress?.invoke() else onOpenDeck()
-                },
-                onLongClick = onLongPress
-            )
-    ) {
-        Column(
-            verticalArrangement = Arrangement.SpaceBetween,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(12.dp)
-        ) {
+            Spacer(Modifier.height(8.dp))
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (isSelectionMode) {
-                        Checkbox(
-                            checked = isSelected,
-                            onCheckedChange = { onLongPress?.invoke() },
-                            modifier = Modifier.size(24.dp)
-                        )
-                    }
-                    if (item.deck.isMainDeck || item.subdeckCount > 0) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.secondaryContainer,
-                            shape = RoundedCornerShape(6.dp)
-                        ) {
-                            Text(
-                                text = "${item.subdeckCount} Subdeck${if (item.subdeckCount == 1) "" else "s"}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                            )
-                        }
-                    } else {
-                        Icon(
-                            imageVector = Icons.Filled.Folder,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(
-                        onClick = onToggleFavorite,
-                        modifier = Modifier.size(28.dp)
-                    ) {
-                        Icon(
-                            imageVector = if (item.deck.isFavorite) Icons.Filled.Star else Icons.Outlined.StarOutline,
-                            contentDescription = "Favorite Deck",
-                            tint = if (item.deck.isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                    if (onEditDeck != null || onDeleteDeck != null) {
-                        Box {
-                            IconButton(
-                                onClick = { menuExpanded = true },
-                                modifier = Modifier.size(28.dp)
-                            ) {
-                                Icon(Icons.Filled.MoreVert, contentDescription = "Deck Options", modifier = Modifier.size(18.dp))
-                            }
-                            DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
-                                onEditDeck?.let {
-                                    DropdownMenuItem(
-                                        text = { Text("Edit") },
-                                        onClick = { menuExpanded = false; it() }
-                                    )
-                                }
-                                onDeleteDeck?.let {
-                                    DropdownMenuItem(
-                                        text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
-                                        onClick = { menuExpanded = false; it() }
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            Spacer(Modifier.height(10.dp))
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text(
-                        text = item.deck.title,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = "${item.totalCards} Card${if (item.totalCards == 1) "" else "s"}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier.size(44.dp)
-                ) {
-                    CircularProgressIndicator(
-                        progress = { progress / 100f },
-                        strokeWidth = 3.5.dp,
-                        trackColor = MaterialTheme.colorScheme.surfaceVariant,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                    Text(
-                        text = "$progress%",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary
-                    )
+                Text(
+                    text = "${item.totalCards} cards • ${item.knownCards} known • ${item.difficultCards} difficult ($progress%)",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                FilledTonalButton(onClick = onStudyDeck, enabled = item.totalCards > 0) {
+                    Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Study")
                 }
             }
         }
