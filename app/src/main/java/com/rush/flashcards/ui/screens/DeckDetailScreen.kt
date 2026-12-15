@@ -59,8 +59,6 @@ import com.rush.flashcards.ui.components.LocalCardImageRow
 import com.rush.flashcards.ui.components.RushIcons
 import java.io.File
 
-private val RushNonVioletIconColor = Color(0xFFD6A441)
-
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun DeckDetailScreen(
@@ -127,8 +125,16 @@ fun DeckDetailScreen(
     var pendingApkgExportFileName by remember { mutableStateOf<String?>(null) }
     var showDeckMenu by remember { mutableStateOf(false) }
     var showExportMenu by remember { mutableStateOf(false) }
-    var selectedStudyMode by remember(deck.id) { mutableStateOf<StudyMode?>(null) }
+    var selectedStudyMode by remember { mutableStateOf<StudyMode?>(null) }
     var selectedCardFilter by remember(deck.id) { mutableStateOf<StudyCardFilter?>(null) }
+    val effectiveCardFilter = remember(selectedCardFilter, modeStats) {
+        com.rush.flashcards.domain.DeckOrganizer.resolveEffectiveStudyCardFilter(selectedCardFilter, modeStats)
+    }
+    LaunchedEffect(selectedCardFilter, effectiveCardFilter) {
+        if (selectedCardFilter != effectiveCardFilter) {
+            selectedCardFilter = effectiveCardFilter
+        }
+    }
     var isSelectionMode by remember { mutableStateOf(false) }
     var selectedCardIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var selectedSubdeckIds by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -305,7 +311,7 @@ fun DeckDetailScreen(
                                 Icon(
                                     Icons.Filled.Folder,
                                     contentDescription = null,
-                                    tint = RushNonVioletIconColor,
+                                    tint = Color(0xFFD6A441),
                                     modifier = Modifier.size(26.dp)
                                 )
                                 Column {
@@ -429,220 +435,205 @@ fun DeckDetailScreen(
                         }
 
                         if (!deck.isMainDeck || modeStats.totalCards > 0) {
-                            // Step 1: Show Flashcards and Multiple Choice (MCQ) buttons first
+                            // Step 1: Choose Study Format (Flashcards / Multiple Choice) within this deck or subdeck
                             StudyFormatSelector(
                                 modeStats = modeStats,
-                                selectedFormat = selectedCardFilter,
+                                selectedFormat = effectiveCardFilter,
                                 onSelectFormat = { chosenFormat ->
-                                    if (selectedCardFilter != chosenFormat) {
-                                        selectedCardFilter = chosenFormat
-                                        selectedStudyMode = null
-                                    }
+                                    selectedCardFilter = chosenFormat
                                 }
                             )
 
-                            // Step 2: After selecting either format, display Recall and Cram mode options
-                            selectedCardFilter?.let { activeFilter ->
-                                val filteredTotal = modeStats.totalCardsFor(activeFilter)
-                                val filteredDue = modeStats.dueCardsFor(activeFilter)
-                                val filteredNew = modeStats.newCardsFor(activeFilter)
-                                val filteredEasy = modeStats.easyCountFor(activeFilter)
-                                val filteredModerate = modeStats.moderateCountFor(activeFilter)
-                                val filteredDifficult = modeStats.difficultCountFor(activeFilter)
+                            val filteredTotal = modeStats.totalCardsFor(effectiveCardFilter)
+                            val filteredDue = modeStats.dueCardsFor(effectiveCardFilter)
+                            val filteredNew = modeStats.newCardsFor(effectiveCardFilter)
+                            val filteredEasy = modeStats.easyCountFor(effectiveCardFilter)
+                            val filteredModerate = modeStats.moderateCountFor(effectiveCardFilter)
+                            val filteredDifficult = modeStats.difficultCountFor(effectiveCardFilter)
 
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            // Step 2: Choose Study Mode (Recall / Cram) for the selected format
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                val recallSelected = selectedStudyMode == StudyMode.RECALL
+                                val cramSelected = selectedStudyMode == StudyMode.CRAM
+
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (recallSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.primaryContainer,
+                                    border = if (recallSelected) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(52.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable(enabled = filteredTotal > 0) {
+                                            selectedStudyMode = if (recallSelected) null else StudyMode.RECALL
+                                        }
                                 ) {
-                                    val recallSelected = selectedStudyMode == StudyMode.RECALL
-                                    val cramSelected = selectedStudyMode == StudyMode.CRAM
-
-                                    Surface(
-                                        shape = RoundedCornerShape(12.dp),
-                                        color = if (recallSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.primaryContainer,
-                                        border = if (recallSelected) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(52.dp)
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .clickable(enabled = filteredTotal > 0) {
-                                                selectedStudyMode = if (recallSelected) null else StudyMode.RECALL
-                                            }
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.Center,
+                                        modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp)
                                     ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.Center,
-                                            modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp)
-                                        ) {
-                                            val textTint = if (recallSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onPrimaryContainer
-                                            Icon(
-                                                RushIcons.Recall,
-                                                contentDescription = null,
-                                                tint = if (recallSelected) textTint else RushNonVioletIconColor,
-                                                modifier = Modifier.size(20.dp)
-                                            )
-                                            Spacer(Modifier.width(8.dp))
-                                            Text("RECALL", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = textTint)
-                                        }
-                                    }
-
-                                    Surface(
-                                        shape = RoundedCornerShape(12.dp),
-                                        color = if (cramSelected) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.secondaryContainer,
-                                        border = if (cramSelected) BorderStroke(2.dp, MaterialTheme.colorScheme.secondary) else null,
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(52.dp)
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .clickable(enabled = filteredTotal > 0) {
-                                                selectedStudyMode = if (cramSelected) null else StudyMode.CRAM
-                                            }
-                                    ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.Center,
-                                            modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp)
-                                        ) {
-                                            val textTint = if (cramSelected) MaterialTheme.colorScheme.onSecondary else MaterialTheme.colorScheme.onSecondaryContainer
-                                            Icon(
-                                                RushIcons.Cram,
-                                                contentDescription = null,
-                                                tint = if (cramSelected) textTint else RushNonVioletIconColor,
-                                                modifier = Modifier.size(20.dp)
-                                            )
-                                            Spacer(Modifier.width(8.dp))
-                                            Text("CRAM", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = textTint)
-                                        }
+                                        val tint = if (recallSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onPrimaryContainer
+                                        Icon(RushIcons.Recall, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("RECALL", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = tint)
                                     }
                                 }
 
-                                if (filteredTotal == 0) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (cramSelected) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.secondaryContainer,
+                                    border = if (cramSelected) BorderStroke(2.dp, MaterialTheme.colorScheme.secondary) else null,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(52.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable(enabled = filteredTotal > 0) {
+                                            selectedStudyMode = if (cramSelected) null else StudyMode.CRAM
+                                        }
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.Center,
+                                        modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp)
+                                    ) {
+                                        val tint = if (cramSelected) MaterialTheme.colorScheme.onSecondary else MaterialTheme.colorScheme.onSecondaryContainer
+                                        Icon(RushIcons.Cram, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("CRAM", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = tint)
+                                    }
+                                }
+                            }
+
+                            if (filteredTotal == 0) {
+                                Text(
+                                    text = if (effectiveCardFilter == StudyCardFilter.MCQ) {
+                                        "No Multiple Choice cards in this deck yet."
+                                    } else {
+                                        "No Flashcards in this deck yet."
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+
+                            if (selectedStudyMode == StudyMode.RECALL && filteredTotal > 0) {
+                                val scheduledLaterCount = (filteredTotal - filteredDue - filteredNew).coerceAtLeast(0)
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                        StudyCategoryPill(label = "Due ($filteredDue)", color = CramColors.Difficult, modifier = Modifier.weight(1f))
+                                        StudyCategoryPill(label = "New ($filteredNew)", color = Color(0xFF1E88E5), modifier = Modifier.weight(1f))
+                                        StudyCategoryPill(label = "Scheduled ($scheduledLaterCount)", color = CramColors.Easy, modifier = Modifier.weight(1f))
+                                    }
+                                    Button(
+                                        onClick = { onStudyRecall(effectiveCardFilter) },
+                                        enabled = filteredTotal > 0,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        val startLabel = when (effectiveCardFilter) {
+                                            StudyCardFilter.FLASHCARDS -> "START FLASHCARDS RECALL"
+                                            StudyCardFilter.MCQ -> "START MULTIPLE CHOICE RECALL"
+                                        }
+                                        Text(startLabel, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+
+                            if (selectedStudyMode == StudyMode.CRAM && filteredTotal > 0) {
+                                var selectedCramDifficulties by remember(deck.id) { mutableStateOf<Set<CramDifficulty>>(emptySet()) }
+                                LaunchedEffect(effectiveCardFilter, filteredEasy, filteredModerate, filteredDifficult) {
+                                    selectedCramDifficulties = selectedCramDifficulties.filter { diff ->
+                                        when (diff) {
+                                            CramDifficulty.EASY -> filteredEasy > 0
+                                            CramDifficulty.MODERATE -> filteredModerate > 0
+                                            CramDifficulty.DIFFICULT -> filteredDifficult > 0
+                                            CramDifficulty.NONE -> false
+                                        }
+                                    }.toSet()
+                                }
+                                val isAllSelected = selectedCramDifficulties.isEmpty()
+                                val matchingCramCount = if (isAllSelected) {
+                                    filteredTotal
+                                } else {
+                                    (if (CramDifficulty.EASY in selectedCramDifficulties) filteredEasy else 0) +
+                                        (if (CramDifficulty.MODERATE in selectedCramDifficulties) filteredModerate else 0) +
+                                        (if (CramDifficulty.DIFFICULT in selectedCramDifficulties) filteredDifficult else 0)
+                                }
+
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Text(
-                                        text = if (activeFilter == StudyCardFilter.MCQ) {
-                                            "No Multiple Choice cards in this deck yet."
-                                        } else {
-                                            "No Flashcards in this deck yet."
-                                        },
-                                        style = MaterialTheme.typography.bodySmall,
+                                        "Select difficulty:",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
-                                }
-
-                                if (selectedStudyMode == StudyMode.RECALL && filteredTotal > 0) {
-                                    val scheduledLaterCount = (filteredTotal - filteredDue - filteredNew).coerceAtLeast(0)
-                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                            StudyCategoryPill(label = "Due ($filteredDue)", color = CramColors.Difficult, modifier = Modifier.weight(1f))
-                                            StudyCategoryPill(label = "New ($filteredNew)", color = Color(0xFF1E88E5), modifier = Modifier.weight(1f))
-                                            StudyCategoryPill(label = "Scheduled ($scheduledLaterCount)", color = CramColors.Easy, modifier = Modifier.weight(1f))
-                                        }
-                                        Button(
-                                            onClick = { onStudyRecall(activeFilter) },
-                                            enabled = filteredTotal > 0,
-                                            modifier = Modifier.fillMaxWidth()
-                                        ) {
-                                            val startLabel = when (activeFilter) {
-                                                StudyCardFilter.FLASHCARDS -> "START FLASHCARDS RECALL"
-                                                StudyCardFilter.MCQ -> "START MULTIPLE CHOICE RECALL"
-                                            }
-                                            Text(startLabel, fontWeight = FontWeight.Bold)
-                                        }
-                                    }
-                                }
-
-                                if (selectedStudyMode == StudyMode.CRAM && filteredTotal > 0) {
-                                    var selectedCramDifficulties by remember(deck.id) { mutableStateOf<Set<CramDifficulty>>(emptySet()) }
-                                    LaunchedEffect(activeFilter, filteredEasy, filteredModerate, filteredDifficult) {
-                                        selectedCramDifficulties = selectedCramDifficulties.filter { diff ->
-                                            when (diff) {
-                                                CramDifficulty.EASY -> filteredEasy > 0
-                                                CramDifficulty.MODERATE -> filteredModerate > 0
-                                                CramDifficulty.DIFFICULT -> filteredDifficult > 0
-                                                CramDifficulty.NONE -> false
-                                            }
-                                        }.toSet()
-                                    }
-                                    val isAllSelected = selectedCramDifficulties.isEmpty()
-                                    val matchingCramCount = if (isAllSelected) {
-                                        filteredTotal
-                                    } else {
-                                        (if (CramDifficulty.EASY in selectedCramDifficulties) filteredEasy else 0) +
-                                            (if (CramDifficulty.MODERATE in selectedCramDifficulties) filteredModerate else 0) +
-                                            (if (CramDifficulty.DIFFICULT in selectedCramDifficulties) filteredDifficult else 0)
-                                    }
-
-                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Text(
-                                            "Select difficulty:",
-                                            style = MaterialTheme.typography.labelLarge,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                        CramSelectableOption(
+                                            label = "Easy ($filteredEasy)",
+                                            color = CramColors.Easy,
+                                            selected = CramDifficulty.EASY in selectedCramDifficulties,
+                                            enabled = filteredEasy > 0,
+                                            onClick = {
+                                                selectedCramDifficulties = if (CramDifficulty.EASY in selectedCramDifficulties) {
+                                                    selectedCramDifficulties - CramDifficulty.EASY
+                                                } else {
+                                                    selectedCramDifficulties + CramDifficulty.EASY
+                                                }
+                                            },
+                                            modifier = Modifier.weight(1f)
                                         )
-                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                            CramSelectableOption(
-                                                label = "Easy ($filteredEasy)",
-                                                color = CramColors.Easy,
-                                                selected = CramDifficulty.EASY in selectedCramDifficulties,
-                                                enabled = filteredEasy > 0,
-                                                onClick = {
-                                                    selectedCramDifficulties = if (CramDifficulty.EASY in selectedCramDifficulties) {
-                                                        selectedCramDifficulties - CramDifficulty.EASY
-                                                    } else {
-                                                        selectedCramDifficulties + CramDifficulty.EASY
-                                                    }
-                                                },
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                            CramSelectableOption(
-                                                label = "Moderate ($filteredModerate)",
-                                                color = CramColors.Moderate,
-                                                selected = CramDifficulty.MODERATE in selectedCramDifficulties,
-                                                enabled = filteredModerate > 0,
-                                                onClick = {
-                                                    selectedCramDifficulties = if (CramDifficulty.MODERATE in selectedCramDifficulties) {
-                                                        selectedCramDifficulties - CramDifficulty.MODERATE
-                                                    } else {
-                                                        selectedCramDifficulties + CramDifficulty.MODERATE
-                                                    }
-                                                },
-                                                modifier = Modifier.weight(1f)
-                                            )
+                                        CramSelectableOption(
+                                            label = "Moderate ($filteredModerate)",
+                                            color = CramColors.Moderate,
+                                            selected = CramDifficulty.MODERATE in selectedCramDifficulties,
+                                            enabled = filteredModerate > 0,
+                                            onClick = {
+                                                selectedCramDifficulties = if (CramDifficulty.MODERATE in selectedCramDifficulties) {
+                                                    selectedCramDifficulties - CramDifficulty.MODERATE
+                                                } else {
+                                                    selectedCramDifficulties + CramDifficulty.MODERATE
+                                                }
+                                            },
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                        CramSelectableOption(
+                                            label = "Difficult ($filteredDifficult)",
+                                            color = CramColors.Difficult,
+                                            selected = CramDifficulty.DIFFICULT in selectedCramDifficulties,
+                                            enabled = filteredDifficult > 0,
+                                            onClick = {
+                                                selectedCramDifficulties = if (CramDifficulty.DIFFICULT in selectedCramDifficulties) {
+                                                    selectedCramDifficulties - CramDifficulty.DIFFICULT
+                                                } else {
+                                                    selectedCramDifficulties + CramDifficulty.DIFFICULT
+                                                }
+                                            },
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        CramSelectableOption(
+                                            label = "ALL ($filteredTotal)",
+                                            color = MaterialTheme.colorScheme.secondary,
+                                            selected = isAllSelected,
+                                            enabled = filteredTotal > 0,
+                                            onClick = { selectedCramDifficulties = emptySet() },
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                    Button(
+                                        onClick = { onStudyCram(selectedCramDifficulties, effectiveCardFilter) },
+                                        enabled = matchingCramCount > 0,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        val cramLabel = when (effectiveCardFilter) {
+                                            StudyCardFilter.FLASHCARDS -> "START FLASHCARDS CRAM"
+                                            StudyCardFilter.MCQ -> "START MULTIPLE CHOICE CRAM"
                                         }
-                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                            CramSelectableOption(
-                                                label = "Difficult ($filteredDifficult)",
-                                                color = CramColors.Difficult,
-                                                selected = CramDifficulty.DIFFICULT in selectedCramDifficulties,
-                                                enabled = filteredDifficult > 0,
-                                                onClick = {
-                                                    selectedCramDifficulties = if (CramDifficulty.DIFFICULT in selectedCramDifficulties) {
-                                                        selectedCramDifficulties - CramDifficulty.DIFFICULT
-                                                    } else {
-                                                        selectedCramDifficulties + CramDifficulty.DIFFICULT
-                                                    }
-                                                },
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                            CramSelectableOption(
-                                                label = "ALL ($filteredTotal)",
-                                                color = MaterialTheme.colorScheme.secondary,
-                                                selected = isAllSelected,
-                                                enabled = filteredTotal > 0,
-                                                onClick = { selectedCramDifficulties = emptySet() },
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                        }
-                                        Button(
-                                            onClick = { onStudyCram(selectedCramDifficulties, activeFilter) },
-                                            enabled = matchingCramCount > 0,
-                                            modifier = Modifier.fillMaxWidth()
-                                        ) {
-                                            val cramLabel = when (activeFilter) {
-                                                StudyCardFilter.FLASHCARDS -> "START FLASHCARDS CRAM"
-                                                StudyCardFilter.MCQ -> "START MULTIPLE CHOICE CRAM"
-                                            }
-                                            Text(cramLabel, fontWeight = FontWeight.Bold)
-                                        }
+                                        Text(cramLabel, fontWeight = FontWeight.Bold)
                                     }
                                 }
                             }
@@ -1663,7 +1654,7 @@ fun DeckDetailScreen(
 @Composable
 private fun StudyFormatSelector(
     modeStats: com.rush.flashcards.domain.DeckModeStats,
-    selectedFormat: StudyCardFilter?,
+    selectedFormat: StudyCardFilter,
     onSelectFormat: (StudyCardFilter) -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1701,10 +1692,11 @@ private fun StudyFormatSelector(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
                 ) {
+                    val tint = if (flashcardsSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                     Icon(
                         imageVector = RushIcons.Flashcards,
                         contentDescription = null,
-                        tint = RushNonVioletIconColor,
+                        tint = tint,
                         modifier = Modifier.size(20.dp)
                     )
                     Column(modifier = Modifier.weight(1f)) {
@@ -1746,10 +1738,11 @@ private fun StudyFormatSelector(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
                 ) {
+                    val tint = if (mcqSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                     Icon(
                         imageVector = RushIcons.MultipleChoice,
                         contentDescription = null,
-                        tint = RushNonVioletIconColor,
+                        tint = tint,
                         modifier = Modifier.size(20.dp)
                     )
                     Column(modifier = Modifier.weight(1f)) {

@@ -4,10 +4,12 @@ import com.rush.flashcards.data.local.dao.CardStatProjection
 import com.rush.flashcards.data.local.dao.DeckCardAggregate
 import com.rush.flashcards.data.local.dao.DeckWithStats
 import com.rush.flashcards.data.local.entity.CardEntity
-import com.rush.flashcards.data.local.entity.CategoryEntity
 import com.rush.flashcards.data.local.entity.CardStatus
+import com.rush.flashcards.data.local.entity.CardType
+import com.rush.flashcards.data.local.entity.CategoryEntity
 import com.rush.flashcards.data.local.entity.CramDifficulty
 import com.rush.flashcards.data.local.entity.DeckEntity
+import com.rush.flashcards.data.local.entity.StudyCardFilter
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -30,8 +32,59 @@ data class DeckModeStats(
     val easyCount: Int = 0,
     val moderateCount: Int = 0,
     val difficultCount: Int = 0,
-    val unassignedCount: Int = 0
-)
+    val unassignedCount: Int = 0,
+    val flashcardCount: Int = 0,
+    val flashcardDueCards: Int = 0,
+    val flashcardNewCards: Int = 0,
+    val flashcardEasyCount: Int = 0,
+    val flashcardModerateCount: Int = 0,
+    val flashcardDifficultCount: Int = 0,
+    val mcqCount: Int = 0,
+    val mcqDueCards: Int = 0,
+    val mcqNewCards: Int = 0,
+    val mcqEasyCount: Int = 0,
+    val mcqModerateCount: Int = 0,
+    val mcqDifficultCount: Int = 0
+) {
+    val hasFlashcards: Boolean get() = flashcardCount > 0
+    val hasMcq: Boolean get() = mcqCount > 0
+
+    fun totalCardsFor(filter: StudyCardFilter?): Int = when (filter) {
+        null -> totalCards
+        StudyCardFilter.FLASHCARDS -> flashcardCount
+        StudyCardFilter.MCQ -> mcqCount
+    }
+
+    fun dueCardsFor(filter: StudyCardFilter?): Int = when (filter) {
+        null -> dueCards
+        StudyCardFilter.FLASHCARDS -> flashcardDueCards
+        StudyCardFilter.MCQ -> mcqDueCards
+    }
+
+    fun newCardsFor(filter: StudyCardFilter?): Int = when (filter) {
+        null -> newCards
+        StudyCardFilter.FLASHCARDS -> flashcardNewCards
+        StudyCardFilter.MCQ -> mcqNewCards
+    }
+
+    fun easyCountFor(filter: StudyCardFilter?): Int = when (filter) {
+        null -> easyCount
+        StudyCardFilter.FLASHCARDS -> flashcardEasyCount
+        StudyCardFilter.MCQ -> mcqEasyCount
+    }
+
+    fun moderateCountFor(filter: StudyCardFilter?): Int = when (filter) {
+        null -> moderateCount
+        StudyCardFilter.FLASHCARDS -> flashcardModerateCount
+        StudyCardFilter.MCQ -> mcqModerateCount
+    }
+
+    fun difficultCountFor(filter: StudyCardFilter?): Int = when (filter) {
+        null -> difficultCount
+        StudyCardFilter.FLASHCARDS -> flashcardDifficultCount
+        StudyCardFilter.MCQ -> mcqDifficultCount
+    }
+}
 
 object DeckOrganizer {
 
@@ -60,20 +113,38 @@ object DeckOrganizer {
         }
     }
 
+    fun filterCardsByStudyType(
+        cards: List<CardEntity>,
+        cardFilter: StudyCardFilter?
+    ): List<CardEntity> {
+        if (cardFilter == null) return cards
+        return cards.filter { CardTypeDetector.matchesStudyFilter(it, cardFilter) }
+    }
+
     fun isCardDueForRecall(card: CardEntity, nowMs: Long = System.currentTimeMillis()): Boolean {
         return (card.status == CardStatus.NEW && card.dueAt == null) ||
             (card.dueAt != null && card.dueAt <= nowMs)
     }
 
-    fun nextDueTimestamp(cards: List<CardEntity>, nowMs: Long = System.currentTimeMillis()): Long? {
-        return cards.mapNotNull { it.dueAt }
+    fun nextDueTimestamp(
+        cards: List<CardEntity>,
+        nowMs: Long = System.currentTimeMillis(),
+        cardFilter: StudyCardFilter? = null
+    ): Long? {
+        return filterCardsByStudyType(cards, cardFilter)
+            .mapNotNull { it.dueAt }
             .filter { it > nowMs }
             .minOrNull()
     }
 
-    fun buildStudyQueue(cards: List<CardEntity>, nowMs: Long = System.currentTimeMillis()): List<CardEntity> {
-        val due = cards.filter { it.dueAt != null && it.dueAt <= nowMs }.sortedBy { it.dueAt }
-        val newCards = cards.filter { it.status == CardStatus.NEW && it.dueAt == null }
+    fun buildStudyQueue(
+        cards: List<CardEntity>,
+        nowMs: Long = System.currentTimeMillis(),
+        cardFilter: StudyCardFilter? = null
+    ): List<CardEntity> {
+        val typed = filterCardsByStudyType(cards, cardFilter)
+        val due = typed.filter { it.dueAt != null && it.dueAt <= nowMs }.sortedBy { it.dueAt }
+        val newCards = typed.filter { it.status == CardStatus.NEW && it.dueAt == null }
         val seen = HashSet<String>()
         return (due + newCards).filter { seen.add(it.id) }
     }
@@ -155,33 +226,37 @@ object DeckOrganizer {
 
     /**
      * Builds a combined RECALL queue from [rootDeckId] and all descendant decks.
-     * Prioritizes due/new cards, interleaves across decks, and guarantees zero duplicate cards.
+     * Prioritizes due/new cards, interleaves across decks, respects [cardFilter],
+     * and guarantees zero duplicate cards.
      */
     fun buildCombinedRecursiveQueue(
         rootDeckId: String,
         allDecks: List<DeckEntity>,
         cardsByDeck: Map<String, List<CardEntity>>,
         nowMs: Long = System.currentTimeMillis(),
-        random: Random = Random.Default
+        random: Random = Random.Default,
+        cardFilter: StudyCardFilter? = null
     ): List<CardEntity> {
         val scopeIds = collectDescendantDeckIds(rootDeckId, allDecks)
         val scopedMap = scopeIds.associateWith { cardsByDeck[it].orEmpty() }
-        return buildCombinedMainDeckQueue(scopedMap, nowMs, random)
+        return buildCombinedMainDeckQueue(scopedMap, nowMs, random, cardFilter)
     }
 
     /**
      * Builds a combined study queue across subdecks: prioritizes due/new cards, interleaves
-     * round-robin so all subdecks are represented, and prevents duplicate cards.
+     * round-robin so all subdecks are represented, enforces [cardFilter], and prevents duplicate cards.
      */
     fun buildCombinedMainDeckQueue(
         cardsBySubdeck: Map<String, List<CardEntity>>,
         nowMs: Long = System.currentTimeMillis(),
-        random: Random = Random.Default
+        random: Random = Random.Default,
+        cardFilter: StudyCardFilter? = null
     ): List<CardEntity> {
         val buckets = cardsBySubdeck.values
             .filter { it.isNotEmpty() }
             .map { subCards ->
-                val dueAndNew = subCards.filter { isCardDueForRecall(it, nowMs) }
+                val dueAndNew = filterCardsByStudyType(subCards, cardFilter)
+                    .filter { isCardDueForRecall(it, nowMs) }
                     .sortedBy { it.dueAt ?: Long.MAX_VALUE }
                 ArrayDeque(dueAndNew)
             }
@@ -208,26 +283,28 @@ object DeckOrganizer {
 
     /**
      * Builds a CRAM study queue for a deck (and optional descendants).
-     * When [filterDifficulty] is non-null, only cards in that category are included, shuffled randomly.
-     * When [filterDifficulty] is null, all cards are included with DIFFICULT prioritized first.
+     * Strictly enforces [cardFilter] (FLASHCARDS = BASIC/CLOZE only, MCQ = MULTIPLE_CHOICE only).
      */
     fun buildCramQueue(
         cards: List<CardEntity>,
         filterDifficulty: CramDifficulty? = null,
-        random: Random = Random.Default
+        random: Random = Random.Default,
+        cardFilter: StudyCardFilter? = null
     ): List<CardEntity> = buildCramQueue(
         cards = cards,
         filterDifficulties = if (filterDifficulty != null) setOf(filterDifficulty) else emptySet(),
-        random = random
+        random = random,
+        cardFilter = cardFilter
     )
 
     fun buildCramQueue(
         cards: List<CardEntity>,
         filterDifficulties: Set<CramDifficulty>,
-        random: Random = Random.Default
+        random: Random = Random.Default,
+        cardFilter: StudyCardFilter? = null
     ): List<CardEntity> {
         val seen = HashSet<String>()
-        val unique = cards.filter { seen.add(it.id) }
+        val unique = filterCardsByStudyType(cards, cardFilter).filter { seen.add(it.id) }
         return if (filterDifficulties.isNotEmpty()) {
             val filtered = unique.filter { it.cramDifficulty in filterDifficulties }
             if (filterDifficulties.size == 1) {
@@ -273,15 +350,51 @@ object DeckOrganizer {
         var difficult = 0
         var unassigned = 0
 
+        var fcTotal = 0
+        var fcDue = 0
+        var fcNew = 0
+        var fcEasy = 0
+        var fcModerate = 0
+        var fcDifficult = 0
+
+        var mcqTotal = 0
+        var mcqDue = 0
+        var mcqNew = 0
+        var mcqEasy = 0
+        var mcqModerate = 0
+        var mcqDifficult = 0
+
         for (c in uniqueCards) {
-            if (c.status == CardStatus.NEW) newCount++
-            else if (c.dueAt != null && c.dueAt <= nowMs) due++
+            val isNew = c.status == CardStatus.NEW
+            val isDue = !isNew && (c.dueAt != null && c.dueAt <= nowMs)
+            if (isNew) newCount++ else if (isDue) due++
 
             when (c.cramDifficulty) {
                 CramDifficulty.EASY -> easy++
                 CramDifficulty.MODERATE -> moderate++
                 CramDifficulty.DIFFICULT -> difficult++
                 CramDifficulty.NONE -> unassigned++
+            }
+
+            val isMcq = CardTypeDetector.resolveEffectiveCardType(c) == CardType.MULTIPLE_CHOICE
+            if (isMcq) {
+                mcqTotal++
+                if (isNew) mcqNew++ else if (isDue) mcqDue++
+                when (c.cramDifficulty) {
+                    CramDifficulty.EASY -> mcqEasy++
+                    CramDifficulty.MODERATE -> mcqModerate++
+                    CramDifficulty.DIFFICULT -> mcqDifficult++
+                    CramDifficulty.NONE -> Unit
+                }
+            } else {
+                fcTotal++
+                if (isNew) fcNew++ else if (isDue) fcDue++
+                when (c.cramDifficulty) {
+                    CramDifficulty.EASY -> fcEasy++
+                    CramDifficulty.MODERATE -> fcModerate++
+                    CramDifficulty.DIFFICULT -> fcDifficult++
+                    CramDifficulty.NONE -> Unit
+                }
             }
         }
 
@@ -294,7 +407,19 @@ object DeckOrganizer {
             easyCount = easy,
             moderateCount = moderate,
             difficultCount = difficult,
-            unassignedCount = unassigned
+            unassignedCount = unassigned,
+            flashcardCount = fcTotal,
+            flashcardDueCards = fcDue,
+            flashcardNewCards = fcNew,
+            flashcardEasyCount = fcEasy,
+            flashcardModerateCount = fcModerate,
+            flashcardDifficultCount = fcDifficult,
+            mcqCount = mcqTotal,
+            mcqDueCards = mcqDue,
+            mcqNewCards = mcqNew,
+            mcqEasyCount = mcqEasy,
+            mcqModerateCount = mcqModerate,
+            mcqDifficultCount = mcqDifficult
         )
     }
 
@@ -391,10 +516,23 @@ object DeckOrganizer {
         }
     }
 
+    fun resolveEffectiveStudyCardFilter(
+        selectedFilter: StudyCardFilter?,
+        modeStats: DeckModeStats
+    ): StudyCardFilter = when {
+        selectedFilter == StudyCardFilter.MCQ -> StudyCardFilter.MCQ
+        selectedFilter == StudyCardFilter.FLASHCARDS -> StudyCardFilter.FLASHCARDS
+        modeStats.hasFlashcards -> StudyCardFilter.FLASHCARDS
+        modeStats.hasMcq -> StudyCardFilter.MCQ
+        else -> StudyCardFilter.FLASHCARDS
+    }
+
     fun computeDeckModeStatsFromAggregates(
         rootDeckId: String,
         allDecks: List<DeckEntity>,
-        aggregates: List<DeckCardAggregate>
+        aggregates: List<DeckCardAggregate>,
+        legacyBasicCards: List<CardEntity> = emptyList(),
+        nowMs: Long = System.currentTimeMillis()
     ): DeckModeStats {
         val descendantIds = collectDescendantDeckIds(rootDeckId, allDecks)
         val aggByDeck = aggregates.associateBy { it.deckId }
@@ -407,6 +545,20 @@ object DeckOrganizer {
         var moderate = 0
         var difficult = 0
 
+        var fcTotal = 0
+        var fcDue = 0
+        var fcNew = 0
+        var fcEasy = 0
+        var fcModerate = 0
+        var fcDifficult = 0
+
+        var mcqTotal = 0
+        var mcqDue = 0
+        var mcqNew = 0
+        var mcqEasy = 0
+        var mcqModerate = 0
+        var mcqDifficult = 0
+
         for (did in descendantIds) {
             val agg = aggByDeck[did] ?: continue
             total += agg.totalCount
@@ -415,6 +567,58 @@ object DeckOrganizer {
             easy += agg.cramEasyCount
             moderate += agg.cramModerateCount
             difficult += agg.cramDifficultCount
+
+            fcTotal += agg.flashcardCount
+            fcDue += agg.flashcardDueCount
+            fcNew += agg.flashcardNewCount
+            fcEasy += agg.flashcardCramEasyCount
+            fcModerate += agg.flashcardCramModerateCount
+            fcDifficult += agg.flashcardCramDifficultCount
+
+            mcqTotal += agg.mcqCount
+            mcqDue += agg.mcqDueCount
+            mcqNew += agg.mcqNewCount
+            mcqEasy += agg.mcqCramEasyCount
+            mcqModerate += agg.mcqCramModerateCount
+            mcqDifficult += agg.mcqCramDifficultCount
+        }
+
+        if (legacyBasicCards.isNotEmpty()) {
+            val seenIds = HashSet<String>(legacyBasicCards.size)
+            for (card in legacyBasicCards) {
+                if (card.deletedAt != null) continue
+                if (card.deckId !in descendantIds) continue
+                if (card.cardType != CardType.BASIC) continue
+                if (!seenIds.add(card.id)) continue
+                if (CardTypeDetector.resolveEffectiveCardType(card) != CardType.MULTIPLE_CHOICE) continue
+
+                fcTotal = (fcTotal - 1).coerceAtLeast(0)
+                mcqTotal += 1
+
+                if (card.status == CardStatus.NEW) {
+                    fcNew = (fcNew - 1).coerceAtLeast(0)
+                    mcqNew += 1
+                } else if (card.dueAt == null || card.dueAt <= nowMs) {
+                    fcDue = (fcDue - 1).coerceAtLeast(0)
+                    mcqDue += 1
+                }
+
+                when (card.cramDifficulty) {
+                    CramDifficulty.EASY -> {
+                        fcEasy = (fcEasy - 1).coerceAtLeast(0)
+                        mcqEasy += 1
+                    }
+                    CramDifficulty.MODERATE -> {
+                        fcModerate = (fcModerate - 1).coerceAtLeast(0)
+                        mcqModerate += 1
+                    }
+                    CramDifficulty.DIFFICULT -> {
+                        fcDifficult = (fcDifficult - 1).coerceAtLeast(0)
+                        mcqDifficult += 1
+                    }
+                    CramDifficulty.NONE -> Unit
+                }
+            }
         }
         val unassigned = (total - easy - moderate - difficult).coerceAtLeast(0)
 
@@ -427,7 +631,19 @@ object DeckOrganizer {
             easyCount = easy,
             moderateCount = moderate,
             difficultCount = difficult,
-            unassignedCount = unassigned
+            unassignedCount = unassigned,
+            flashcardCount = fcTotal,
+            flashcardDueCards = fcDue,
+            flashcardNewCards = fcNew,
+            flashcardEasyCount = fcEasy,
+            flashcardModerateCount = fcModerate,
+            flashcardDifficultCount = fcDifficult,
+            mcqCount = mcqTotal,
+            mcqDueCards = mcqDue,
+            mcqNewCards = mcqNew,
+            mcqEasyCount = mcqEasy,
+            mcqModerateCount = mcqModerate,
+            mcqDifficultCount = mcqDifficult
         )
     }
 
@@ -488,17 +704,52 @@ object DeckOrganizer {
         var difficult = 0
         var unassigned = 0
 
+        var fcTotal = 0
+        var fcDue = 0
+        var fcNew = 0
+        var fcEasy = 0
+        var fcModerate = 0
+        var fcDifficult = 0
+
+        var mcqTotal = 0
+        var mcqDue = 0
+        var mcqNew = 0
+        var mcqEasy = 0
+        var mcqModerate = 0
+        var mcqDifficult = 0
+
         for (c in projections) {
             if (c.deckId !in scopeSet || !seen.add(c.id)) continue
             total++
-            if (c.status == CardStatus.NEW) newCount++
-            else if (c.dueAt != null && c.dueAt <= nowMs) due++
+            val isNew = c.status == CardStatus.NEW
+            val isDue = !isNew && (c.dueAt != null && c.dueAt <= nowMs)
+            if (isNew) newCount++ else if (isDue) due++
 
             when (c.cramDifficulty) {
                 CramDifficulty.EASY -> easy++
                 CramDifficulty.MODERATE -> moderate++
                 CramDifficulty.DIFFICULT -> difficult++
                 CramDifficulty.NONE -> unassigned++
+            }
+
+            if (c.cardType == CardType.MULTIPLE_CHOICE) {
+                mcqTotal++
+                if (isNew) mcqNew++ else if (isDue) mcqDue++
+                when (c.cramDifficulty) {
+                    CramDifficulty.EASY -> mcqEasy++
+                    CramDifficulty.MODERATE -> mcqModerate++
+                    CramDifficulty.DIFFICULT -> mcqDifficult++
+                    CramDifficulty.NONE -> Unit
+                }
+            } else {
+                fcTotal++
+                if (isNew) fcNew++ else if (isDue) fcDue++
+                when (c.cramDifficulty) {
+                    CramDifficulty.EASY -> fcEasy++
+                    CramDifficulty.MODERATE -> fcModerate++
+                    CramDifficulty.DIFFICULT -> fcDifficult++
+                    CramDifficulty.NONE -> Unit
+                }
             }
         }
 
@@ -511,7 +762,19 @@ object DeckOrganizer {
             easyCount = easy,
             moderateCount = moderate,
             difficultCount = difficult,
-            unassignedCount = unassigned
+            unassignedCount = unassigned,
+            flashcardCount = fcTotal,
+            flashcardDueCards = fcDue,
+            flashcardNewCards = fcNew,
+            flashcardEasyCount = fcEasy,
+            flashcardModerateCount = fcModerate,
+            flashcardDifficultCount = fcDifficult,
+            mcqCount = mcqTotal,
+            mcqDueCards = mcqDue,
+            mcqNewCards = mcqNew,
+            mcqEasyCount = mcqEasy,
+            mcqModerateCount = mcqModerate,
+            mcqDifficultCount = mcqDifficult
         )
     }
 

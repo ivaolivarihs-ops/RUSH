@@ -14,6 +14,11 @@ enum class CardType(val label: String) {
     MULTIPLE_CHOICE("Multiple Choice")
 }
 
+enum class StudyCardFilter(val label: String) {
+    FLASHCARDS("Flashcards"),
+    MCQ("MCQ")
+}
+
 class Converters {
     @TypeConverter fun fromDeckSourceType(v: DeckSourceType): String = v.name
     @TypeConverter fun toDeckSourceType(v: String): DeckSourceType =
