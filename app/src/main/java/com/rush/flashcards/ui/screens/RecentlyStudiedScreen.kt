@@ -14,10 +14,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.draw.clip
 import com.rush.flashcards.data.local.dao.DeckWithStats
 import com.rush.flashcards.data.local.entity.ActivityLogEntity
 import com.rush.flashcards.data.local.entity.ActivityType
 import com.rush.flashcards.ui.components.DeckCard
+import com.rush.flashcards.ui.components.RushModernCard
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -158,9 +160,12 @@ private fun ActivityLogCard(
         ActivityType.BACKUP_SYNCED -> Icons.Filled.CloudDone to "Backup Synced"
     }
 
-    ElevatedCard(
+    val cardShape = RoundedCornerShape(18.dp)
+    RushModernCard(
+        shape = cardShape,
         modifier = Modifier
             .fillMaxWidth()
+            .clip(cardShape)
             .then(if (onOpenDeck != null) Modifier.clickable(onClick = onOpenDeck) else Modifier)
     ) {
         Row(

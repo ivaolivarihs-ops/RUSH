@@ -13,9 +13,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.shape.RoundedCornerShape
 import com.rush.flashcards.data.drive.GoogleDriveBackupCoordinator
 import com.rush.flashcards.data.export.ExportFormat
 import com.rush.flashcards.data.local.dao.DeckWithStats
+import com.rush.flashcards.ui.components.RushModernCard
 
 @Composable
 fun ExportScreen(
@@ -34,7 +36,7 @@ fun ExportScreen(
             .verticalScroll(rememberScrollState())
             .padding(16.dp)
     ) {
-        ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+        RushModernCard(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Format", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 Row(
@@ -63,7 +65,7 @@ fun ExportScreen(
             }
         }
 
-        ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+        RushModernCard(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Scope", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -127,7 +129,8 @@ fun ExportScreen(
                         }
                     },
                     enabled = allDecks.isNotEmpty() && (exportAll || selectedDeckIds.isNotEmpty()),
-                    modifier = Modifier.fillMaxWidth()
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp)
                 ) {
                     Icon(Icons.Filled.Upload, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))

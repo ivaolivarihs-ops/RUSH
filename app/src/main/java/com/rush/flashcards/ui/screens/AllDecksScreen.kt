@@ -16,11 +16,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import com.rush.flashcards.data.local.dao.DeckWithStats
 import com.rush.flashcards.data.local.entity.CardEntity
 import com.rush.flashcards.data.local.entity.CategoryEntity
 import com.rush.flashcards.domain.DeckOrganizer
 import com.rush.flashcards.ui.components.DeckCard
+import com.rush.flashcards.ui.components.RushModernCard
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -96,6 +100,7 @@ fun AllDecksScreen(
     val dateFormatter = remember { SimpleDateFormat("MMM d, yyyy • h:mm a", Locale.getDefault()) }
 
     Scaffold(
+        containerColor = Color.Transparent,
         floatingActionButton = {
             if (activeTab == AllDecksTab.DECKS && !isMoveModeActive) {
                 FloatingActionButton(onClick = { showCreateDialog = true }) {
@@ -263,9 +268,12 @@ fun AllDecksScreen(
                             val targetDeck = deckMap[deckId]
                             val parentTitle = targetDeck?.parentDeckId?.let { deckMap[it]?.title }
                             val subTitle = targetDeck?.title ?: "Unknown Deck"
-                            ElevatedCard(
+                            val tileShape = RoundedCornerShape(18.dp)
+                            RushModernCard(
+                                shape = tileShape,
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .clip(tileShape)
                                     .clickable {
                                         selectedCardIds = emptySet()
                                         openedRecentDeckId = deckId
@@ -421,9 +429,12 @@ fun AllDecksScreen(
                     ) {
                         items(activeRecentCards, key = { it.id }) { card ->
                             val isSelected = card.id in selectedCardIds
-                            ElevatedCard(
+                            val recentCardShape = RoundedCornerShape(18.dp)
+                            RushModernCard(
+                                shape = recentCardShape,
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .clip(recentCardShape)
                                     .clickable {
                                         selectedCardIds = if (isSelected) selectedCardIds - card.id else selectedCardIds + card.id
                                     }

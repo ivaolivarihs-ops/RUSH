@@ -21,9 +21,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import com.rush.flashcards.data.local.dao.DeckWithStats
 import com.rush.flashcards.data.local.entity.CategoryEntity
 import com.rush.flashcards.ui.components.DeckCard
+import com.rush.flashcards.ui.components.RushModernCard
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -69,6 +73,7 @@ fun CategoriesScreen(
     val isDeckSelectionMode = !isMoveModeActive && selectedCategoryId != null && selectedDeckIds.isNotEmpty()
 
     Scaffold(
+        containerColor = Color.Transparent,
         floatingActionButton = {
             if (!isMoveModeActive) {
                 FloatingActionButton(onClick = { showCreate = true }) {
@@ -187,13 +192,17 @@ fun CategoriesScreen(
                             placeholder = { Text("Search categories...") },
                             leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
                             singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
                     items(visibleCategories, key = { it.id }) { cat ->
-                        ElevatedCard(
+                        val cardShape = RoundedCornerShape(18.dp)
+                        RushModernCard(
+                            shape = cardShape,
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .clip(cardShape)
                                 .combinedClickable(
                                     onClick = { onSelectCategory(cat.id) },
                                     onLongClick = { if (!isMoveModeActive) menuCategoryId = cat.id }

@@ -33,11 +33,11 @@ app/
     │   │       ├── RushViewModel.kt          # Central AndroidViewModel exposing StateFlows, Undo/Redo & UI actions
     │   │       ├── navigation/RushRoutes.kt  # Route constants & argument builders (including ?cardType= filter)
     │   │       ├── screens/                  # 14 Compose screens (Home, DeckDetail, Reviewer with MCQ UI, Import, etc.)
-    │   │       ├── components/               # CardEditorDialog, DeckCard, RushIcons, InteractiveMoveBar, LightweightDestinationPicker, etc.
+    │   │       ├── components/               # CardEditorDialog, DeckCard, RushSurface (RushBrandIcon/RushAmbientBackdrop/RushModernCard), RushIcons, InteractiveMoveBar, etc.
     │   │       ├── move/                     # Legacy/unwired Long-ID move UI components
-    │   │       └── theme/                    # Color.kt, Theme.kt (Material 3 light/dark/system + text scale)
-    │   └── res/                      # Launcher mipmaps, ic_rush_logo.png, themes.xml, file_paths.xml
-    └── test/java/com/rush/flashcards/ # 21 JVM unit test files in source tree
+    │   │       └── theme/                    # Color.kt, Theme.kt (7 themes incl. Deep Burgundy, Muted Violet, Dark Glassy Gloss, Light Glossy Pink + RushThemeTokens)
+    │   └── res/                      # Light launcher mipmaps, ic_rush_logo.png, ic_rush_logo_glossy_pink.png, ic_launcher_background.xml, themes.xml, file_paths.xml
+    └── test/java/com/rush/flashcards/ # 22 JVM unit test files in source tree (incl. ThemeTest)
 ```
 *Note:* Root directories `main/`, `test/`, `RUSH/`, `RUSH-Android/`, `RUSH-Flashcards/`, `rush_manual_move_feature/`, `rush_move_mode_system/`, root `AnalyticsEngine.kt`, `rush_move_mode.patch`, and `.zip` archives are historical snapshots/artifacts not included in Gradle compilation. *(Note: Implementation details below reflect static code inspection; build/test execution was not run in this environment.)*
 
@@ -82,7 +82,7 @@ Database file: `rush_flashcards.db`. Type converters in `Converters.kt` map enum
   - `create` (`CreateScreen`): New deck/subdeck creation flow.
   - `export` (`ExportScreen`): Multi-deck export to `.apkg`, `.apkj`, CSV, TSV, or TXT.
   - `trash` (`TrashScreen`): Soft-deleted decks, cards, and categories with restore/permanent delete.
-  - `settings` (`SettingsScreen`): Theme, text scale, study timer, FSRS scheduling parameters, and Google Drive backup/sync controls.
+  - `settings` (`SettingsScreen`): Dynamic-icon Theme Gallery (7 themes including Deep Burgundy / Rose, Muted Violet / Dark Purple, Dark Glassy Gloss, Light Glossy Pink), live preview card, text scale, study timer, FSRS scheduling parameters, and Google Drive backup/sync controls.
 - **Contextual / Parameterized Routes:**
   - `search` (`SearchScreen`): Global search across decks and cards.
   - `deck/{deckId}` (`DeckDetailScreen`): Deck header, subdeck list, paginated card list (`activeDeckCards`), two-step `StudyFormatSelector` (`Flashcards` vs `Multiple Choice` using `RushIcons` and `DeckModeStats`) paired with `Recall` / `Cram` mode launchers, `CardEditorDialog`, front/back swap, and move mode triggers.

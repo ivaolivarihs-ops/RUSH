@@ -25,6 +25,7 @@ import com.rush.flashcards.ui.QuizletBatchItemStatus
 import com.rush.flashcards.ui.QuizletBulkImportState
 import com.rush.flashcards.ui.QuizletFolderImportState
 import com.rush.flashcards.ui.components.QuizletWebViewDialog
+import com.rush.flashcards.ui.components.RushModernCard
 
 private enum class ImportTab(val label: String) {
     QUIZLET("Quizlet"),
@@ -139,7 +140,7 @@ fun ImportScreen(
 
         when (selectedTab) {
             ImportTab.QUIZLET -> {
-                ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                RushModernCard(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -269,7 +270,7 @@ fun ImportScreen(
                 }
 
                 if (quizletMode == QuizletMode.FOLDER && quizletFolderState.sets.isNotEmpty()) {
-                    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                    RushModernCard(modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Text(
                                 "Folder Preview (${quizletFolderState.sets.size} sets)",
@@ -360,7 +361,7 @@ fun ImportScreen(
                     val authCount = quizletFolderState.results.count { it.status == QuizletBatchItemStatus.AUTH_REQUIRED }
                     val failCount = quizletFolderState.results.count { it.status == QuizletBatchItemStatus.FAILED }
                     val dupCount = quizletFolderState.results.count { it.status == QuizletBatchItemStatus.SKIPPED_DUPLICATE }
-                    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                    RushModernCard(modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("Folder Import Results", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                             Text(
@@ -419,7 +420,7 @@ fun ImportScreen(
                 }
 
                 if (quizletMode == QuizletMode.BULK && quizletBulkState.drafts.isNotEmpty()) {
-                    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                    RushModernCard(modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Text(
                                 "Validated Sets (${quizletBulkState.drafts.size})",
@@ -538,7 +539,7 @@ fun ImportScreen(
                     val failCount = quizletBulkState.results.count { it.status == QuizletBatchItemStatus.FAILED }
                     val dupCount = quizletBulkState.results.count { it.status == QuizletBatchItemStatus.SKIPPED_DUPLICATE }
 
-                    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                    RushModernCard(modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("Import Results", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                             Text(
@@ -591,7 +592,7 @@ fun ImportScreen(
             }
 
             ImportTab.FILE -> {
-                ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                RushModernCard(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text("Import File", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         Text(
@@ -619,7 +620,7 @@ fun ImportScreen(
             }
 
             ImportTab.TEXT -> {
-                ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                RushModernCard(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text("Bulk Paste", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         OutlinedTextField(
@@ -647,7 +648,7 @@ fun ImportScreen(
         }
 
         if (bulkParseResult != null && (selectedTab == ImportTab.FILE || selectedTab == ImportTab.TEXT)) {
-            ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+            RushModernCard(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(
                         horizontalArrangement = Arrangement.SpaceBetween,

@@ -9,8 +9,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import com.rush.flashcards.data.repository.GlobalSearchResults
 import com.rush.flashcards.ui.components.DeckCard
+import com.rush.flashcards.ui.components.RushModernCard
 
 @Composable
 fun SearchScreen(
@@ -30,6 +33,7 @@ fun SearchScreen(
             onValueChange = onQueryChange,
             label = { Text("Search decks, categories, questions, answers...") },
             singleLine = true,
+            shape = RoundedCornerShape(14.dp),
             modifier = Modifier.fillMaxWidth()
         )
         Spacer(Modifier.height(12.dp))
@@ -58,8 +62,13 @@ fun SearchScreen(
             if (results.cards.isNotEmpty()) {
                 item { Text("Flashcards", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold) }
                 items(results.cards, key = { "scard_${it.card.id}" }) { hit ->
-                    ElevatedCard(
-                        modifier = Modifier.fillMaxWidth().clickable { onOpenDeck(hit.card.deckId) }
+                    val hitShape = RoundedCornerShape(18.dp)
+                    RushModernCard(
+                        shape = hitShape,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(hitShape)
+                            .clickable { onOpenDeck(hit.card.deckId) }
                     ) {
                         Column(modifier = Modifier.padding(12.dp)) {
                             Text(hit.card.front, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)

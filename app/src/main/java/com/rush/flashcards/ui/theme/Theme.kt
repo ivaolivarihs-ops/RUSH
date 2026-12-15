@@ -1,26 +1,68 @@
 package com.rush.flashcards.ui.theme
 
 import android.app.Activity
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.SideEffect
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.unit.Density
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
+
+enum class RushIconStyle {
+    LIGHT_APRICOT,
+    LIGHT_PLATINUM,
+    LIGHT_BURGUNDY,
+    LIGHT_NEUTRAL,
+    DARK_GLASS_GLOSSY,
+    LIGHT_PINK_GLOSSY
+}
+
+@Immutable
+data class RushThemeTokens(
+    val theme: RushAppTheme,
+    val isDark: Boolean,
+    val isGlossy: Boolean,
+    val iconStyle: RushIconStyle,
+    val backdropGradient: List<Color>,
+    val surfaceTop: Color,
+    val surfaceBottom: Color,
+    val borderTop: Color,
+    val borderBottom: Color,
+    val sheenColor: Color,
+    val topBarContainer: Color,
+    val drawerContainer: Color
+)
+
+val LocalRushThemeTokens = staticCompositionLocalOf {
+    tokensFor(RushAppTheme.DARK_GLASSY_GLOSS)
+}
 
 enum class RushAppTheme(
     val key: String,
     val displayName: String,
     val subtitle: String,
     val isDark: Boolean,
+    val isGlossy: Boolean,
+    val iconStyle: RushIconStyle,
     val paletteSwatches: List<Pair<String, Color>>
 ) {
     SOFT_APRICOT(
@@ -28,6 +70,8 @@ enum class RushAppTheme(
         displayName = "Soft Apricot",
         subtitle = "Warm, romantic soft pink aesthetic",
         isDark = false,
+        isGlossy = false,
+        iconStyle = RushIconStyle.LIGHT_APRICOT,
         paletteSwatches = listOf(
             "Soft Apricot" to SoftApricot,
             "Cotton Candy" to CottonCandy,
@@ -36,21 +80,63 @@ enum class RushAppTheme(
             "Crimson Violet" to CrimsonViolet
         )
     ),
+    LIGHT_GLOSSY_PINK(
+        key = "light_glossy_pink",
+        displayName = "Light Glossy Pink",
+        subtitle = "Warm apricot-inspired pearl glass finish",
+        isDark = false,
+        isGlossy = true,
+        iconStyle = RushIconStyle.LIGHT_PINK_GLOSSY,
+        paletteSwatches = listOf(
+            "Warm Cream" to GlossyApricotBg,
+            "Soft Apricot" to SoftApricot,
+            "Glossy Rose" to GlossyPinkRose,
+            "Cherry Coral" to GlossyPinkCoral,
+            "Blush Glow" to GlossyApricotBlush
+        )
+    ),
     PLATINUM_SLATE(
         key = "platinum_slate",
         displayName = "Platinum & Slate",
         subtitle = "Clean, neutral modern grey aesthetic",
         isDark = false,
+        isGlossy = false,
+        iconStyle = RushIconStyle.LIGHT_PLATINUM,
         paletteSwatches = listOf(
             "Bright Snow" to BrightSnow,
             "Platinum" to Platinum,
             "Alabaster Grey" to AlabasterGrey,
-            "Pale Slate" to PaleSlate,
             "Silver Slate" to SilverSlate,
-            "Slate Grey" to SlateGrey,
-            "Iron Grey" to IronGrey,
             "Gunmetal" to Gunmetal,
             "Shadow Grey" to ShadowGrey
+        )
+    ),
+    DEEP_BURGUNDY(
+        key = "deep_burgundy",
+        displayName = "Deep Burgundy / Rose",
+        subtitle = "Rich wine surfaces with luminous rose highlights",
+        isDark = true,
+        isGlossy = false,
+        iconStyle = RushIconStyle.LIGHT_BURGUNDY,
+        paletteSwatches = listOf(
+            "Deep Burgundy" to DeepBurgundy,
+            "Dark Wine" to DarkWine,
+            "Rose" to BurgundyRose,
+            "Light Pink" to BurgundyLightPink
+        )
+    ),
+    MUTED_VIOLET(
+        key = "muted_violet",
+        displayName = "Muted Violet / Dark Purple",
+        subtitle = "Velvety twilight purple with balanced contrast",
+        isDark = true,
+        isGlossy = false,
+        iconStyle = RushIconStyle.LIGHT_NEUTRAL,
+        paletteSwatches = listOf(
+            "Muted Violet" to MutedViolet,
+            "Deep Purple" to DeepPurple,
+            "Dark Purple" to DarkPurple,
+            "Almost Black Purple" to AlmostBlackPurple
         )
     ),
     DARK_AMETHYST(
@@ -58,15 +144,30 @@ enum class RushAppTheme(
         displayName = "Dark Amethyst",
         subtitle = "Luxurious deep purple aesthetic",
         isDark = true,
+        isGlossy = false,
+        iconStyle = RushIconStyle.LIGHT_NEUTRAL,
         paletteSwatches = listOf(
             "Dark Amethyst" to DarkAmethyst,
             "Deep Amethyst" to DeepAmethyst,
             "Indigo Ink" to IndigoInk,
-            "Indigo Velvet" to IndigoVelvet,
             "Royal Violet" to RoyalViolet,
-            "Lavender Purple" to LavenderPurple,
             "Magic Lilac" to MagicLilac,
             "Mauve" to Mauve
+        )
+    ),
+    DARK_GLASSY_GLOSS(
+        key = "dark_glassy_gloss",
+        displayName = "Dark Glassy Gloss",
+        subtitle = "Translucent obsidian glass with subtle reflections",
+        isDark = true,
+        isGlossy = true,
+        iconStyle = RushIconStyle.DARK_GLASS_GLOSSY,
+        paletteSwatches = listOf(
+            "Obsidian Base" to ObsidianGlassBg,
+            "Smoked Glass" to ObsidianGlassSurface,
+            "Steel Glass" to ObsidianGlassRaised,
+            "Ice Highlight" to ObsidianIceAccent,
+            "Silver Frost" to ObsidianSilver
         )
     );
 
@@ -74,9 +175,13 @@ enum class RushAppTheme(
         fun fromKey(key: String, systemDark: Boolean): RushAppTheme {
             return when (key) {
                 SOFT_APRICOT.key -> SOFT_APRICOT
+                LIGHT_GLOSSY_PINK.key -> LIGHT_GLOSSY_PINK
                 PLATINUM_SLATE.key, "light" -> PLATINUM_SLATE
+                DEEP_BURGUNDY.key -> DEEP_BURGUNDY
+                MUTED_VIOLET.key -> MUTED_VIOLET
                 DARK_AMETHYST.key, "dark" -> DARK_AMETHYST
-                else -> if (systemDark) DARK_AMETHYST else PLATINUM_SLATE
+                DARK_GLASSY_GLOSS.key -> DARK_GLASSY_GLOSS
+                else -> if (systemDark) DARK_GLASSY_GLOSS else SOFT_APRICOT
             }
         }
     }
@@ -108,6 +213,32 @@ private val SoftApricotColorScheme = lightColorScheme(
     outlineVariant = Color(0xFFF0C3B4)
 )
 
+private val LightGlossyPinkColorScheme = lightColorScheme(
+    primary = GlossyPinkCoral,
+    onPrimary = Color.White,
+    primaryContainer = Color(0xFFFFC7D4),
+    onPrimaryContainer = CrimsonViolet,
+    secondary = GlossyPinkRose,
+    onSecondary = Color.White,
+    secondaryContainer = GlossyPeachTint,
+    onSecondaryContainer = CrimsonViolet,
+    tertiary = CherryRose,
+    onTertiary = Color.White,
+    background = GlossyApricotBg,
+    onBackground = CrimsonViolet,
+    surface = Color(0xFFFFFBF8),
+    onSurface = CrimsonViolet,
+    surfaceVariant = Color(0xFFFDE3D8),
+    onSurfaceVariant = Color(0xFF732341),
+    surfaceContainerLowest = Color.White,
+    surfaceContainerLow = Color(0xFFFFF7F2),
+    surfaceContainer = Color(0xFFFFEBE2),
+    surfaceContainerHigh = Color(0xFFFCDCD0),
+    surfaceContainerHighest = Color(0xFFF8CDC0),
+    outline = Color(0xFFE38CA1),
+    outlineVariant = Color(0xFFF5C9D1)
+)
+
 private val PlatinumSlateColorScheme = lightColorScheme(
     primary = Gunmetal,
     onPrimary = BrightSnow,
@@ -132,6 +263,58 @@ private val PlatinumSlateColorScheme = lightColorScheme(
     surfaceContainerHighest = PaleSlate,
     outline = SilverSlate,
     outlineVariant = PaleSlate
+)
+
+private val DeepBurgundyColorScheme = darkColorScheme(
+    primary = BurgundyLightPink,
+    onPrimary = DeepBurgundy,
+    primaryContainer = BurgundyRose,
+    onPrimaryContainer = Color(0xFFFFF2F7),
+    secondary = BurgundyRose,
+    onSecondary = Color.White,
+    secondaryContainer = DarkWine,
+    onSecondaryContainer = BurgundyLightPink,
+    tertiary = Color(0xFFF6B4CD),
+    onTertiary = DeepBurgundy,
+    background = DeepBurgundy,
+    onBackground = Color(0xFFFFEDF3),
+    surface = DarkWine,
+    onSurface = Color(0xFFFFEDF3),
+    surfaceVariant = Color(0xFF530824),
+    onSurfaceVariant = Color(0xFFF5C1D4),
+    surfaceContainerLowest = Color(0xFF280311),
+    surfaceContainerLow = DeepBurgundy,
+    surfaceContainer = Color(0xFF510924),
+    surfaceContainerHigh = DarkWine,
+    surfaceContainerHighest = Color(0xFF7D163D),
+    outline = BurgundyRose,
+    outlineVariant = Color(0xFF832247)
+)
+
+private val MutedVioletColorScheme = darkColorScheme(
+    primary = MutedVioletHighlight,
+    onPrimary = AlmostBlackPurple,
+    primaryContainer = MutedViolet,
+    onPrimaryContainer = Color.White,
+    secondary = MutedViolet,
+    onSecondary = Color.White,
+    secondaryContainer = DeepPurple,
+    onSecondaryContainer = Color(0xFFEBE6F7),
+    tertiary = Color(0xFFC5BCE5),
+    onTertiary = AlmostBlackPurple,
+    background = AlmostBlackPurple,
+    onBackground = Color(0xFFF3F0FA),
+    surface = DarkPurple,
+    onSurface = Color(0xFFF3F0FA),
+    surfaceVariant = DeepPurple,
+    onSurfaceVariant = Color(0xFFD5CEE8),
+    surfaceContainerLowest = Color(0xFF110D1D),
+    surfaceContainerLow = AlmostBlackPurple,
+    surfaceContainer = Color(0xFF292140),
+    surfaceContainerHigh = DarkPurple,
+    surfaceContainerHighest = DeepPurple,
+    outline = MutedViolet,
+    outlineVariant = DeepPurple
 )
 
 private val DarkAmethystColorScheme = darkColorScheme(
@@ -160,23 +343,210 @@ private val DarkAmethystColorScheme = darkColorScheme(
     outlineVariant = IndigoVelvet
 )
 
+private val DarkGlassyGlossColorScheme = darkColorScheme(
+    primary = ObsidianIceAccent,
+    onPrimary = Color(0xFF071529),
+    primaryContainer = Color(0xFF1F3352),
+    onPrimaryContainer = Color(0xFFE2EEFF),
+    secondary = ObsidianSilver,
+    onSecondary = Color(0xFF0F172A),
+    secondaryContainer = Color(0xFF222E44),
+    onSecondaryContainer = Color(0xFFE8EEF8),
+    tertiary = ObsidianFrostCyan,
+    onTertiary = Color(0xFF06202A),
+    background = ObsidianGlassBg,
+    onBackground = Color(0xFFF3F6FC),
+    surface = ObsidianGlassSurface,
+    onSurface = Color(0xFFF3F6FC),
+    surfaceVariant = ObsidianGlassRaised,
+    onSurfaceVariant = Color(0xFFC2CEE0),
+    surfaceContainerLowest = Color(0xFF060910),
+    surfaceContainerLow = Color(0xFF0D131F),
+    surfaceContainer = Color(0xFF151E2E),
+    surfaceContainerHigh = ObsidianGlassRaised,
+    surfaceContainerHighest = Color(0xFF28364F),
+    outline = Color(0xFF4C5F7D),
+    outlineVariant = Color(0xFF2B3952)
+)
+
 fun colorSchemeFor(theme: RushAppTheme): ColorScheme {
     return when (theme) {
         RushAppTheme.SOFT_APRICOT -> SoftApricotColorScheme
+        RushAppTheme.LIGHT_GLOSSY_PINK -> LightGlossyPinkColorScheme
         RushAppTheme.PLATINUM_SLATE -> PlatinumSlateColorScheme
+        RushAppTheme.DEEP_BURGUNDY -> DeepBurgundyColorScheme
+        RushAppTheme.MUTED_VIOLET -> MutedVioletColorScheme
         RushAppTheme.DARK_AMETHYST -> DarkAmethystColorScheme
+        RushAppTheme.DARK_GLASSY_GLOSS -> DarkGlassyGlossColorScheme
     }
 }
 
+fun tokensFor(theme: RushAppTheme): RushThemeTokens {
+    return when (theme) {
+        RushAppTheme.SOFT_APRICOT -> RushThemeTokens(
+            theme = theme,
+            isDark = false,
+            isGlossy = false,
+            iconStyle = theme.iconStyle,
+            backdropGradient = listOf(SoftApricotBg, Color(0xFFFFEFE6), Color(0xFFFFF8F4)),
+            surfaceTop = Color.White,
+            surfaceBottom = Color(0xFFFFF8F4),
+            borderTop = Color(0xFFF0C3B4),
+            borderBottom = Color(0xFFE8B5A5),
+            sheenColor = Color.Transparent,
+            topBarContainer = SoftApricotBg.copy(alpha = 0.94f),
+            drawerContainer = Color(0xFFFFFAF7)
+        )
+        RushAppTheme.LIGHT_GLOSSY_PINK -> RushThemeTokens(
+            theme = theme,
+            isDark = false,
+            isGlossy = true,
+            iconStyle = theme.iconStyle,
+            backdropGradient = listOf(Color(0xFFFFFAF7), Color(0xFFFFECE3), Color(0xFFFFDFE8)),
+            surfaceTop = Color(0xEDFFFFFF),
+            surfaceBottom = Color(0xD9FFEBE6),
+            borderTop = Color(0xFAFFFFFF),
+            borderBottom = Color(0x99F2B2C2),
+            sheenColor = Color(0x58FFFFFF),
+            topBarContainer = Color(0xDEFFF6F2),
+            drawerContainer = Color(0xF5FFF8F4)
+        )
+        RushAppTheme.PLATINUM_SLATE -> RushThemeTokens(
+            theme = theme,
+            isDark = false,
+            isGlossy = false,
+            iconStyle = theme.iconStyle,
+            backdropGradient = listOf(BrightSnow, Platinum.copy(alpha = 0.65f), BrightSnow),
+            surfaceTop = Color.White,
+            surfaceBottom = Color(0xFFFAFBFD),
+            borderTop = PaleSlate,
+            borderBottom = SilverSlate.copy(alpha = 0.6f),
+            sheenColor = Color.Transparent,
+            topBarContainer = BrightSnow.copy(alpha = 0.94f),
+            drawerContainer = Color.White
+        )
+        RushAppTheme.DEEP_BURGUNDY -> RushThemeTokens(
+            theme = theme,
+            isDark = true,
+            isGlossy = false,
+            iconStyle = theme.iconStyle,
+            backdropGradient = listOf(Color(0xFF280311), DeepBurgundy, Color(0xFF4B0922)),
+            surfaceTop = Color(0xFF6B0F32),
+            surfaceBottom = DarkWine,
+            borderTop = BurgundyLightPink.copy(alpha = 0.30f),
+            borderBottom = BurgundyRose.copy(alpha = 0.45f),
+            sheenColor = Color.Transparent,
+            topBarContainer = DeepBurgundy.copy(alpha = 0.94f),
+            drawerContainer = Color(0xFF2F0415)
+        )
+        RushAppTheme.MUTED_VIOLET -> RushThemeTokens(
+            theme = theme,
+            isDark = true,
+            isGlossy = false,
+            iconStyle = theme.iconStyle,
+            backdropGradient = listOf(Color(0xFF110D1D), AlmostBlackPurple, Color(0xFF251E3B)),
+            surfaceTop = Color(0xFF413761),
+            surfaceBottom = DarkPurple,
+            borderTop = MutedVioletHighlight.copy(alpha = 0.32f),
+            borderBottom = MutedViolet.copy(alpha = 0.45f),
+            sheenColor = Color.Transparent,
+            topBarContainer = AlmostBlackPurple.copy(alpha = 0.94f),
+            drawerContainer = Color(0xFF1D1631)
+        )
+        RushAppTheme.DARK_AMETHYST -> RushThemeTokens(
+            theme = theme,
+            isDark = true,
+            isGlossy = false,
+            iconStyle = theme.iconStyle,
+            backdropGradient = listOf(Color(0xFF0A001A), DarkAmethyst, Color(0xFF1A0034)),
+            surfaceTop = Color(0xFF2C0352),
+            surfaceBottom = DeepAmethyst,
+            borderTop = MagicLilac.copy(alpha = 0.28f),
+            borderBottom = RoyalViolet.copy(alpha = 0.45f),
+            sheenColor = Color.Transparent,
+            topBarContainer = DarkAmethyst.copy(alpha = 0.94f),
+            drawerContainer = Color(0xFF160130)
+        )
+        RushAppTheme.DARK_GLASSY_GLOSS -> RushThemeTokens(
+            theme = theme,
+            isDark = true,
+            isGlossy = true,
+            iconStyle = theme.iconStyle,
+            backdropGradient = listOf(Color(0xFF060911), Color(0xFF10192A), Color(0xFF0B111E)),
+            surfaceTop = Color(0xCC243149),
+            surfaceBottom = Color(0xB8111827),
+            borderTop = Color(0x5CE2EEFF),
+            borderBottom = Color(0x1EFFFFFF),
+            sheenColor = Color(0x22FFFFFF),
+            topBarContainer = Color(0xCC0D1320),
+            drawerContainer = Color(0xF00E1524)
+        )
+    }
+}
+
+private val RushShapes = Shapes(
+    extraSmall = RoundedCornerShape(10.dp),
+    small = RoundedCornerShape(12.dp),
+    medium = RoundedCornerShape(18.dp),
+    large = RoundedCornerShape(22.dp),
+    extraLarge = RoundedCornerShape(28.dp)
+)
+
+private val RushTypography = Typography(
+    headlineSmall = TextStyle(
+        fontWeight = FontWeight.Bold,
+        fontSize = 24.sp,
+        lineHeight = 30.sp,
+        letterSpacing = (-0.3).sp
+    ),
+    titleLarge = TextStyle(
+        fontWeight = FontWeight.Bold,
+        fontSize = 21.sp,
+        lineHeight = 27.sp,
+        letterSpacing = (-0.2).sp
+    ),
+    titleMedium = TextStyle(
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 16.sp,
+        lineHeight = 22.sp
+    ),
+    titleSmall = TextStyle(
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 14.sp,
+        lineHeight = 20.sp
+    ),
+    labelLarge = TextStyle(
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 14.sp,
+        lineHeight = 20.sp
+    )
+)
+
 @Composable
 fun RushTheme(
-    themeMode: String = RushAppTheme.DARK_AMETHYST.key,
+    themeMode: String = RushAppTheme.DARK_GLASSY_GLOSS.key,
     textScale: Float = 1.0f,
     content: @Composable () -> Unit
 ) {
     val systemDark = isSystemInDarkTheme()
     val resolvedTheme = RushAppTheme.fromKey(themeMode, systemDark)
-    val colorScheme = colorSchemeFor(resolvedTheme)
+    val targetScheme = colorSchemeFor(resolvedTheme)
+    val tokens = tokensFor(resolvedTheme)
+
+    val animSpec = tween<Color>(durationMillis = 260)
+    val animatedBg by animateColorAsState(targetScheme.background, animSpec, label = "bg")
+    val animatedSurface by animateColorAsState(targetScheme.surface, animSpec, label = "surface")
+    val animatedPrimary by animateColorAsState(targetScheme.primary, animSpec, label = "primary")
+    val animatedOnBg by animateColorAsState(targetScheme.onBackground, animSpec, label = "onBg")
+    val animatedOnSurface by animateColorAsState(targetScheme.onSurface, animSpec, label = "onSurface")
+
+    val colorScheme = targetScheme.copy(
+        background = animatedBg,
+        surface = animatedSurface,
+        primary = animatedPrimary,
+        onBackground = animatedOnBg,
+        onSurface = animatedOnSurface
+    )
 
     val view = LocalView.current
     if (!view.isInEditMode) {
@@ -191,6 +561,7 @@ fun RushTheme(
     val currentDensity = LocalDensity.current
     val clampedScale = textScale.coerceIn(0.80f, 1.40f)
     CompositionLocalProvider(
+        LocalRushThemeTokens provides tokens,
         LocalDensity provides Density(
             density = currentDensity.density,
             fontScale = currentDensity.fontScale * clampedScale
@@ -198,7 +569,8 @@ fun RushTheme(
     ) {
         MaterialTheme(
             colorScheme = colorScheme,
-            typography = Typography(),
+            shapes = RushShapes,
+            typography = RushTypography,
             content = content
         )
     }

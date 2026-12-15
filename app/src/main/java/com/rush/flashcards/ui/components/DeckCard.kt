@@ -16,6 +16,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -40,20 +41,19 @@ fun DeckCard(
 ) {
     val progress = DeckOrganizer.completionPercent(item.totalCards, item.knownCards)
     var menuExpanded by remember { mutableStateOf(false) }
+    val cardShape = RoundedCornerShape(18.dp)
 
-    ElevatedCard(
-        colors = CardDefaults.elevatedCardColors(
-            containerColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-            else MaterialTheme.colorScheme.surface
-        ),
+    RushModernCard(
+        shape = cardShape,
         modifier = modifier
             .fillMaxWidth()
             .alpha(if (isMoveBlocked) 0.45f else 1f)
             .then(
                 if (isSelected) {
-                    Modifier.border(1.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(12.dp))
+                    Modifier.border(2.dp, MaterialTheme.colorScheme.primary, cardShape)
                 } else Modifier
             )
+            .clip(cardShape)
             .combinedClickable(
                 enabled = !isMoveBlocked,
                 onClick = {
@@ -217,20 +217,19 @@ fun MainDeckGridTile(
 ) {
     val progress = DeckOrganizer.completionPercent(item.totalCards, item.knownCards)
     var menuExpanded by remember { mutableStateOf(false) }
+    val tileShape = RoundedCornerShape(18.dp)
 
-    ElevatedCard(
-        colors = CardDefaults.elevatedCardColors(
-            containerColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-            else MaterialTheme.colorScheme.surface
-        ),
+    RushModernCard(
+        shape = tileShape,
         modifier = modifier
             .heightIn(min = 128.dp)
             .alpha(if (isMoveBlocked) 0.45f else 1f)
             .then(
                 if (isSelected) {
-                    Modifier.border(1.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(12.dp))
+                    Modifier.border(2.dp, MaterialTheme.colorScheme.primary, tileShape)
                 } else Modifier
             )
+            .clip(tileShape)
             .combinedClickable(
                 enabled = !isMoveBlocked,
                 onClick = {

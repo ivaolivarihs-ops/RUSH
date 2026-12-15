@@ -11,6 +11,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -28,6 +29,7 @@ import com.rush.flashcards.data.local.dao.DeckWithStats
 import com.rush.flashcards.data.local.entity.DeckEntity
 import com.rush.flashcards.domain.DeckOrganizer
 import com.rush.flashcards.ui.components.MainDeckGridTile
+import com.rush.flashcards.ui.components.RushModernCard
 import com.rush.flashcards.ui.components.StudyHeatmap
 import java.time.LocalDate
 
@@ -126,7 +128,7 @@ fun HomeScreen(
 
         if (favoriteDecks.isNotEmpty()) {
             item {
-                ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                RushModernCard(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -169,18 +171,31 @@ fun HomeScreen(
         }
 
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                Button(onClick = onNavigateImport, modifier = Modifier.weight(1f)) {
+            val actionShape = RoundedCornerShape(14.dp)
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                Button(
+                    onClick = onNavigateImport,
+                    shape = actionShape,
+                    modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                ) {
                     Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(4.dp))
                     Text("Import")
                 }
-                FilledTonalButton(onClick = onNavigateCreate, modifier = Modifier.weight(1f)) {
+                FilledTonalButton(
+                    onClick = onNavigateCreate,
+                    shape = actionShape,
+                    modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                ) {
                     Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(4.dp))
                     Text("Create")
                 }
-                OutlinedButton(onClick = onNavigateExport, modifier = Modifier.weight(1f)) {
+                OutlinedButton(
+                    onClick = onNavigateExport,
+                    shape = actionShape,
+                    modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                ) {
                     Icon(Icons.Filled.Upload, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(4.dp))
                     Text("Export")
@@ -200,7 +215,7 @@ fun HomeScreen(
 
         if (topLevelDecks.isEmpty()) {
             item {
-                Card(modifier = Modifier.fillMaxWidth()) {
+                RushModernCard(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(20.dp)) {
                         Text("No decks yet", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     }

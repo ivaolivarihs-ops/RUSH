@@ -12,9 +12,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.shape.RoundedCornerShape
 import com.rush.flashcards.data.local.dao.DeckWithStats
 import com.rush.flashcards.data.local.entity.CategoryEntity
 import com.rush.flashcards.domain.DeckOrganizer
+import com.rush.flashcards.ui.components.RushModernCard
 
 @Composable
 fun CreateScreen(
@@ -40,7 +42,7 @@ fun CreateScreen(
             .verticalScroll(rememberScrollState())
             .padding(16.dp)
     ) {
-        ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+        RushModernCard(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("New Deck", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -138,7 +140,8 @@ fun CreateScreen(
                         deckDesc = ""
                     },
                     enabled = deckTitle.isNotBlank(),
-                    modifier = Modifier.fillMaxWidth()
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp)
                 ) {
                     Icon(Icons.Filled.AddCircleOutline, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))

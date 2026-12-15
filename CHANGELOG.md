@@ -12,6 +12,22 @@ Use the following structure when recording future updates:
 
 ---
 
+## [2026-12-15] — Themes, Light & Glossy App Icons, and UI Modernization
+- **Summary:** Replaced all violet app launcher icons with the light RUSH icon (`ic_rush_logo.png`, `ic_launcher_background.xml`, and `mipmap-*` densities), added `ic_rush_logo_glossy_pink.png` for Light Glossy Pink and obsidian glass badge styling for Dark Glassy Gloss, introduced dynamic theme-matched `RushBrandIcon` across the Theme Gallery, navigation drawer, and Home bar (with zero violet icons), added 4 new themes (`Deep Burgundy / Rose`, `Muted Violet / Dark Purple`, `Dark Glassy Gloss`, `Light Glossy Pink`) alongside existing themes with smooth color transitions, and modernized cards, transparent screen `Scaffold`s, backdrops, and rounded shapes across the app using `RushAmbientBackdrop` and `RushModernCard`.
+- **Affected Files:**
+  - `app/src/main/java/com/rush/flashcards/ui/theme/Color.kt`, `Theme.kt`
+  - `app/src/main/java/com/rush/flashcards/ui/components/RushSurface.kt`, `DeckCard.kt`
+  - `app/src/main/java/com/rush/flashcards/MainActivity.kt`
+  - `app/src/main/java/com/rush/flashcards/ui/screens/{HomeScreen,SettingsScreen,DeckDetailScreen,ReviewerScreen,AllDecksScreen,CategoriesScreen,CreateScreen,ExportScreen,ImportScreen,RecentlyStudiedScreen,SearchScreen,TrashScreen}.kt`
+  - `app/src/main/res/drawable/{ic_rush_logo.png,ic_rush_logo_glossy_pink.png,ic_launcher_background.xml}`
+  - `app/src/main/res/mipmap-{mdpi,hdpi,xhdpi,xxhdpi,xxxhdpi}/{ic_launcher,ic_launcher_round,ic_launcher_foreground}.png`
+  - `app/src/test/java/com/rush/flashcards/ThemeTest.kt`
+  - `ARCHITECTURE.md`, `FEATURE_STATUS.md`, `CHANGELOG.md`
+- **Database / Migration Impact:** None (`RushDatabase` remains at `version = 9`).
+- **Verification:** Static source inspection across all modified Kotlin/XML files and visual inspection of generated PNG icon assets completed; **no Gradle build or unit test execution was run** in this environment.
+
+---
+
 ## [2026-12-15] — RUSH Statistics Targeted Upgrade (Coverage, Frequency & Battery-Health Grid Cards)
 - **Summary:** Upgraded `AnalyticsEngine` and `LearningHistoryScreen` while keeping `StudyHeatmap`, `Learning Progress`, `Recommended to Review`, and `Categorical Learning Progress` completely untouched. Added zero-activity deck retention, explicit `availableCards`/`attemptedCards`/`unstudiedCards` tracking across Recall and Cram, separate study coverage (`coveragePercent`) for `Least Reviewed Major Decks` / `Least Reviewed Subdecks`, peer-normalized study frequency (`activityPercent`) for `Most Repeated Major Decks` / `Most Repeated Subdecks`, minimum Recall attempt threshold (`MIN_REVIEWS_FOR_PERFORMANCE = 3`) with `INSUFFICIENT_DATA`/`UNSTUDIED` categories so low-attempt or unstudied decks are never misclassified as strong or weak, and responsive battery-health rounded card grids displaying short `deck.title` names with direct navigation to `deck.id`.
 - **Affected Files:**

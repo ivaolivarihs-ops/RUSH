@@ -9,8 +9,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Redo
 import androidx.compose.material.icons.automirrored.rounded.Undo
@@ -19,7 +19,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -50,8 +50,11 @@ import com.rush.flashcards.ui.RushViewModel
 import com.rush.flashcards.ui.components.InteractiveMoveBottomBar
 import com.rush.flashcards.ui.components.InteractiveMoveTopBanner
 import com.rush.flashcards.ui.components.QuickJumpDeckSheet
+import com.rush.flashcards.ui.components.RushAmbientBackdrop
+import com.rush.flashcards.ui.components.RushBrandIcon
 import com.rush.flashcards.ui.navigation.RushRoutes
 import com.rush.flashcards.ui.screens.*
+import com.rush.flashcards.ui.theme.LocalRushThemeTokens
 import com.rush.flashcards.ui.theme.RushTheme
 import kotlinx.coroutines.launch
 
@@ -63,7 +66,11 @@ class MainActivity : ComponentActivity() {
             val vm: RushViewModel = viewModel()
             val themeMode by vm.themeMode.collectAsState()
             val textScale by vm.textScale.collectAsState()
-            RushTheme(themeMode = themeMode, textScale = textScale) { RushAppShell(vm) }
+            RushTheme(themeMode = themeMode, textScale = textScale) {
+                RushAmbientBackdrop {
+                    RushAppShell(vm)
+                }
+            }
         }
     }
 }
@@ -220,26 +227,49 @@ fun RushAppShell(vm: RushViewModel) {
         vm.cancelMoveSession()
     }
 
+    val themeTokens = LocalRushThemeTokens.current
+
     ModalNavigationDrawer(
         drawerState = drawerState,
         drawerContent = {
-            ModalDrawerSheet {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(16.dp)) {
-                    Image(
-                        painter = painterResource(id = R.drawable.ic_rush_logo),
-                        contentDescription = "RUSH Logo",
-                        modifier = Modifier.size(40.dp)
-                    )
+            ModalDrawerSheet(
+                drawerContainerColor = themeTokens.drawerContainer,
+                drawerContentColor = MaterialTheme.colorScheme.onSurface
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 18.dp)
+                ) {
+                    RushBrandIcon(size = 44.dp)
                     Spacer(Modifier.width(12.dp))
-                    Text("RUSH", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    Column {
+                        Text(
+                            "RUSH",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            themeTokens.theme.displayName,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
-                HorizontalDivider()
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
                 Spacer(Modifier.height(8.dp))
                 drawerItems.forEach { (route, label, icon) ->
                     NavigationDrawerItem(
                         icon = { Icon(icon, contentDescription = null) },
                         label = { Text(label) },
                         selected = currentRoute == route,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = NavigationDrawerItemDefaults.colors(
+                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer.copy(
+                                alpha = if (themeTokens.isGlossy) 0.72f else 0.90f
+                            ),
+                            selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            selectedTextColor = MaterialTheme.colorScheme.onPrimaryContainer
+                        ),
                         onClick = {
                             scope.launch { drawerState.close() }
                             navController.navigate(route) { launchSingleTop = true }
@@ -251,15 +281,31 @@ fun RushAppShell(vm: RushViewModel) {
         }
     ) {
         Scaffold(
+            containerColor = Color.Transparent,
             snackbarHost = { SnackbarHost(snackbarHostState) },
             topBar = {
                 Column {
                     TopAppBar(
+                        colors = TopAppBarDefaults.topAppBarColors(
+                            containerColor = themeTokens.topBarContainer,
+                            titleContentColor = MaterialTheme.colorScheme.onBackground,
+                            navigationIconContentColor = MaterialTheme.colorScheme.onBackground,
+                            actionIconContentColor = MaterialTheme.colorScheme.onBackground
+                        ),
                         title = {
-                            Text(
-                                drawerItems.firstOrNull { it.first == currentRoute }?.second
-                                    ?: if (currentRoute == RushRoutes.SEARCH) "Search" else "RUSH"
-                            )
+                            val titleText = drawerItems.firstOrNull { it.first == currentRoute }?.second
+                                ?: if (currentRoute == RushRoutes.SEARCH) "Search" else "RUSH"
+                            if (currentRoute == RushRoutes.HOME) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    RushBrandIcon(size = 28.dp)
+                                    Text("RUSH", fontWeight = FontWeight.Bold)
+                                }
+                            } else {
+                                Text(titleText, fontWeight = FontWeight.SemiBold)
+                            }
                         },
                         navigationIcon = {
                             IconButton(onClick = { scope.launch { drawerState.open() } }) {

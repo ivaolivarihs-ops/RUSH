@@ -14,7 +14,11 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.FormatSize
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import com.rush.flashcards.ui.components.RushBrandIcon
+import com.rush.flashcards.ui.components.RushModernCard
+import com.rush.flashcards.ui.components.previewTokensFor
 import com.rush.flashcards.ui.theme.RushAppTheme
 import com.rush.flashcards.ui.theme.colorSchemeFor
 import androidx.compose.material.icons.Icons
@@ -79,7 +83,7 @@ fun SettingsScreen(
         val activeTheme = remember(themeMode, systemDark) { RushAppTheme.fromKey(themeMode, systemDark) }
         var previewTheme by remember(activeTheme) { mutableStateOf(activeTheme) }
 
-        ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+        RushModernCard(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -89,85 +93,118 @@ fun SettingsScreen(
                     Column {
                         Text("Theme Customization", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         Text(
-                            "Select a theme to preview its palette and apply it across RUSH.",
+                            "Preview each theme, its matching app icon, and apply it across RUSH.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
 
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     RushAppTheme.entries.forEach { theme ->
                         val isPreviewing = previewTheme == theme
                         val isApplied = activeTheme == theme
+                        val itemShape = RoundedCornerShape(16.dp)
                         Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            tonalElevation = if (isPreviewing) 4.dp else 1.dp,
+                            shape = itemShape,
+                            color = if (isPreviewing) {
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.24f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.78f)
+                            },
                             border = BorderStroke(
                                 width = if (isPreviewing) 2.dp else 1.dp,
-                                color = if (isPreviewing) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                                color = if (isPreviewing) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(itemShape)
                                 .clickable { previewTheme = theme }
                         ) {
-                            Column(
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 modifier = Modifier.padding(12.dp)
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    modifier = Modifier.fillMaxWidth()
+                                RushBrandIcon(
+                                    themeOverride = theme,
+                                    size = 44.dp
+                                )
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.weight(1f)
                                 ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            theme.displayName,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                        Text(
-                                            theme.subtitle,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                    if (isApplied) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
                                         Row(
                                             verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            modifier = Modifier.weight(1f)
                                         ) {
-                                            Icon(
-                                                Icons.Filled.CheckCircle,
-                                                contentDescription = "Active",
-                                                tint = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.size(16.dp)
-                                            )
                                             Text(
-                                                "Active",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.Bold,
-                                                color = MaterialTheme.colorScheme.primary
+                                                theme.displayName,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.Bold
                                             )
+                                            if (theme.isGlossy) {
+                                                Surface(
+                                                    color = MaterialTheme.colorScheme.secondaryContainer,
+                                                    shape = RoundedCornerShape(6.dp)
+                                                ) {
+                                                    Text(
+                                                        "Glossy",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        if (isApplied) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                Icon(
+                                                    Icons.Filled.CheckCircle,
+                                                    contentDescription = "Active",
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Text(
+                                                    "Active",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.primary
+                                                )
+                                            }
                                         }
                                     }
-                                }
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    theme.paletteSwatches.forEach { (_, swatchColor) ->
-                                        Box(
-                                            modifier = Modifier
-                                                .size(20.dp)
-                                                .clip(CircleShape)
-                                                .background(swatchColor)
-                                                .border(
-                                                    BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                                    CircleShape
-                                                )
-                                        )
+                                    Text(
+                                        theme.subtitle,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        theme.paletteSwatches.forEach { (_, swatchColor) ->
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(18.dp)
+                                                    .clip(CircleShape)
+                                                    .background(swatchColor)
+                                                    .border(
+                                                        BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                                        CircleShape
+                                                    )
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -175,7 +212,7 @@ fun SettingsScreen(
                     }
                 }
 
-                // Visual Preview of the selected theme before applying
+                // Visual Preview of the selected theme and its dynamic app icon before applying
                 Text(
                     "Preview: ${previewTheme.displayName}",
                     style = MaterialTheme.typography.labelLarge,
@@ -186,7 +223,8 @@ fun SettingsScreen(
                 Button(
                     onClick = { onSetThemeMode(previewTheme.key) },
                     enabled = previewTheme != activeTheme,
-                    modifier = Modifier.fillMaxWidth()
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp)
                 ) {
                     Text(
                         if (previewTheme == activeTheme) {
@@ -200,7 +238,7 @@ fun SettingsScreen(
         }
 
         // Global Text Size Settings
-        ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+        RushModernCard(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -257,7 +295,7 @@ fun SettingsScreen(
             }
         }
 
-        ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+        RushModernCard(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -673,37 +711,52 @@ private fun formatSize(bytes: Long): String {
 @Composable
 private fun ThemeVisualPreviewCard(theme: RushAppTheme) {
     val previewScheme = remember(theme) { colorSchemeFor(theme) }
+    val previewTokens = remember(theme) { previewTokensFor(theme) }
+    val outerShape = RoundedCornerShape(18.dp)
     MaterialTheme(colorScheme = previewScheme) {
-        Surface(
-            color = previewScheme.background,
-            shape = RoundedCornerShape(14.dp),
-            border = BorderStroke(1.dp, previewScheme.outlineVariant),
-            modifier = Modifier.fillMaxWidth()
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(outerShape)
+                .background(Brush.verticalGradient(previewTokens.backdropGradient))
+                .border(1.dp, previewTokens.borderTop.copy(alpha = 0.7f), outerShape)
+                .padding(14.dp)
         ) {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.padding(12.dp)
-            ) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(
-                        "RUSH • Study Preview",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = previewScheme.onBackground
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        RushBrandIcon(themeOverride = theme, size = 34.dp)
+                        Column {
+                            Text(
+                                "RUSH • Study Preview",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = previewScheme.onBackground
+                            )
+                            Text(
+                                if (theme.isGlossy) "Glossy surface & matching icon" else "Standard crisp finish",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = previewScheme.onSurfaceVariant
+                            )
+                        }
+                    }
                     Surface(
                         color = previewScheme.secondaryContainer,
-                        shape = RoundedCornerShape(6.dp)
+                        shape = RoundedCornerShape(8.dp)
                     ) {
                         Text(
                             "12 due",
                             style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
                             color = previewScheme.onSecondaryContainer,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                         )
                     }
                 }
@@ -712,18 +765,17 @@ private fun ThemeVisualPreviewCard(theme: RushAppTheme) {
                     progress = { 0.65f },
                     color = previewScheme.primary,
                     trackColor = previewScheme.surfaceVariant,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp))
                 )
 
-                Surface(
-                    color = previewScheme.surface,
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, previewScheme.outlineVariant),
+                RushModernCard(
+                    tokensOverride = previewTokens,
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.padding(12.dp)
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(14.dp)
                     ) {
                         Text(
                             "Sample Flashcard",
@@ -732,33 +784,33 @@ private fun ThemeVisualPreviewCard(theme: RushAppTheme) {
                             color = previewScheme.onSurface
                         )
                         Text(
-                            "Readable contrast across background, cards, and controls.",
+                            "Readable contrast across backgrounds, glass highlights, cards, and controls.",
                             style = MaterialTheme.typography.bodySmall,
                             color = previewScheme.onSurfaceVariant
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Surface(
                                 color = previewScheme.primary,
-                                shape = RoundedCornerShape(8.dp)
+                                shape = RoundedCornerShape(10.dp)
                             ) {
                                 Text(
                                     "RECALL",
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold,
                                     color = previewScheme.onPrimary,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                                 )
                             }
                             Surface(
                                 color = previewScheme.primaryContainer,
-                                shape = RoundedCornerShape(8.dp)
+                                shape = RoundedCornerShape(10.dp)
                             ) {
                                 Text(
                                     "CRAM",
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold,
                                     color = previewScheme.onPrimaryContainer,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                                 )
                             }
                         }
@@ -773,7 +825,7 @@ private fun ThemeVisualPreviewCard(theme: RushAppTheme) {
 @Composable
 private fun GuidesSectionCard() {
     var expanded by remember { mutableStateOf(false) }
-    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+    RushModernCard(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,

@@ -57,6 +57,7 @@ import com.rush.flashcards.ui.components.DifficultyIndicatorBar
 import com.rush.flashcards.ui.components.FormattedCardText
 import com.rush.flashcards.ui.components.LocalCardImageRow
 import com.rush.flashcards.ui.components.RushIcons
+import com.rush.flashcards.ui.components.RushModernCard
 import java.io.File
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -181,6 +182,7 @@ fun DeckDetailScreen(
     }
 
     Scaffold(
+        containerColor = Color.Transparent,
         floatingActionButton = {
             if (!isMoveModeActive) {
                 if (deck.isMainDeck) {
@@ -296,7 +298,7 @@ fun DeckDetailScreen(
             }
 
             item {
-                ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                RushModernCard(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -311,7 +313,7 @@ fun DeckDetailScreen(
                                 Icon(
                                     Icons.Filled.Folder,
                                     contentDescription = null,
-                                    tint = Color(0xFFD6A441),
+                                    tint = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(26.dp)
                                 )
                                 Column {
@@ -531,7 +533,8 @@ fun DeckDetailScreen(
                                     Button(
                                         onClick = { onStudyRecall(effectiveCardFilter) },
                                         enabled = filteredTotal > 0,
-                                        modifier = Modifier.fillMaxWidth()
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp)
                                     ) {
                                         val startLabel = when (effectiveCardFilter) {
                                             StudyCardFilter.FLASHCARDS -> "START FLASHCARDS RECALL"
@@ -627,7 +630,8 @@ fun DeckDetailScreen(
                                     Button(
                                         onClick = { onStudyCram(selectedCramDifficulties, effectiveCardFilter) },
                                         enabled = matchingCramCount > 0,
-                                        modifier = Modifier.fillMaxWidth()
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp)
                                     ) {
                                         val cramLabel = when (effectiveCardFilter) {
                                             StudyCardFilter.FLASHCARDS -> "START FLASHCARDS CRAM"
@@ -670,7 +674,7 @@ fun DeckDetailScreen(
 
             if (subdecks.isEmpty() && deck.isMainDeck) {
                 item {
-                    Card(modifier = Modifier.fillMaxWidth()) {
+                    RushModernCard(modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.padding(16.dp)) {
                             Text(
                                 "No subdecks in ${deck.title} yet",
@@ -814,7 +818,7 @@ fun DeckDetailScreen(
                     }
                 } else if (cards.isEmpty()) {
                     item {
-                        Card(modifier = Modifier.fillMaxWidth()) {
+                        RushModernCard(modifier = Modifier.fillMaxWidth()) {
                             Column(modifier = Modifier.padding(16.dp)) {
                                 Text(
                                     "No flashcards in ${deck.title}",

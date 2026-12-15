@@ -11,9 +11,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.shape.RoundedCornerShape
 import com.rush.flashcards.data.local.entity.CardEntity
 import com.rush.flashcards.data.local.entity.CategoryEntity
 import com.rush.flashcards.data.local.entity.DeckEntity
+import com.rush.flashcards.ui.components.RushModernCard
 
 @Composable
 fun TrashScreen(
@@ -52,6 +54,7 @@ fun TrashScreen(
                     )
                     Button(
                         onClick = { showDeleteAllDialog = true },
+                        shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.error,
                             contentColor = MaterialTheme.colorScheme.onError
@@ -78,7 +81,7 @@ fun TrashScreen(
                 item { Text("Trash is empty.", style = MaterialTheme.typography.bodyMedium) }
             }
             items(deletedDecks, key = { "td_${it.id}" }) { deck ->
-                Card(modifier = Modifier.fillMaxWidth()) {
+                RushModernCard(modifier = Modifier.fillMaxWidth()) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -97,7 +100,7 @@ fun TrashScreen(
                 }
             }
             items(deletedCards, key = { "tc_${it.id}" }) { card ->
-                Card(modifier = Modifier.fillMaxWidth()) {
+                RushModernCard(modifier = Modifier.fillMaxWidth()) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -116,7 +119,7 @@ fun TrashScreen(
                 }
             }
             items(deletedCategories, key = { "tcat_${it.id}" }) { cat ->
-                Card(modifier = Modifier.fillMaxWidth()) {
+                RushModernCard(modifier = Modifier.fillMaxWidth()) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
