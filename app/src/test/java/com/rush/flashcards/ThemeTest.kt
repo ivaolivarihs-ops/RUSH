@@ -11,6 +11,7 @@ import com.rush.flashcards.ui.theme.DeepPurple
 import com.rush.flashcards.ui.theme.MutedViolet
 import com.rush.flashcards.ui.theme.RushAppTheme
 import com.rush.flashcards.ui.theme.RushIconStyle
+import com.rush.flashcards.ui.theme.RushLauncherIconManager
 import com.rush.flashcards.ui.theme.colorSchemeFor
 import com.rush.flashcards.ui.theme.tokensFor
 import org.junit.Assert.assertEquals
@@ -46,20 +47,34 @@ class ThemeTest {
     }
 
     @Test
-    fun glossyThemesMatchGlossyTokensAndIconsWithoutVioletAppIcon() {
+    fun glossyThemesAndUniquePerThemeIconsAndLauncherAliases() {
         assertTrue(RushAppTheme.LIGHT_GLOSSY_PINK.isGlossy)
         assertFalse(RushAppTheme.LIGHT_GLOSSY_PINK.isDark)
-        assertEquals(RushIconStyle.LIGHT_PINK_GLOSSY, RushAppTheme.LIGHT_GLOSSY_PINK.iconStyle)
+        assertEquals(RushIconStyle.LIGHT_GLOSSY_PINK, RushAppTheme.LIGHT_GLOSSY_PINK.iconStyle)
         assertTrue(tokensFor(RushAppTheme.LIGHT_GLOSSY_PINK).isGlossy)
 
         assertTrue(RushAppTheme.DARK_GLASSY_GLOSS.isGlossy)
         assertTrue(RushAppTheme.DARK_GLASSY_GLOSS.isDark)
-        assertEquals(RushIconStyle.DARK_GLASS_GLOSSY, RushAppTheme.DARK_GLASSY_GLOSS.iconStyle)
+        assertEquals(RushIconStyle.DARK_GLASSY_GLOSS, RushAppTheme.DARK_GLASSY_GLOSS.iconStyle)
         assertTrue(tokensFor(RushAppTheme.DARK_GLASSY_GLOSS).isGlossy)
 
         assertFalse(RushAppTheme.SOFT_APRICOT.isGlossy)
         assertFalse(RushAppTheme.DEEP_BURGUNDY.isGlossy)
         assertFalse(RushAppTheme.MUTED_VIOLET.isGlossy)
+
+        // Every theme must map 1-to-1 to a unique RushIconStyle and launcher alias
+        assertEquals(RushAppTheme.entries.size, RushIconStyle.entries.size)
+        val aliases = RushAppTheme.entries.map { RushLauncherIconManager.aliasClassNameFor(it) }.toSet()
+        assertEquals(RushAppTheme.entries.size, aliases.size)
+        assertTrue(RushLauncherIconManager.isManifestDefaultAlias(RushAppTheme.SOFT_APRICOT))
+        assertFalse(RushLauncherIconManager.isManifestDefaultAlias(RushAppTheme.DARK_AMETHYST))
+
+        // Dark Glassy Gloss enforces tiered white typography/icons with neutral smoked surfaces
+        val glassScheme = colorSchemeFor(RushAppTheme.DARK_GLASSY_GLOSS)
+        assertEquals(Color(0xFFFFFFFF), glassScheme.onBackground)
+        assertEquals(Color(0xFFFFFFFF), glassScheme.primary)
+        assertTrue(glassScheme.secondary.alpha == 1f && glassScheme.secondary.red < 1f)
+        assertTrue(glassScheme.onSurfaceVariant.alpha < 1f && glassScheme.onSurfaceVariant.alpha > 0.6f)
 
         // All theme color schemes resolve cleanly
         RushAppTheme.entries.forEach { theme ->

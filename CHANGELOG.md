@@ -12,19 +12,21 @@ Use the following structure when recording future updates:
 
 ---
 
-## [2026-12-15] — Themes, Light & Glossy App Icons, and UI Modernization
-- **Summary:** Replaced all violet app launcher icons with the light RUSH icon (`ic_rush_logo.png`, `ic_launcher_background.xml`, and `mipmap-*` densities), added `ic_rush_logo_glossy_pink.png` for Light Glossy Pink and obsidian glass badge styling for Dark Glassy Gloss, introduced dynamic theme-matched `RushBrandIcon` across the Theme Gallery, navigation drawer, and Home bar (with zero violet icons), added 4 new themes (`Deep Burgundy / Rose`, `Muted Violet / Dark Purple`, `Dark Glassy Gloss`, `Light Glossy Pink`) alongside existing themes with smooth color transitions, and modernized cards, transparent screen `Scaffold`s, backdrops, and rounded shapes across the app using `RushAmbientBackdrop` and `RushModernCard`.
+## [2026-12-15] — Themes, Per-Theme Bespoke Icons, Dynamic Launcher Switching, Collapsible Panel, and Dark Glassy White Hierarchy
+- **Summary:** Replaced the legacy violet launcher icons with the light Soft Apricot icon as default (`ic_rush_icon_soft_apricot.png` + `mipmap-*`), added all 7 custom theme-matched rounded squircle icons (`ic_rush_icon_{soft_apricot,light_glossy_pink,platinum_slate,deep_burgundy,muted_violet,dark_amethyst,dark_glassy_gloss}.png`), updated `RushIconStyle` and `RushBrandIcon` across the Theme Gallery, live preview card, navigation drawer, and Home bar, added `<activity-alias>` launcher switching in `AndroidManifest.xml` + `RushLauncherIconManager` wired into `RushViewModel.setThemeMode`, added 4 new themes including a monochrome smoked-glass `Dark Glassy Gloss` theme with bright/soft/muted white typography & icon hierarchy (zero blue/violet tint), made `SettingsScreen` Theme Customization smoothly collapsible via a `Hide` / `Show Themes` button, and modernized cards, transparent screen `Scaffold`s, backdrops, and rounded shapes using `RushAmbientBackdrop` and `RushModernCard`.
 - **Affected Files:**
-  - `app/src/main/java/com/rush/flashcards/ui/theme/Color.kt`, `Theme.kt`
-  - `app/src/main/java/com/rush/flashcards/ui/components/RushSurface.kt`, `DeckCard.kt`
+  - `app/src/main/AndroidManifest.xml`
+  - `app/src/main/java/com/rush/flashcards/ui/theme/{Color.kt,Theme.kt,RushLauncherIconManager.kt}`
+  - `app/src/main/java/com/rush/flashcards/ui/RushViewModel.kt`
+  - `app/src/main/java/com/rush/flashcards/ui/components/{RushSurface.kt,DeckCard.kt}`
   - `app/src/main/java/com/rush/flashcards/MainActivity.kt`
   - `app/src/main/java/com/rush/flashcards/ui/screens/{HomeScreen,SettingsScreen,DeckDetailScreen,ReviewerScreen,AllDecksScreen,CategoriesScreen,CreateScreen,ExportScreen,ImportScreen,RecentlyStudiedScreen,SearchScreen,TrashScreen}.kt`
-  - `app/src/main/res/drawable/{ic_rush_logo.png,ic_rush_logo_glossy_pink.png,ic_launcher_background.xml}`
+  - `app/src/main/res/drawable/{ic_rush_icon_soft_apricot.png,ic_rush_icon_light_glossy_pink.png,ic_rush_icon_platinum_slate.png,ic_rush_icon_deep_burgundy.png,ic_rush_icon_muted_violet.png,ic_rush_icon_dark_amethyst.png,ic_rush_icon_dark_glassy_gloss.png,ic_launcher_background.xml}`
   - `app/src/main/res/mipmap-{mdpi,hdpi,xhdpi,xxhdpi,xxxhdpi}/{ic_launcher,ic_launcher_round,ic_launcher_foreground}.png`
   - `app/src/test/java/com/rush/flashcards/ThemeTest.kt`
   - `ARCHITECTURE.md`, `FEATURE_STATUS.md`, `CHANGELOG.md`
 - **Database / Migration Impact:** None (`RushDatabase` remains at `version = 9`).
-- **Verification:** Static source inspection across all modified Kotlin/XML files and visual inspection of generated PNG icon assets completed; **no Gradle build or unit test execution was run** in this environment.
+- **Verification:** Static Kotlin/XML inspection across all modified files and visual/transparency inspection of all generated PNG icon assets completed; **no Gradle build or unit test execution was run** in this environment.
 
 ---
 

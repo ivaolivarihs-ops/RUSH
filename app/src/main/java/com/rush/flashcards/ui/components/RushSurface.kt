@@ -10,14 +10,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
@@ -30,19 +28,15 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.rush.flashcards.R
-import com.rush.flashcards.ui.theme.BurgundyLightPink
-import com.rush.flashcards.ui.theme.DarkWine
-import com.rush.flashcards.ui.theme.DeepBurgundy
 import com.rush.flashcards.ui.theme.LocalRushThemeTokens
-import com.rush.flashcards.ui.theme.Platinum
 import com.rush.flashcards.ui.theme.RushAppTheme
 import com.rush.flashcards.ui.theme.RushIconStyle
 import com.rush.flashcards.ui.theme.RushThemeTokens
 import com.rush.flashcards.ui.theme.tokensFor
 
 /**
- * Dynamically themed RUSH app icon. Uses the light RUSH mark across standard themes
- * (never violet) and switches to matching glossy icon artwork for glossy themes.
+ * Dynamically themed RUSH app icon. Uses each theme's dedicated bespoke artwork
+ * (including matching glossy assets for Light Glossy Pink and Dark Glassy Gloss).
  */
 @Composable
 fun RushBrandIcon(
@@ -51,172 +45,27 @@ fun RushBrandIcon(
     modifier: Modifier = Modifier
 ) {
     val activeTokens = LocalRushThemeTokens.current
-    val resolvedStyle = themeOverride?.iconStyle ?: activeTokens.iconStyle
-    val cornerRadius = (size.value * 0.24f).dp
-    val shape = RoundedCornerShape(cornerRadius)
-
-    when (resolvedStyle) {
-        RushIconStyle.LIGHT_PINK_GLOSSY -> {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = modifier
-                    .size(size)
-                    .clip(shape)
-                    .border(
-                        width = 1.dp,
-                        brush = Brush.verticalGradient(
-                            listOf(
-                                Color.White.copy(alpha = 0.90f),
-                                Color(0xFFF4B2C2).copy(alpha = 0.60f)
-                            )
-                        ),
-                        shape = shape
-                    )
-            ) {
-                Image(
-                    painter = painterResource(id = R.drawable.ic_rush_logo_glossy_pink),
-                    contentDescription = "RUSH Glossy Pink Icon",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-        }
-
-        RushIconStyle.DARK_GLASS_GLOSSY -> {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = modifier
-                    .size(size)
-                    .clip(shape)
-                    .background(
-                        brush = Brush.linearGradient(
-                            colors = listOf(
-                                Color(0xFF28354D),
-                                Color(0xFF131B2B),
-                                Color(0xFF0A0F1A)
-                            ),
-                            start = Offset.Zero,
-                            end = Offset(Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY)
-                        )
-                    )
-                    .drawWithContent {
-                        drawContent()
-                        // Subtle top-left glass specular highlight
-                        drawRect(
-                            brush = Brush.linearGradient(
-                                colors = listOf(
-                                    Color.White.copy(alpha = 0.28f),
-                                    Color.White.copy(alpha = 0.04f),
-                                    Color.Transparent
-                                ),
-                                start = Offset.Zero,
-                                end = Offset(this.size.width * 0.85f, this.size.height * 0.65f)
-                            )
-                        )
-                    }
-                    .border(
-                        width = 1.2.dp,
-                        brush = Brush.verticalGradient(
-                            listOf(
-                                Color.White.copy(alpha = 0.48f),
-                                Color(0xFF93C5FD).copy(alpha = 0.16f)
-                            )
-                        ),
-                        shape = shape
-                    )
-                    .padding(size * 0.11f)
-            ) {
-                Image(
-                    painter = painterResource(id = R.drawable.ic_rush_logo),
-                    contentDescription = "RUSH Dark Glossy Icon",
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-        }
-
-        RushIconStyle.LIGHT_BURGUNDY -> {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = modifier
-                    .size(size)
-                    .clip(shape)
-                    .background(
-                        brush = Brush.linearGradient(
-                            colors = listOf(DarkWine, DeepBurgundy)
-                        )
-                    )
-                    .border(
-                        width = 1.dp,
-                        color = BurgundyLightPink.copy(alpha = 0.48f),
-                        shape = shape
-                    )
-                    .padding(size * 0.11f)
-            ) {
-                Image(
-                    painter = painterResource(id = R.drawable.ic_rush_logo),
-                    contentDescription = "RUSH Icon",
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-        }
-
-        RushIconStyle.LIGHT_PLATINUM -> {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = modifier
-                    .size(size)
-                    .clip(shape)
-                    .background(
-                        brush = Brush.verticalGradient(
-                            colors = listOf(Color.White, Platinum)
-                        )
-                    )
-                    .border(
-                        width = 1.dp,
-                        color = Color(0xFFCED4DA),
-                        shape = shape
-                    )
-                    .padding(size * 0.11f)
-            ) {
-                Image(
-                    painter = painterResource(id = R.drawable.ic_rush_logo),
-                    contentDescription = "RUSH Icon",
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-        }
-
-        RushIconStyle.LIGHT_APRICOT,
-        RushIconStyle.LIGHT_NEUTRAL -> {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = modifier
-                    .size(size)
-                    .clip(shape)
-                    .background(
-                        brush = Brush.linearGradient(
-                            colors = listOf(Color.White, Color(0xFFFFEDE0))
-                        )
-                    )
-                    .border(
-                        width = 1.dp,
-                        color = Color(0xFFF0C3B4),
-                        shape = shape
-                    )
-                    .padding(size * 0.11f)
-            ) {
-                Image(
-                    painter = painterResource(id = R.drawable.ic_rush_logo),
-                    contentDescription = "RUSH Light Icon",
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-        }
+    val resolvedTheme = themeOverride ?: activeTokens.theme
+    val resolvedStyle = resolvedTheme.iconStyle
+    val iconRes = when (resolvedStyle) {
+        RushIconStyle.SOFT_APRICOT -> R.drawable.ic_rush_icon_soft_apricot
+        RushIconStyle.LIGHT_GLOSSY_PINK -> R.drawable.ic_rush_icon_light_glossy_pink
+        RushIconStyle.PLATINUM_SLATE -> R.drawable.ic_rush_icon_platinum_slate
+        RushIconStyle.DEEP_BURGUNDY -> R.drawable.ic_rush_icon_deep_burgundy
+        RushIconStyle.MUTED_VIOLET -> R.drawable.ic_rush_icon_muted_violet
+        RushIconStyle.DARK_AMETHYST -> R.drawable.ic_rush_icon_dark_amethyst
+        RushIconStyle.DARK_GLASSY_GLOSS -> R.drawable.ic_rush_icon_dark_glassy_gloss
     }
+    val shape = RoundedCornerShape((size.value * 0.22f).dp)
+
+    Image(
+        painter = painterResource(id = iconRes),
+        contentDescription = "${resolvedTheme.displayName} app icon",
+        contentScale = ContentScale.Crop,
+        modifier = modifier
+            .size(size)
+            .clip(shape)
+    )
 }
 
 /**
@@ -238,9 +87,9 @@ fun RushAmbientBackdrop(
                 drawContent()
                 if (tokens.isGlossy) {
                     val glowColor = if (tokens.isDark) {
-                        Color(0xFF38BDF8).copy(alpha = 0.08f)
+                        Color.White.copy(alpha = 0.055f)
                     } else {
-                        Color(0xFFFFB6C8).copy(alpha = 0.18f)
+                        Color(0xFFFFB6C8).copy(alpha = 0.16f)
                     }
                     drawCircle(
                         brush = Brush.radialGradient(

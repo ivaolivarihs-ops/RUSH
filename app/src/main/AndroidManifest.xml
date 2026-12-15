@@ -16,12 +16,98 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
-            android:windowSoftInputMode="adjustResize">
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity-alias
+            android:name=".MainActivitySoftApricot"
+            android:enabled="true"
+            android:exported="true"
+            android:icon="@drawable/ic_rush_icon_soft_apricot"
+            android:roundIcon="@drawable/ic_rush_icon_soft_apricot"
+            android:targetActivity=".MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-        </activity>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MainActivityLightGlossyPink"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@drawable/ic_rush_icon_light_glossy_pink"
+            android:roundIcon="@drawable/ic_rush_icon_light_glossy_pink"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MainActivityPlatinumSlate"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@drawable/ic_rush_icon_platinum_slate"
+            android:roundIcon="@drawable/ic_rush_icon_platinum_slate"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MainActivityDeepBurgundy"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@drawable/ic_rush_icon_deep_burgundy"
+            android:roundIcon="@drawable/ic_rush_icon_deep_burgundy"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MainActivityMutedViolet"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@drawable/ic_rush_icon_muted_violet"
+            android:roundIcon="@drawable/ic_rush_icon_muted_violet"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MainActivityDarkAmethyst"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@drawable/ic_rush_icon_dark_amethyst"
+            android:roundIcon="@drawable/ic_rush_icon_dark_amethyst"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MainActivityDarkGlassyGloss"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@drawable/ic_rush_icon_dark_glassy_gloss"
+            android:roundIcon="@drawable/ic_rush_icon_dark_glassy_gloss"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
 
         <provider
             android:name="androidx.core.content.FileProvider"

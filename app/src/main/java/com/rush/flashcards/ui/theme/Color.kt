@@ -52,13 +52,13 @@ val LavenderPurple = Color(0xFF9D4EDD)
 val MagicLilac = Color(0xFFC77DFF)
 val Mauve = Color(0xFFE0AAFF)
 
-// Theme 7 – Dark Glassy Gloss
-val ObsidianGlassBg = Color(0xFF090D16)
-val ObsidianGlassSurface = Color(0xFF141B29)
-val ObsidianGlassRaised = Color(0xFF1E293D)
-val ObsidianIceAccent = Color(0xFF93C5FD)
-val ObsidianSilver = Color(0xFFCBD5E1)
-val ObsidianFrostCyan = Color(0xFF67E8F9)
+// Theme 7 – Dark Glassy Gloss (Smoked Obsidian & Tiered White Hierarchy)
+val ObsidianGlassBg = Color(0xFF07090D)
+val ObsidianGlassSurface = Color(0xFF12161E)
+val ObsidianGlassRaised = Color(0xFF1C212C)
+val ObsidianWhitePrimary = Color(0xFFFFFFFF)
+val ObsidianWhiteSoft = Color(0xFFE4E8EE)
+val ObsidianWhiteMuted = Color(0xB8FFFFFF)
 
 // Semantic Study Colors
 val RushKnownGreen = Color(0xFF16A34A)

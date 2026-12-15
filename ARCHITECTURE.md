@@ -7,7 +7,7 @@ app/
 ├── build.gradle.kts                  # Android application module (compileSdk 35, minSdk 26, targetSdk 35)
 └── src/
     ├── main/
-    │   ├── AndroidManifest.xml       # RushApplication, MainActivity, FileProvider (${applicationId}.fileprovider)
+    │   ├── AndroidManifest.xml       # RushApplication, MainActivity, 7 theme-matched <activity-alias> launcher icons, FileProvider (${applicationId}.fileprovider)
     │   ├── java/com/rush/flashcards/
     │   │   ├── RushApplication.kt    # Manual singleton graph (Database, ImageStorage, Repository, DriveCoordinator)
     │   │   ├── MainActivity.kt       # Single-Activity Compose host, ModalNavigationDrawer (Rounded icons), NavHost, Undo/Redo & Move UI
@@ -35,8 +35,8 @@ app/
     │   │       ├── screens/                  # 14 Compose screens (Home, DeckDetail, Reviewer with MCQ UI, Import, etc.)
     │   │       ├── components/               # CardEditorDialog, DeckCard, RushSurface (RushBrandIcon/RushAmbientBackdrop/RushModernCard), RushIcons, InteractiveMoveBar, etc.
     │   │       ├── move/                     # Legacy/unwired Long-ID move UI components
-    │   │       └── theme/                    # Color.kt, Theme.kt (7 themes incl. Deep Burgundy, Muted Violet, Dark Glassy Gloss, Light Glossy Pink + RushThemeTokens)
-    │   └── res/                      # Light launcher mipmaps, ic_rush_logo.png, ic_rush_logo_glossy_pink.png, ic_launcher_background.xml, themes.xml, file_paths.xml
+    │   │       └── theme/                    # Color.kt, Theme.kt (7 themes + RushIconStyle + RushThemeTokens), RushLauncherIconManager.kt (dynamic activity-alias switching)
+    │   └── res/                      # Light Soft Apricot mipmaps + 7 bespoke theme icons (ic_rush_icon_*.png), ic_launcher_background.xml, themes.xml, file_paths.xml
     └── test/java/com/rush/flashcards/ # 22 JVM unit test files in source tree (incl. ThemeTest)
 ```
 *Note:* Root directories `main/`, `test/`, `RUSH/`, `RUSH-Android/`, `RUSH-Flashcards/`, `rush_manual_move_feature/`, `rush_move_mode_system/`, root `AnalyticsEngine.kt`, `rush_move_mode.patch`, and `.zip` archives are historical snapshots/artifacts not included in Gradle compilation. *(Note: Implementation details below reflect static code inspection; build/test execution was not run in this environment.)*
@@ -82,7 +82,7 @@ Database file: `rush_flashcards.db`. Type converters in `Converters.kt` map enum
   - `create` (`CreateScreen`): New deck/subdeck creation flow.
   - `export` (`ExportScreen`): Multi-deck export to `.apkg`, `.apkj`, CSV, TSV, or TXT.
   - `trash` (`TrashScreen`): Soft-deleted decks, cards, and categories with restore/permanent delete.
-  - `settings` (`SettingsScreen`): Dynamic-icon Theme Gallery (7 themes including Deep Burgundy / Rose, Muted Violet / Dark Purple, Dark Glassy Gloss, Light Glossy Pink), live preview card, text scale, study timer, FSRS scheduling parameters, and Google Drive backup/sync controls.
+  - `settings` (`SettingsScreen`): Collapsible dynamic-icon Theme Gallery (`Hide` / `Show Themes` with animated expand/collapse and active summary), live preview card, 7 themes (including Deep Burgundy / Rose, Muted Violet / Dark Purple, Dark Glassy Gloss with monochrome white typography hierarchy, and Light Glossy Pink), text scale, study timer, FSRS scheduling parameters, and Google Drive backup/sync controls.
 - **Contextual / Parameterized Routes:**
   - `search` (`SearchScreen`): Global search across decks and cards.
   - `deck/{deckId}` (`DeckDetailScreen`): Deck header, subdeck list, paginated card list (`activeDeckCards`), two-step `StudyFormatSelector` (`Flashcards` vs `Multiple Choice` using `RushIcons` and `DeckModeStats`) paired with `Recall` / `Cram` mode launchers, `CardEditorDialog`, front/back swap, and move mode triggers.

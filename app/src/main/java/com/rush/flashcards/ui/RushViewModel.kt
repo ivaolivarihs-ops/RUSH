@@ -1,6 +1,7 @@
 package com.rush.flashcards.ui
 
 import android.app.Application
+import android.content.res.Configuration
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
@@ -19,6 +20,8 @@ import com.rush.flashcards.data.repository.ApkgDuplicateStrategy
 import com.rush.flashcards.data.repository.ApkgImportSummary
 import com.rush.flashcards.data.repository.GlobalSearchResults
 import com.rush.flashcards.domain.*
+import com.rush.flashcards.ui.theme.RushAppTheme
+import com.rush.flashcards.ui.theme.RushLauncherIconManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
@@ -1947,7 +1950,15 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun setThemeMode(mode: String) { viewModelScope.launch { repo.setSetting("theme_mode", mode) } }
+    fun setThemeMode(mode: String) {
+        viewModelScope.launch {
+            repo.setSetting("theme_mode", mode)
+            val app = getApplication<Application>()
+            val systemDark = (app.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+                Configuration.UI_MODE_NIGHT_YES
+            RushLauncherIconManager.syncLauncherIcon(app, RushAppTheme.fromKey(mode, systemDark))
+        }
+    }
     fun setTextScale(scale: Float) { viewModelScope.launch { repo.setSetting("text_scale", scale.coerceIn(0.85f, 1.35f).toString()) } }
     fun setTimerEnabled(enabled: Boolean) { viewModelScope.launch { repo.setSetting("timer_enabled", enabled.toString()) } }
     fun setTimerDurationSec(seconds: Int) { viewModelScope.launch { repo.setSetting("timer_seconds", seconds.toString()) } }

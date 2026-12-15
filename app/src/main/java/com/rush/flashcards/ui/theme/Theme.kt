@@ -28,12 +28,13 @@ import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 
 enum class RushIconStyle {
-    LIGHT_APRICOT,
-    LIGHT_PLATINUM,
-    LIGHT_BURGUNDY,
-    LIGHT_NEUTRAL,
-    DARK_GLASS_GLOSSY,
-    LIGHT_PINK_GLOSSY
+    SOFT_APRICOT,
+    LIGHT_GLOSSY_PINK,
+    PLATINUM_SLATE,
+    DEEP_BURGUNDY,
+    MUTED_VIOLET,
+    DARK_AMETHYST,
+    DARK_GLASSY_GLOSS
 }
 
 @Immutable
@@ -71,7 +72,7 @@ enum class RushAppTheme(
         subtitle = "Warm, romantic soft pink aesthetic",
         isDark = false,
         isGlossy = false,
-        iconStyle = RushIconStyle.LIGHT_APRICOT,
+        iconStyle = RushIconStyle.SOFT_APRICOT,
         paletteSwatches = listOf(
             "Soft Apricot" to SoftApricot,
             "Cotton Candy" to CottonCandy,
@@ -86,7 +87,7 @@ enum class RushAppTheme(
         subtitle = "Warm apricot-inspired pearl glass finish",
         isDark = false,
         isGlossy = true,
-        iconStyle = RushIconStyle.LIGHT_PINK_GLOSSY,
+        iconStyle = RushIconStyle.LIGHT_GLOSSY_PINK,
         paletteSwatches = listOf(
             "Warm Cream" to GlossyApricotBg,
             "Soft Apricot" to SoftApricot,
@@ -101,7 +102,7 @@ enum class RushAppTheme(
         subtitle = "Clean, neutral modern grey aesthetic",
         isDark = false,
         isGlossy = false,
-        iconStyle = RushIconStyle.LIGHT_PLATINUM,
+        iconStyle = RushIconStyle.PLATINUM_SLATE,
         paletteSwatches = listOf(
             "Bright Snow" to BrightSnow,
             "Platinum" to Platinum,
@@ -117,7 +118,7 @@ enum class RushAppTheme(
         subtitle = "Rich wine surfaces with luminous rose highlights",
         isDark = true,
         isGlossy = false,
-        iconStyle = RushIconStyle.LIGHT_BURGUNDY,
+        iconStyle = RushIconStyle.DEEP_BURGUNDY,
         paletteSwatches = listOf(
             "Deep Burgundy" to DeepBurgundy,
             "Dark Wine" to DarkWine,
@@ -131,7 +132,7 @@ enum class RushAppTheme(
         subtitle = "Velvety twilight purple with balanced contrast",
         isDark = true,
         isGlossy = false,
-        iconStyle = RushIconStyle.LIGHT_NEUTRAL,
+        iconStyle = RushIconStyle.MUTED_VIOLET,
         paletteSwatches = listOf(
             "Muted Violet" to MutedViolet,
             "Deep Purple" to DeepPurple,
@@ -145,7 +146,7 @@ enum class RushAppTheme(
         subtitle = "Luxurious deep purple aesthetic",
         isDark = true,
         isGlossy = false,
-        iconStyle = RushIconStyle.LIGHT_NEUTRAL,
+        iconStyle = RushIconStyle.DARK_AMETHYST,
         paletteSwatches = listOf(
             "Dark Amethyst" to DarkAmethyst,
             "Deep Amethyst" to DeepAmethyst,
@@ -161,13 +162,13 @@ enum class RushAppTheme(
         subtitle = "Translucent obsidian glass with subtle reflections",
         isDark = true,
         isGlossy = true,
-        iconStyle = RushIconStyle.DARK_GLASS_GLOSSY,
+        iconStyle = RushIconStyle.DARK_GLASSY_GLOSS,
         paletteSwatches = listOf(
             "Obsidian Base" to ObsidianGlassBg,
             "Smoked Glass" to ObsidianGlassSurface,
-            "Steel Glass" to ObsidianGlassRaised,
-            "Ice Highlight" to ObsidianIceAccent,
-            "Silver Frost" to ObsidianSilver
+            "Crisp White" to ObsidianWhitePrimary,
+            "Soft White" to ObsidianWhiteSoft,
+            "Graphite Glass" to ObsidianGlassRaised
         )
     );
 
@@ -344,29 +345,29 @@ private val DarkAmethystColorScheme = darkColorScheme(
 )
 
 private val DarkGlassyGlossColorScheme = darkColorScheme(
-    primary = ObsidianIceAccent,
-    onPrimary = Color(0xFF071529),
-    primaryContainer = Color(0xFF1F3352),
-    onPrimaryContainer = Color(0xFFE2EEFF),
-    secondary = ObsidianSilver,
-    onSecondary = Color(0xFF0F172A),
-    secondaryContainer = Color(0xFF222E44),
-    onSecondaryContainer = Color(0xFFE8EEF8),
-    tertiary = ObsidianFrostCyan,
-    onTertiary = Color(0xFF06202A),
+    primary = ObsidianWhitePrimary,
+    onPrimary = Color(0xFF090C11),
+    primaryContainer = Color(0xFF232934),
+    onPrimaryContainer = ObsidianWhitePrimary,
+    secondary = ObsidianWhiteSoft,
+    onSecondary = Color(0xFF0C1017),
+    secondaryContainer = Color(0xFF1D222C),
+    onSecondaryContainer = ObsidianWhiteSoft,
+    tertiary = Color(0xFFD0D5DD),
+    onTertiary = Color(0xFF0C1017),
     background = ObsidianGlassBg,
-    onBackground = Color(0xFFF3F6FC),
+    onBackground = ObsidianWhitePrimary,
     surface = ObsidianGlassSurface,
-    onSurface = Color(0xFFF3F6FC),
+    onSurface = Color(0xFFF5F7FA),
     surfaceVariant = ObsidianGlassRaised,
-    onSurfaceVariant = Color(0xFFC2CEE0),
-    surfaceContainerLowest = Color(0xFF060910),
-    surfaceContainerLow = Color(0xFF0D131F),
-    surfaceContainer = Color(0xFF151E2E),
+    onSurfaceVariant = ObsidianWhiteMuted,
+    surfaceContainerLowest = Color(0xFF05070A),
+    surfaceContainerLow = Color(0xFF0D1016),
+    surfaceContainer = Color(0xFF141821),
     surfaceContainerHigh = ObsidianGlassRaised,
-    surfaceContainerHighest = Color(0xFF28364F),
-    outline = Color(0xFF4C5F7D),
-    outlineVariant = Color(0xFF2B3952)
+    surfaceContainerHighest = Color(0xFF262C38),
+    outline = Color(0x4DFFFFFF),
+    outlineVariant = Color(0x24FFFFFF)
 )
 
 fun colorSchemeFor(theme: RushAppTheme): ColorScheme {
@@ -472,14 +473,14 @@ fun tokensFor(theme: RushAppTheme): RushThemeTokens {
             isDark = true,
             isGlossy = true,
             iconStyle = theme.iconStyle,
-            backdropGradient = listOf(Color(0xFF060911), Color(0xFF10192A), Color(0xFF0B111E)),
-            surfaceTop = Color(0xCC243149),
-            surfaceBottom = Color(0xB8111827),
-            borderTop = Color(0x5CE2EEFF),
-            borderBottom = Color(0x1EFFFFFF),
-            sheenColor = Color(0x22FFFFFF),
-            topBarContainer = Color(0xCC0D1320),
-            drawerContainer = Color(0xF00E1524)
+            backdropGradient = listOf(Color(0xFF06080C), Color(0xFF0F131B), Color(0xFF090B10)),
+            surfaceTop = Color(0xD11E232D),
+            surfaceBottom = Color(0xB810141C),
+            borderTop = Color(0x52FFFFFF),
+            borderBottom = Color(0x18FFFFFF),
+            sheenColor = Color(0x18FFFFFF),
+            topBarContainer = Color(0xD90A0D13),
+            drawerContainer = Color(0xF20C1017)
         )
     }
 }
