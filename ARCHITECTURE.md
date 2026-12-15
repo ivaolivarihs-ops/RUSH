@@ -1,17 +1,16 @@
 # ARCHITECTURE.md — RUSH Android App (`com.rush.flashcards`)
 
 ## 1. Active Project Structure
-The Gradle project (`settings.gradle.kts` -> `include(":app")`) builds solely from `:app`:
+The Gradle project (`settings.gradle.kts` -> `include(":app")`) builds solely from `:app` (using root `build.gradle.kts`, `gradle.properties`, `gradle/libs.versions.toml`, and `gradle/wrapper/gradle-wrapper.properties`; `gradlew`, `gradlew.bat`, `gradle-wrapper.jar`, `app/debug.keystore`, and `.github/` workflows are not present in the workspace):
 ```text
 app/
 ├── build.gradle.kts                  # Android application module (compileSdk 35, minSdk 26, targetSdk 35)
-├── debug.keystore                    # Debug signing keystore
 └── src/
     ├── main/
     │   ├── AndroidManifest.xml       # RushApplication, MainActivity, FileProvider (${applicationId}.fileprovider)
     │   ├── java/com/rush/flashcards/
     │   │   ├── RushApplication.kt    # Manual singleton graph (Database, ImageStorage, Repository, DriveCoordinator)
-    │   │   ├── MainActivity.kt       # Single-Activity Compose host, ModalNavigationDrawer, NavHost, Undo/Redo & Move UI
+    │   │   ├── MainActivity.kt       # Single-Activity Compose host, ModalNavigationDrawer (Rounded icons), NavHost, Undo/Redo & Move UI
     │   │   ├── data/
     │   │   │   ├── backup/           # ApkjFormat.kt, ApkjBackupManager.kt (.apkj ZIP + SHA-256 manifest)
     │   │   │   ├── drive/            # GoogleDriveApiClient, AuthHelper, BackupCoordinator, LinkParser, Models, RushSyncMetadata
@@ -21,7 +20,7 @@ app/
     │   │   │   └── repository/       # RushRepository.kt (Room transactions, flows, tracked mutations, undo/redo, sync)
     │   │   ├── domain/
     │   │   │   ├── AnalyticsEngine.kt        # Dashboard, heatmap, retention & per-deck mastery calculations
-    │   │   │   ├── CardTypeDetector.kt       # Automatic & manual BASIC / CLOZE / MULTIPLE_CHOICE & StudyCardFilter matching
+    │   │   │   ├── CardTypeDetector.kt       # Automatic & manual BASIC / CLOZE / MULTIPLE_CHOICE, resolveEffectiveCardType & filter matching
     │   │   │   ├── ClozeParser.kt            # {{c1::answer::hint}} parser and prompt/reveal formatter
     │   │   │   ├── DeckOrganizer.kt          # Hierarchy paths, sorting, filtered study queues, mode stats, cycle detection
     │   │   │   ├── DestinationIndex.kt       # Precomputed DestinationSearchIndex for fast move filtering
@@ -33,19 +32,19 @@ app/
     │   │   └── ui/
     │   │       ├── RushViewModel.kt          # Central AndroidViewModel exposing StateFlows, Undo/Redo & UI actions
     │   │       ├── navigation/RushRoutes.kt  # Route constants & argument builders (including ?cardType= filter)
-    │   │       ├── screens/                  # 14 Compose screens (Home, DeckDetail, Reviewer, Import, etc.)
-    │   │       ├── components/               # CardEditorDialog, DeckCard, InteractiveMoveBar, LightweightDestinationPicker, etc.
+    │   │       ├── screens/                  # 14 Compose screens (Home, DeckDetail, Reviewer with MCQ UI, Import, etc.)
+    │   │       ├── components/               # CardEditorDialog, DeckCard, RushIcons, InteractiveMoveBar, LightweightDestinationPicker, etc.
     │   │       ├── move/                     # Legacy/unwired Long-ID move UI components
     │   │       └── theme/                    # Color.kt, Theme.kt (Material 3 light/dark/system + text scale)
     │   └── res/                      # Launcher mipmaps, ic_rush_logo.png, themes.xml, file_paths.xml
     └── test/java/com/rush/flashcards/ # 21 JVM unit test files in source tree
 ```
-*Note:* Root directories `main/`, `test/`, `RUSH/`, `RUSH-Android/`, `RUSH-Flashcards/`, `rush_manual_move_feature/`, `rush_move_mode_system/`, and root `AnalyticsEngine.kt` are historical snapshots/artifacts not included in Gradle compilation. *(Note: Implementation details below reflect static code inspection; build/test execution was not run in this environment.)*
+*Note:* Root directories `main/`, `test/`, `RUSH/`, `RUSH-Android/`, `RUSH-Flashcards/`, `rush_manual_move_feature/`, `rush_move_mode_system/`, root `AnalyticsEngine.kt`, `rush_move_mode.patch`, and `.zip` archives are historical snapshots/artifacts not included in Gradle compilation. *(Note: Implementation details below reflect static code inspection; build/test execution was not run in this environment.)*
 
 ---
 
 ## 2. Database Schema (`RushDatabase`, Version 9) & Migrations
-Database file: `rush_flashcards.db`. Type converters in `Converters.kt` map enums (`DeckSourceType`, `CardStatus`, `ReviewRating`, `CramDifficulty`, `StudyMode`, `CardType`, `ActivityType`) to `String` (with `StudyCardFilter` also defined in `Converters.kt` for study-type filtering: `FLASHCARDS`, `MCQ`).
+Database file: `rush_flashcards.db`. Type converters in `Converters.kt` map enums (`DeckSourceType`, `CardStatus`, `ReviewRating`, `CramDifficulty`, `StudyMode`, `CardType`, `ActivityType`) to `String` (with `StudyCardFilter` also defined in `Converters.kt` for study-format filtering: `FLASHCARDS`, `MCQ`).
 
 ### Entities & Relationships
 1. **`categories` (`CategoryEntity`)**: `id` (PK), `name`, `parentCategoryId` (nullable self-ref), `description`, `colorHex`, `sortOrder`, `createdAt`, `updatedAt`, `deletedAt`.
@@ -71,7 +70,7 @@ Database file: `rush_flashcards.db`. Type converters in `Converters.kt` map enum
 ---
 
 ## 3. Navigation & Screen Relationships (`RushRoutes` & `MainActivity`)
-`MainActivity` hosts a `ModalNavigationDrawer` wrapping a `Scaffold` with top-bar Undo/Redo triggers (`canUndo` / `canRedo` bound to `vm::undo` and `vm::redo`), persistent `InteractiveMoveTopBanner` and `InteractiveMoveBottomBar` overlays, and a Compose `NavHost` (`startDestination = RushRoutes.HOME`):
+`MainActivity` hosts a `ModalNavigationDrawer` (using `Icons.Rounded.*` and `Icons.AutoMirrored.Rounded.*` across drawer items, top app bar actions, and `SyncStatusTopBarButton`) wrapping a `Scaffold` with top-bar Undo/Redo triggers (`canUndo` / `canRedo` bound to `vm::undo` and `vm::redo`), persistent `InteractiveMoveTopBanner` and `InteractiveMoveBottomBar` overlays, and a Compose `NavHost` (`startDestination = RushRoutes.HOME`):
 - **Drawer Top-Level Routes:**
   - `home` (`HomeScreen`): Dashboard overview, study stats, pinned/recent decks, quick navigation actions.
   - `all_decks` (`AllDecksScreen`): Full deck tree browser, reordering, multi-select move/delete.
@@ -86,8 +85,8 @@ Database file: `rush_flashcards.db`. Type converters in `Converters.kt` map enum
   - `settings` (`SettingsScreen`): Theme, text scale, study timer, FSRS scheduling parameters, and Google Drive backup/sync controls.
 - **Contextual / Parameterized Routes:**
   - `search` (`SearchScreen`): Global search across decks and cards.
-  - `deck/{deckId}` (`DeckDetailScreen`): Deck header, subdeck list, paginated card list (`activeDeckCards`), `StudyCardTypeSelector` (`All`, `Flashcards`, `MCQ` via `DeckModeStats`), `CardEditorDialog`, front/back swap, study launchers, and move mode triggers.
-  - `review/{deckId}?cardType={cardType}` (`ReviewerScreen`): Single-deck FSRS recall study session with optional `StudyCardFilter`.
+  - `deck/{deckId}` (`DeckDetailScreen`): Deck header, subdeck list, paginated card list (`activeDeckCards`), two-step `StudyFormatSelector` (`Flashcards` vs `Multiple Choice` using `RushIcons` and `DeckModeStats`) paired with `Recall` / `Cram` mode launchers, `CardEditorDialog`, front/back swap, and move mode triggers.
+  - `review/{deckId}?cardType={cardType}` (`ReviewerScreen`): Single-deck FSRS recall study session with optional `StudyCardFilter` and interactive MCQ or Flashcard/Cloze rendering.
   - `review_main/{deckId}?cardType={cardType}` (`ReviewerScreen`): Recursive subtree FSRS recall study session across a deck and all nested subdecks with optional `StudyCardFilter`.
   - `review_cram/{deckId}/{filter}?cardType={cardType}` (`ReviewerScreen`): Non-destructive Cram session filtered by `CramDifficulty` (`ALL`, `NONE`, `EASY`, `MODERATE`, `DIFFICULT`) and optional `StudyCardFilter`.
 
@@ -100,11 +99,14 @@ RushApplication
  ├── RushRepository (transactions, Flow aggregation, tracked batch ops, applyUndo/applyRedo, import/export)
  └── GoogleDriveBackupCoordinator (connectivity/mutation observer, Drive REST v3 sync)
        └── RushViewModel (StateFlows, paging, UndoRedoManager, InteractiveMoveSession)
-             └── MainActivity -> Compose Screens & Components
+             └── MainActivity -> Compose Screens & Components (RushIcons + Icons.Rounded)
 ```
-- **Spaced Repetition, Cram & Flashcards/MCQ Filtering (`FsrsScheduler`, `DeckOrganizer`, `CardTypeDetector`, `UndoRedoManager`):**
-  - `DeckDetailScreen` uses `DeckModeStats` (`totalCards`, `flashcardCount`, `mcqCount`, and per-mode due/new/cram counts) and `StudyCardTypeSelector` to pass an optional `StudyCardFilter` (`FLASHCARDS` or `MCQ`) into recall and cram study launchers.
-  - `DeckOrganizer.filterCardsByStudyType`, `buildStudyQueue`, `buildCombinedRecursiveQueue`, `buildCramQueue`, and `nextDueTimestamp` filter cards via `CardTypeDetector.matchesStudyFilter(card, cardFilter)` (matching `CardType.MULTIPLE_CHOICE` for `MCQ`, and `BASIC`/`CLOZE` or non-MCQ cards for `FLASHCARDS`). `ReviewerScreen` still renders standard front/back reveal rather than interactive multiple-choice options.
+- **Spaced Repetition, Cram & Two-Step Flashcards/MCQ Study Flow (`FsrsScheduler`, `DeckOrganizer`, `CardTypeDetector`, `DeckDetailScreen`, `ReviewerScreen`, `UndoRedoManager`):**
+  - `DeckDetailScreen` computes `DeckModeStats` (`totalCards`, `flashcardCount`, `mcqCount`, and per-format due/new/cram counts), resolves a non-null `StudyCardFilter` via `DeckOrganizer.resolveEffectiveStudyCardFilter(...)`, renders `StudyFormatSelector` (`Flashcards` vs `Multiple Choice` with `RushIcons`), and launches `Recall` or `Cram` filtered to that format.
+  - `DeckOrganizer.filterCardsByStudyType`, `buildStudyQueue`, `buildCombinedRecursiveQueue`, `buildCramQueue`, and `nextDueTimestamp` filter cards via `CardTypeDetector.matchesStudyFilter(card, cardFilter)` (matching explicit `CardType.MULTIPLE_CHOICE` and un-overridden legacy `BASIC` MCQs for `MCQ`, and `BASIC`/`CLOZE`/manual overrides for `FLASHCARDS`).
+  - `ReviewerScreen` resolves MCQ rendering via `resolveReviewerMcqMetadata(card)` -> `CardTypeDetector.resolveEffectiveCardType(card)`:
+    - When effective type is `MULTIPLE_CHOICE` with non-empty choices (explicit MCQ or legacy auto-detected `BASIC` MCQ), renders interactive choice cards (`A`..`H`), evaluates user selection (`Correct!`, `Incorrect`, or `Answer Revealed` banner with green/red feedback), displays the resolved correct answer, and reveals the `Rationale` (`mcqMetadata.rationale` or `card.notes`).
+    - When `manualOverride = true` forces `CardType.BASIC` or `CardType.CLOZE`, `resolveEffectiveCardType(card)` prevents MCQ rendering even if residual `McqMetadata` or `A./B./C.` text exists.
   - `FsrsScheduler` computes next `stability`, `difficulty`, `intervalDays`, and `dueAt` for `AGAIN`/`HARD`/`GOOD`/`EASY` ratings, persisting `ReviewHistoryEntity` and recording a `ReviewAction` in `UndoRedoManager`.
   - Cram mode updates `cramDifficulty`, `cramReviewCount`, and `lastCramStudiedAt` without altering FSRS scheduling fields.
 - **Expanded Undo/Redo Stack (`UndoRedoManager`, `RushViewModel`, `RushRepository`):**

@@ -13,14 +13,15 @@
 ---
 
 ## 2. Canonical Project & Build Rules
-- **Active Module:** `:app` (`app/src/main/` for production Kotlin/resources, `app/src/test/` for JVM unit tests; 21 test files exist in `app/src/test/java/com/rush/flashcards/`).
-- **Do Not Touch Stale Copies:** Ignore `main/`, `test/`, `RUSH/`, `RUSH-Android/`, `RUSH-Flashcards/`, `rush_manual_move_feature/`, `rush_move_mode_system/`, and root `AnalyticsEngine.kt` unless explicitly asked to clean up the repository.
+- **Active Module:** `:app` (`app/src/main/` contains 84 production files; `app/src/test/java/com/rush/flashcards/` contains 21 JVM unit test files).
+- **Do Not Touch Stale Copies:** Ignore `main/`, `test/`, `RUSH/`, `RUSH-Android/`, `RUSH-Flashcards/`, `rush_manual_move_feature/`, `rush_move_mode_system/`, root `AnalyticsEngine.kt`, `rush_move_mode.patch`, and embedded `.zip` archives unless explicitly asked to clean up the repository.
 - **Tech Stack & Tooling:**
   - Kotlin `2.0.20`, AGP `8.5.2`, KSP `2.0.20-1.0.25`, `compileSdk = 35`, `minSdk = 26`, `targetSdk = 35`, JVM `17`.
-  - Jetpack Compose (BOM `2024.09.03`), Material 3, Navigation Compose `2.8.2`.
+  - Jetpack Compose (BOM `2024.09.03`), Material 3, Material Icons Extended, Navigation Compose `2.8.2`.
   - Room `2.6.1` (`RushDatabase`, schema `version = 9`), OkHttp `4.12.0`, Kotlinx Serialization `1.7.3`, Coroutines `1.9.0`, `zstd-jni:1.5.6-6`.
+- **Missing Wrapper & CI Files:** The repository includes `gradle/wrapper/gradle-wrapper.properties` and `gradle/libs.versions.toml`, but does **not** contain `gradlew`, `gradlew.bat`, `gradle/wrapper/gradle-wrapper.jar`, `app/debug.keystore`, or `.github/` workflows. Do not invent or assume missing wrapper binaries or workflows.
 - **Dependency Wiring:** Dependencies are manually instantiated in `RushApplication` (`database`, `imageStorage`, `repository`, `driveBackupCoordinator`) and passed into `RushViewModel` (`AndroidViewModel`). Do not introduce Hilt/Dagger unless explicitly requested.
-- **Verification Caveat:** Codebase changes documented in this workspace are **present in the codebase but not build/runtime-verified**; no Gradle build or test execution was performed in this environment.
+- **Verification Caveat:** Codebase changes documented in this workspace are **present in the codebase via static inspection only**; no Gradle build or test execution was performed in this environment.
 
 ---
 
@@ -32,9 +33,10 @@
   - Use paginated card loading (`RushViewModel.ensureDeckCardsLoaded` / `loadMoreDeckCards`, default `pageSize = 60`) for large decks.
 - **Soft-Delete Invariant:** `CategoryEntity`, `DeckEntity`, `CardEntity`, and `ReviewHistoryEntity` use `deletedAt: Long?` for Trash recovery. All active queries must exclude soft-deleted rows (`deletedAt IS NULL`).
 - **Database Migrations:** Any schema change to Room entities requires bumping `@Database(version = ...)` in `RushDatabase.kt` and adding an explicit `Migration(from, to)` in `RushDatabase.getInstance()`. Preserve the known `MIGRATION_8_9` index/column caveat unless explicitly addressing migrations.
-- **Card Classification & Study Filtering:**
-  - Route card creation/editing classification through `CardTypeDetector.detect(...)` / `classifyManually(...)` so `cardType` (`BASIC`, `CLOZE`, `MULTIPLE_CHOICE`) and `typeMetadataJson` (`manualOverride` + `McqMetadata`) stay consistent.
-  - Route study-type filtering through `StudyCardFilter` (`FLASHCARDS`, `MCQ`), `DeckOrganizer.filterCardsByStudyType(...)`, `DeckOrganizer.computeDeckModeStats(...)`, and `RushRoutes` `?cardType=` query parameters without altering interactive reviewer UI until explicitly requested.
+- **Card Classification, Study Format Filtering & Iconography:**
+  - Route card creation/editing classification through `CardTypeDetector.detect(...)` / `classifyManually(...)` and effective-type resolution through `CardTypeDetector.resolveEffectiveCardType(card)` so manual `BASIC`/`CLOZE` overrides (`manualOverride = true` in `typeMetadataJson`) are never misclassified or rendered as `MULTIPLE_CHOICE`.
+  - Route study-format selection through `StudyCardFilter` (`FLASHCARDS`, `MCQ`), `DeckOrganizer.resolveEffectiveStudyCardFilter(...)`, `DeckOrganizer.computeDeckModeStats(...)`, `DeckDetailScreen` (`StudyFormatSelector`), `ReviewerScreen` (`resolveReviewerMcqMetadata`), and `RushRoutes` `?cardType=` query parameters.
+  - Use rounded Material icons (`Icons.Rounded.*` / `Icons.AutoMirrored.Rounded.*`) and standalone curved glyphs in `RushIcons` rather than `Icons.Filled.*` or boxed icon tiles.
 - **Undo/Redo Guardrails:**
   - Record reversible domain snapshots via `UndoRedoManager.record(...)` or `UndoRedoManager.recordGrouped(...)` (with `groupKey` and `windowMs`), execute undo/redo inside `UndoRedoManager.withoutRecording { ... }` / `beginApplying()` / `endApplying()`, and keep `@Serializable` `UndoableAction` / `UndoRedoSerializedState` backward-compatible.
   - Note that `UndoRedoManager.serializeState()` and `restoreSerializedState(raw)` exist on `UndoRedoManager`, while persistence across app restarts is currently incomplete.

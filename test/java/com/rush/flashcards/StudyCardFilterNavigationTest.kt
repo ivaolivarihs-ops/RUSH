@@ -12,6 +12,7 @@ import com.rush.flashcards.domain.ClozeParser
 import com.rush.flashcards.domain.DeckModeStats
 import com.rush.flashcards.domain.DeckOrganizer
 import com.rush.flashcards.ui.navigation.RushRoutes
+import com.rush.flashcards.ui.screens.resolveReviewerMcqMetadata
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -359,7 +360,7 @@ class StudyCardFilterNavigationTest {
     }
 
     @Test
-    fun `resolveEffectiveStudyCardFilter handles MCQ-only Flashcards-only empty and mixed decks`() {
+    fun `resolveEffectiveStudyCardFilter preserves explicit format selection and resolves defaults`() {
         val mcqOnlyStats = DeckModeStats(
             totalCards = 4,
             flashcardCount = 0,
@@ -372,7 +373,7 @@ class StudyCardFilterNavigationTest {
             DeckOrganizer.resolveEffectiveStudyCardFilter(null, mcqOnlyStats)
         )
         assertEquals(
-            StudyCardFilter.MCQ,
+            StudyCardFilter.FLASHCARDS,
             DeckOrganizer.resolveEffectiveStudyCardFilter(StudyCardFilter.FLASHCARDS, mcqOnlyStats)
         )
         assertEquals(
@@ -387,21 +388,42 @@ class StudyCardFilterNavigationTest {
         )
         assertTrue(flashcardsOnlyStats.hasFlashcards)
         assertFalse(flashcardsOnlyStats.hasMcq)
-        assertNull(DeckOrganizer.resolveEffectiveStudyCardFilter(null, flashcardsOnlyStats))
-        assertNull(DeckOrganizer.resolveEffectiveStudyCardFilter(StudyCardFilter.FLASHCARDS, flashcardsOnlyStats))
-        assertNull(DeckOrganizer.resolveEffectiveStudyCardFilter(StudyCardFilter.MCQ, flashcardsOnlyStats))
+        assertEquals(
+            StudyCardFilter.FLASHCARDS,
+            DeckOrganizer.resolveEffectiveStudyCardFilter(null, flashcardsOnlyStats)
+        )
+        assertEquals(
+            StudyCardFilter.FLASHCARDS,
+            DeckOrganizer.resolveEffectiveStudyCardFilter(StudyCardFilter.FLASHCARDS, flashcardsOnlyStats)
+        )
+        assertEquals(
+            StudyCardFilter.MCQ,
+            DeckOrganizer.resolveEffectiveStudyCardFilter(StudyCardFilter.MCQ, flashcardsOnlyStats)
+        )
 
         val emptyStats = DeckModeStats()
-        assertNull(DeckOrganizer.resolveEffectiveStudyCardFilter(null, emptyStats))
-        assertNull(DeckOrganizer.resolveEffectiveStudyCardFilter(StudyCardFilter.FLASHCARDS, emptyStats))
-        assertNull(DeckOrganizer.resolveEffectiveStudyCardFilter(StudyCardFilter.MCQ, emptyStats))
+        assertEquals(
+            StudyCardFilter.FLASHCARDS,
+            DeckOrganizer.resolveEffectiveStudyCardFilter(null, emptyStats)
+        )
+        assertEquals(
+            StudyCardFilter.FLASHCARDS,
+            DeckOrganizer.resolveEffectiveStudyCardFilter(StudyCardFilter.FLASHCARDS, emptyStats)
+        )
+        assertEquals(
+            StudyCardFilter.MCQ,
+            DeckOrganizer.resolveEffectiveStudyCardFilter(StudyCardFilter.MCQ, emptyStats)
+        )
 
         val mixedStats = DeckModeStats(
             totalCards = 7,
             flashcardCount = 4,
             mcqCount = 3
         )
-        assertNull(DeckOrganizer.resolveEffectiveStudyCardFilter(null, mixedStats))
+        assertEquals(
+            StudyCardFilter.FLASHCARDS,
+            DeckOrganizer.resolveEffectiveStudyCardFilter(null, mixedStats)
+        )
         assertEquals(
             StudyCardFilter.FLASHCARDS,
             DeckOrganizer.resolveEffectiveStudyCardFilter(StudyCardFilter.FLASHCARDS, mixedStats)
@@ -410,6 +432,64 @@ class StudyCardFilterNavigationTest {
             StudyCardFilter.MCQ,
             DeckOrganizer.resolveEffectiveStudyCardFilter(StudyCardFilter.MCQ, mixedStats)
         )
+    }
+
+    @Test
+    fun `reviewer MCQ classification honors legacy auto-detection and blocks manual BASIC or CLOZE overrides`() {
+        val mcqPrompt = "Most specific autoantibody for SLE?\nA. Anti-dsDNA\nB. Anti-CCP\nC. Anti-mitochondrial"
+
+        // 1. Explicit MULTIPLE_CHOICE card resolves MCQ metadata
+        val explicitDetected = CardTypeDetector.detect(
+            front = mcqPrompt,
+            back = "A",
+            explicitCardType = CardType.MULTIPLE_CHOICE,
+            manualOverride = true
+        )
+        val explicitMcqCard = CardEntity(
+            id = "explicit_mcq",
+            deckId = "d1",
+            front = mcqPrompt,
+            back = "A",
+            cardType = CardType.MULTIPLE_CHOICE,
+            typeMetadataJson = explicitDetected.metadataJson
+        )
+        assertEquals(CardType.MULTIPLE_CHOICE, CardTypeDetector.resolveEffectiveCardType(explicitMcqCard))
+        val resolvedExplicitMeta = resolveReviewerMcqMetadata(explicitMcqCard)
+        assertEquals(3, resolvedExplicitMeta?.choices?.size)
+        assertEquals("A", resolvedExplicitMeta?.correctAnswer)
+
+        // 2. Legacy BASIC card without manualOverride auto-detects as MULTIPLE_CHOICE
+        val legacyMcqCard = CardEntity(
+            id = "legacy_mcq",
+            deckId = "d1",
+            front = mcqPrompt,
+            back = "A",
+            cardType = CardType.BASIC,
+            typeMetadataJson = null
+        )
+        assertEquals(CardType.MULTIPLE_CHOICE, CardTypeDetector.resolveEffectiveCardType(legacyMcqCard))
+        val resolvedLegacyMeta = resolveReviewerMcqMetadata(legacyMcqCard)
+        assertEquals(3, resolvedLegacyMeta?.choices?.size)
+
+        // 3. Manually overridden BASIC card (even with residual McqMetadata and A/B/C text) MUST NOT render as MCQ
+        val overriddenBasicCard = CardTypeDetector.classifyManually(explicitMcqCard, CardType.BASIC)
+        assertEquals(CardType.BASIC, overriddenBasicCard.cardType)
+        assertEquals(CardType.BASIC, CardTypeDetector.resolveEffectiveCardType(overriddenBasicCard))
+        assertNull(resolveReviewerMcqMetadata(overriddenBasicCard))
+
+        // 4. Manually overridden CLOZE card MUST NOT render as MCQ
+        val clozeWithOptionsFront = "{{c1::Anti-dsDNA}} is specific for SLE:\nA. True\nB. False\nC. Unknown"
+        val clozeCardBase = CardEntity(
+            id = "manual_cloze",
+            deckId = "d1",
+            front = clozeWithOptionsFront,
+            back = "Anti-dsDNA",
+            cardType = CardType.CLOZE
+        )
+        val overriddenClozeCard = CardTypeDetector.classifyManually(clozeCardBase, CardType.CLOZE)
+        assertEquals(CardType.CLOZE, overriddenClozeCard.cardType)
+        assertEquals(CardType.CLOZE, CardTypeDetector.resolveEffectiveCardType(overriddenClozeCard))
+        assertNull(resolveReviewerMcqMetadata(overriddenClozeCard))
     }
 
     @Test
