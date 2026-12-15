@@ -47,10 +47,10 @@ fun ReviewerScreen(
     onRecordCramPractice: (CardEntity) -> Unit = {},
     onFinish: () -> Unit
 ) {
-    val sessionId = remember { UUID.randomUUID().toString() }
+    val sessionId = remember(cards, mode) { UUID.randomUUID().toString() }
     var activeQueue by remember(cards) { mutableStateOf(ClozeParser.expandCardsForStudy(cards)) }
     var index by remember(cards) { mutableIntStateOf(0) }
-    var showAnswer by remember { mutableStateOf(false) }
+    var showAnswer by remember(cards, activeQueue) { mutableStateOf(false) }
 
     LaunchedEffect(activeQueue.size, index, nextDueAtMs, mode) {
         if (mode == StudyMode.RECALL && (activeQueue.isEmpty() || index >= activeQueue.size)) {

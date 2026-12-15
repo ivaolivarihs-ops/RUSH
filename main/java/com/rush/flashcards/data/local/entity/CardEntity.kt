@@ -15,15 +15,24 @@ import kotlinx.serialization.Serializable
             parentColumns = ["id"],
             childColumns = ["deckId"],
             onDelete = ForeignKey.CASCADE
+        ),
+        ForeignKey(
+            entity = CategoryEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["categoryId"],
+            onDelete = ForeignKey.SET_NULL
         )
     ],
     indices = [
         Index("deckId"),
+        Index("categoryId"),
+        Index("cardType"),
         Index("isFavorite"),
         Index("status"),
         Index("dueAt"),
         Index("cramDifficulty"),
-        Index("deletedAt")
+        Index("deletedAt"),
+        Index(value = ["categoryId", "deletedAt"])
     ]
 )
 data class CardEntity(
@@ -32,6 +41,9 @@ data class CardEntity(
     val front: String,
     val back: String,
     val notes: String = "",
+    val categoryId: String? = null,
+    val cardType: CardType = CardType.BASIC,
+    val typeMetadataJson: String? = null,
     val isFavorite: Boolean = false,
     val cramDifficulty: CramDifficulty = CramDifficulty.NONE,
     val cramReviewCount: Int = 0,

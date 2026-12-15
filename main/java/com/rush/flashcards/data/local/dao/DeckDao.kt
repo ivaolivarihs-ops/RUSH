@@ -186,6 +186,9 @@ interface DeckDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertIgnore(decks: List<DeckEntity>)
 
+    @Update
+    suspend fun updateAll(decks: List<DeckEntity>)
+
     @Query("UPDATE decks SET title = :title, updatedAt = :updatedAt WHERE id = :id")
     suspend fun rename(id: String, title: String, updatedAt: Long = System.currentTimeMillis())
 
@@ -224,6 +227,9 @@ interface DeckDao {
 
     @Query("DELETE FROM decks WHERE id = :id")
     suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM decks WHERE id IN (:deckIds)")
+    suspend fun deleteByIds(deckIds: List<String>)
 
     @Query("DELETE FROM decks WHERE deletedAt IS NOT NULL")
     suspend fun permanentlyDeleteAllTrashed(): Int
