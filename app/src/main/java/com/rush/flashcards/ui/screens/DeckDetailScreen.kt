@@ -46,6 +46,7 @@ import com.rush.flashcards.data.local.entity.CategoryEntity
 import com.rush.flashcards.data.local.entity.CramDifficulty
 import com.rush.flashcards.data.local.entity.DeckEntity
 import com.rush.flashcards.data.local.entity.CardType
+import com.rush.flashcards.data.local.entity.StudyCardFilter
 import com.rush.flashcards.data.local.entity.StudyMode
 import com.rush.flashcards.domain.DeckOrganizer
 import com.rush.flashcards.domain.McqMetadata
@@ -55,7 +56,10 @@ import com.rush.flashcards.ui.components.DeckCard
 import com.rush.flashcards.ui.components.DifficultyIndicatorBar
 import com.rush.flashcards.ui.components.FormattedCardText
 import com.rush.flashcards.ui.components.LocalCardImageRow
+import com.rush.flashcards.ui.components.RushIcons
 import java.io.File
+
+private val RushNonVioletIconColor = Color(0xFFD6A441)
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -75,8 +79,8 @@ fun DeckDetailScreen(
     imagesByCard: Map<String, List<CardImageEntity>>,
     imageFileProvider: (String) -> File?,
     onNavigateHome: () -> Unit,
-    onStudyRecall: () -> Unit,
-    onStudyCram: (Set<CramDifficulty>) -> Unit,
+    onStudyRecall: (StudyCardFilter?) -> Unit,
+    onStudyCram: (Set<CramDifficulty>, StudyCardFilter?) -> Unit,
     onOpenSubdeck: (String) -> Unit,
     onStudySubdeck: (String) -> Unit,
     onCreateSubdeck: (title: String, description: String) -> Unit,
@@ -123,7 +127,8 @@ fun DeckDetailScreen(
     var pendingApkgExportFileName by remember { mutableStateOf<String?>(null) }
     var showDeckMenu by remember { mutableStateOf(false) }
     var showExportMenu by remember { mutableStateOf(false) }
-    var selectedStudyMode by remember { mutableStateOf<StudyMode?>(null) }
+    var selectedStudyMode by remember(deck.id) { mutableStateOf<StudyMode?>(null) }
+    var selectedCardFilter by remember(deck.id) { mutableStateOf<StudyCardFilter?>(null) }
     var isSelectionMode by remember { mutableStateOf(false) }
     var selectedCardIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var selectedSubdeckIds by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -300,7 +305,7 @@ fun DeckDetailScreen(
                                 Icon(
                                     Icons.Filled.Folder,
                                     contentDescription = null,
-                                    tint = Color(0xFFD6A441),
+                                    tint = RushNonVioletIconColor,
                                     modifier = Modifier.size(26.dp)
                                 )
                                 Column {
@@ -311,8 +316,13 @@ fun DeckDetailScreen(
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis
                                     )
+                                    val cardBreakdownText = if (modeStats.hasMcq) {
+                                        "${modeStats.flashcardCount} flashcards • ${modeStats.mcqCount} MCQ"
+                                    } else {
+                                        "${modeStats.totalCards} flashcards"
+                                    }
                                     Text(
-                                        "${modeStats.childDeckCount} subdecks • ${modeStats.totalCards} flashcards",
+                                        "${modeStats.childDeckCount} subdecks • $cardBreakdownText",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -418,155 +428,221 @@ fun DeckDetailScreen(
                             Text(deck.description, style = MaterialTheme.typography.bodyMedium)
                         }
 
-                        if (!deck.isMainDeck) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                val recallSelected = selectedStudyMode == StudyMode.RECALL
-                                val cramSelected = selectedStudyMode == StudyMode.CRAM
+                        if (!deck.isMainDeck || modeStats.totalCards > 0) {
+                            // Step 1: Show Flashcards and Multiple Choice (MCQ) buttons first
+                            StudyFormatSelector(
+                                modeStats = modeStats,
+                                selectedFormat = selectedCardFilter,
+                                onSelectFormat = { chosenFormat ->
+                                    if (selectedCardFilter != chosenFormat) {
+                                        selectedCardFilter = chosenFormat
+                                        selectedStudyMode = null
+                                    }
+                                }
+                            )
 
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = if (recallSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.primaryContainer,
-                                    border = if (recallSelected) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(52.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .clickable(enabled = modeStats.totalCards > 0) {
-                                            selectedStudyMode = if (recallSelected) null else StudyMode.RECALL
-                                        }
+                            // Step 2: After selecting either format, display Recall and Cram mode options
+                            selectedCardFilter?.let { activeFilter ->
+                                val filteredTotal = modeStats.totalCardsFor(activeFilter)
+                                val filteredDue = modeStats.dueCardsFor(activeFilter)
+                                val filteredNew = modeStats.newCardsFor(activeFilter)
+                                val filteredEasy = modeStats.easyCountFor(activeFilter)
+                                val filteredModerate = modeStats.moderateCountFor(activeFilter)
+                                val filteredDifficult = modeStats.difficultCountFor(activeFilter)
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.Center,
-                                        modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp)
-                                    ) {
-                                        val tint = if (recallSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onPrimaryContainer
-                                        Icon(Icons.Filled.Psychology, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
-                                        Spacer(Modifier.width(8.dp))
-                                        Text("RECALL", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = tint)
-                                    }
-                                }
+                                    val recallSelected = selectedStudyMode == StudyMode.RECALL
+                                    val cramSelected = selectedStudyMode == StudyMode.CRAM
 
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = if (cramSelected) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.secondaryContainer,
-                                    border = if (cramSelected) BorderStroke(2.dp, MaterialTheme.colorScheme.secondary) else null,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(52.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .clickable(enabled = modeStats.totalCards > 0) {
-                                            selectedStudyMode = if (cramSelected) null else StudyMode.CRAM
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = if (recallSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.primaryContainer,
+                                        border = if (recallSelected) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(52.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable(enabled = filteredTotal > 0) {
+                                                selectedStudyMode = if (recallSelected) null else StudyMode.RECALL
+                                            }
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.Center,
+                                            modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp)
+                                        ) {
+                                            val textTint = if (recallSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onPrimaryContainer
+                                            Icon(
+                                                RushIcons.Recall,
+                                                contentDescription = null,
+                                                tint = if (recallSelected) textTint else RushNonVioletIconColor,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                            Spacer(Modifier.width(8.dp))
+                                            Text("RECALL", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = textTint)
                                         }
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.Center,
-                                        modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp)
+                                    }
+
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = if (cramSelected) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.secondaryContainer,
+                                        border = if (cramSelected) BorderStroke(2.dp, MaterialTheme.colorScheme.secondary) else null,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(52.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable(enabled = filteredTotal > 0) {
+                                                selectedStudyMode = if (cramSelected) null else StudyMode.CRAM
+                                            }
                                     ) {
-                                        val tint = if (cramSelected) MaterialTheme.colorScheme.onSecondary else MaterialTheme.colorScheme.onSecondaryContainer
-                                        Icon(Icons.Filled.Bolt, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
-                                        Spacer(Modifier.width(8.dp))
-                                        Text("CRAM", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = tint)
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.Center,
+                                            modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp)
+                                        ) {
+                                            val textTint = if (cramSelected) MaterialTheme.colorScheme.onSecondary else MaterialTheme.colorScheme.onSecondaryContainer
+                                            Icon(
+                                                RushIcons.Cram,
+                                                contentDescription = null,
+                                                tint = if (cramSelected) textTint else RushNonVioletIconColor,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                            Spacer(Modifier.width(8.dp))
+                                            Text("CRAM", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = textTint)
+                                        }
                                     }
                                 }
-                            }
 
-                            if (selectedStudyMode == StudyMode.RECALL && modeStats.totalCards > 0) {
-                                val scheduledLaterCount = (modeStats.totalCards - modeStats.dueCards - modeStats.newCards).coerceAtLeast(0)
-                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                        StudyCategoryPill(label = "Due (${modeStats.dueCards})", color = CramColors.Difficult, modifier = Modifier.weight(1f))
-                                        StudyCategoryPill(label = "New (${modeStats.newCards})", color = Color(0xFF1E88E5), modifier = Modifier.weight(1f))
-                                        StudyCategoryPill(label = "Scheduled ($scheduledLaterCount)", color = CramColors.Easy, modifier = Modifier.weight(1f))
-                                    }
-                                    Button(onClick = onStudyRecall, modifier = Modifier.fillMaxWidth()) {
-                                        Text("START RECALL", fontWeight = FontWeight.Bold)
-                                    }
-                                }
-                            }
-
-                            if (selectedStudyMode == StudyMode.CRAM && modeStats.totalCards > 0) {
-                                var selectedCramDifficulties by remember(deck.id) { mutableStateOf<Set<CramDifficulty>>(emptySet()) }
-                                val isAllSelected = selectedCramDifficulties.isEmpty()
-                                val matchingCramCount = if (isAllSelected) {
-                                    modeStats.totalCards
-                                } else {
-                                    (if (CramDifficulty.EASY in selectedCramDifficulties) modeStats.easyCount else 0) +
-                                        (if (CramDifficulty.MODERATE in selectedCramDifficulties) modeStats.moderateCount else 0) +
-                                        (if (CramDifficulty.DIFFICULT in selectedCramDifficulties) modeStats.difficultCount else 0)
-                                }
-
-                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (filteredTotal == 0) {
                                     Text(
-                                        "Select difficulty:",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.SemiBold,
+                                        text = if (activeFilter == StudyCardFilter.MCQ) {
+                                            "No Multiple Choice cards in this deck yet."
+                                        } else {
+                                            "No Flashcards in this deck yet."
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                        CramSelectableOption(
-                                            label = "Easy (${modeStats.easyCount})",
-                                            color = CramColors.Easy,
-                                            selected = CramDifficulty.EASY in selectedCramDifficulties,
-                                            enabled = modeStats.easyCount > 0,
-                                            onClick = {
-                                                selectedCramDifficulties = if (CramDifficulty.EASY in selectedCramDifficulties) {
-                                                    selectedCramDifficulties - CramDifficulty.EASY
-                                                } else {
-                                                    selectedCramDifficulties + CramDifficulty.EASY
-                                                }
-                                            },
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        CramSelectableOption(
-                                            label = "Moderate (${modeStats.moderateCount})",
-                                            color = CramColors.Moderate,
-                                            selected = CramDifficulty.MODERATE in selectedCramDifficulties,
-                                            enabled = modeStats.moderateCount > 0,
-                                            onClick = {
-                                                selectedCramDifficulties = if (CramDifficulty.MODERATE in selectedCramDifficulties) {
-                                                    selectedCramDifficulties - CramDifficulty.MODERATE
-                                                } else {
-                                                    selectedCramDifficulties + CramDifficulty.MODERATE
-                                                }
-                                            },
-                                            modifier = Modifier.weight(1f)
-                                        )
+                                }
+
+                                if (selectedStudyMode == StudyMode.RECALL && filteredTotal > 0) {
+                                    val scheduledLaterCount = (filteredTotal - filteredDue - filteredNew).coerceAtLeast(0)
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                            StudyCategoryPill(label = "Due ($filteredDue)", color = CramColors.Difficult, modifier = Modifier.weight(1f))
+                                            StudyCategoryPill(label = "New ($filteredNew)", color = Color(0xFF1E88E5), modifier = Modifier.weight(1f))
+                                            StudyCategoryPill(label = "Scheduled ($scheduledLaterCount)", color = CramColors.Easy, modifier = Modifier.weight(1f))
+                                        }
+                                        Button(
+                                            onClick = { onStudyRecall(activeFilter) },
+                                            enabled = filteredTotal > 0,
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            val startLabel = when (activeFilter) {
+                                                StudyCardFilter.FLASHCARDS -> "START FLASHCARDS RECALL"
+                                                StudyCardFilter.MCQ -> "START MULTIPLE CHOICE RECALL"
+                                            }
+                                            Text(startLabel, fontWeight = FontWeight.Bold)
+                                        }
                                     }
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                        CramSelectableOption(
-                                            label = "Difficult (${modeStats.difficultCount})",
-                                            color = CramColors.Difficult,
-                                            selected = CramDifficulty.DIFFICULT in selectedCramDifficulties,
-                                            enabled = modeStats.difficultCount > 0,
-                                            onClick = {
-                                                selectedCramDifficulties = if (CramDifficulty.DIFFICULT in selectedCramDifficulties) {
-                                                    selectedCramDifficulties - CramDifficulty.DIFFICULT
-                                                } else {
-                                                    selectedCramDifficulties + CramDifficulty.DIFFICULT
-                                                }
-                                            },
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        CramSelectableOption(
-                                            label = "ALL (${modeStats.totalCards})",
-                                            color = MaterialTheme.colorScheme.secondary,
-                                            selected = isAllSelected,
-                                            enabled = modeStats.totalCards > 0,
-                                            onClick = { selectedCramDifficulties = emptySet() },
-                                            modifier = Modifier.weight(1f)
-                                        )
+                                }
+
+                                if (selectedStudyMode == StudyMode.CRAM && filteredTotal > 0) {
+                                    var selectedCramDifficulties by remember(deck.id) { mutableStateOf<Set<CramDifficulty>>(emptySet()) }
+                                    LaunchedEffect(activeFilter, filteredEasy, filteredModerate, filteredDifficult) {
+                                        selectedCramDifficulties = selectedCramDifficulties.filter { diff ->
+                                            when (diff) {
+                                                CramDifficulty.EASY -> filteredEasy > 0
+                                                CramDifficulty.MODERATE -> filteredModerate > 0
+                                                CramDifficulty.DIFFICULT -> filteredDifficult > 0
+                                                CramDifficulty.NONE -> false
+                                            }
+                                        }.toSet()
                                     }
-                                    Button(
-                                        onClick = { onStudyCram(selectedCramDifficulties) },
-                                        enabled = matchingCramCount > 0,
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Text("START CRAMMING", fontWeight = FontWeight.Bold)
+                                    val isAllSelected = selectedCramDifficulties.isEmpty()
+                                    val matchingCramCount = if (isAllSelected) {
+                                        filteredTotal
+                                    } else {
+                                        (if (CramDifficulty.EASY in selectedCramDifficulties) filteredEasy else 0) +
+                                            (if (CramDifficulty.MODERATE in selectedCramDifficulties) filteredModerate else 0) +
+                                            (if (CramDifficulty.DIFFICULT in selectedCramDifficulties) filteredDifficult else 0)
+                                    }
+
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text(
+                                            "Select difficulty:",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                            CramSelectableOption(
+                                                label = "Easy ($filteredEasy)",
+                                                color = CramColors.Easy,
+                                                selected = CramDifficulty.EASY in selectedCramDifficulties,
+                                                enabled = filteredEasy > 0,
+                                                onClick = {
+                                                    selectedCramDifficulties = if (CramDifficulty.EASY in selectedCramDifficulties) {
+                                                        selectedCramDifficulties - CramDifficulty.EASY
+                                                    } else {
+                                                        selectedCramDifficulties + CramDifficulty.EASY
+                                                    }
+                                                },
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            CramSelectableOption(
+                                                label = "Moderate ($filteredModerate)",
+                                                color = CramColors.Moderate,
+                                                selected = CramDifficulty.MODERATE in selectedCramDifficulties,
+                                                enabled = filteredModerate > 0,
+                                                onClick = {
+                                                    selectedCramDifficulties = if (CramDifficulty.MODERATE in selectedCramDifficulties) {
+                                                        selectedCramDifficulties - CramDifficulty.MODERATE
+                                                    } else {
+                                                        selectedCramDifficulties + CramDifficulty.MODERATE
+                                                    }
+                                                },
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                        }
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                            CramSelectableOption(
+                                                label = "Difficult ($filteredDifficult)",
+                                                color = CramColors.Difficult,
+                                                selected = CramDifficulty.DIFFICULT in selectedCramDifficulties,
+                                                enabled = filteredDifficult > 0,
+                                                onClick = {
+                                                    selectedCramDifficulties = if (CramDifficulty.DIFFICULT in selectedCramDifficulties) {
+                                                        selectedCramDifficulties - CramDifficulty.DIFFICULT
+                                                    } else {
+                                                        selectedCramDifficulties + CramDifficulty.DIFFICULT
+                                                    }
+                                                },
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            CramSelectableOption(
+                                                label = "ALL ($filteredTotal)",
+                                                color = MaterialTheme.colorScheme.secondary,
+                                                selected = isAllSelected,
+                                                enabled = filteredTotal > 0,
+                                                onClick = { selectedCramDifficulties = emptySet() },
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                        }
+                                        Button(
+                                            onClick = { onStudyCram(selectedCramDifficulties, activeFilter) },
+                                            enabled = matchingCramCount > 0,
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            val cramLabel = when (activeFilter) {
+                                                StudyCardFilter.FLASHCARDS -> "START FLASHCARDS CRAM"
+                                                StudyCardFilter.MCQ -> "START MULTIPLE CHOICE CRAM"
+                                            }
+                                            Text(cramLabel, fontWeight = FontWeight.Bold)
+                                        }
                                     }
                                 }
                             }
@@ -840,828 +916,3 @@ fun DeckDetailScreen(
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    if (isSelectionMode) {
-                                        Checkbox(
-                                            checked = isSelected,
-                                            onCheckedChange = {
-                                                selectedCardIds = if (isSelected) selectedCardIds - card.id else selectedCardIds + card.id
-                                            }
-                                        )
-                                    }
-                                    Box(modifier = Modifier.weight(1f)) {
-                                        DifficultyIndicatorBar(
-                                            difficulty = card.cramDifficulty,
-                                            interactive = false
-                                        )
-                                    }
-                                }
-                                FormattedCardText(
-                                    text = card.front,
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
-                                )
-                                if (frontFiles.isNotEmpty()) {
-                                    LocalCardImageRow(files = frontFiles)
-                                }
-                                if (card.back.isNotBlank()) {
-                                    HorizontalDivider()
-                                    FormattedCardText(
-                                        text = card.back,
-                                        style = MaterialTheme.typography.bodyMedium
-                                    )
-                                }
-                                if (backFiles.isNotEmpty()) {
-                                    LocalCardImageRow(files = backFiles)
-                                }
-                                if (card.notes.isNotBlank()) {
-                                    Text(
-                                        card.notes,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Text(
-                                        "${card.status.name} • ${card.reviewCount} reviews",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    Row {
-                                        IconButton(onClick = { editingCard = card }) {
-                                            Icon(Icons.Filled.Edit, contentDescription = "Edit")
-                                        }
-                                        IconButton(onClick = { onDuplicateCard(card) }) {
-                                            Icon(Icons.Filled.ContentCopy, contentDescription = "Duplicate")
-                                        }
-                                        IconButton(onClick = { onDeleteCard(card.id) }) {
-                                            Icon(Icons.Filled.Delete, contentDescription = "Delete")
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if (hasMoreCards || isLoadingMoreCards) {
-                        item(key = "load_more_cards_footer") {
-                            Box(
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                if (isLoadingMoreCards) {
-                                    CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.5.dp)
-                                } else {
-                                    OutlinedButton(onClick = onLoadMoreCards) {
-                                        Text("Load More (${cards.size} / $totalCardCount)")
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    }
-                }
-            }
-        }
-    }
-
-    if (showNewCardEditor) {
-        CardEditorDialog(
-            existingCard = null,
-            currentDeckId = deck.id,
-            allDecks = allDecks,
-            cardImages = emptyList(),
-            imageFileProvider = imageFileProvider,
-            onSaveNew = { f, b, n, fUris, bUris, cType, manual, mcq ->
-                onAddCardWithImages(f, b, n, fUris, bUris, cType, manual, mcq)
-            },
-            onAutoSaveExisting = { _, _, _, _, _, _, _, _, _ -> },
-            onAttachImageToExisting = { _, _, _ -> },
-            onRemoveExistingImage = {},
-            onDismiss = { showNewCardEditor = false }
-        )
-    }
-
-    if (showNewSubdeckDialog) {
-        var subTitle by remember { mutableStateOf("") }
-        var subDesc by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { showNewSubdeckDialog = false },
-            title = { Text("New Subdeck") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = subTitle,
-                        onValueChange = { subTitle = it },
-                        label = { Text("Deck Name") },
-                        singleLine = true
-                    )
-                    OutlinedTextField(
-                        value = subDesc,
-                        onValueChange = { subDesc = it },
-                        label = { Text("Description (optional)") },
-                        singleLine = true
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        onCreateSubdeck(subTitle, subDesc)
-                        showNewSubdeckDialog = false
-                    },
-                    enabled = subTitle.isNotBlank()
-                ) { Text("Create") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showNewSubdeckDialog = false }) { Text("Cancel") }
-            }
-        )
-    }
-
-    editingCard?.let { card ->
-        val liveCard = cards.firstOrNull { it.id == card.id } ?: card
-        CardEditorDialog(
-            existingCard = liveCard,
-            currentDeckId = deck.id,
-            allDecks = allDecks,
-            cardImages = imagesByCard[liveCard.id].orEmpty(),
-            imageFileProvider = imageFileProvider,
-            onSaveNew = { _, _, _, _, _, _, _, _ -> },
-            onAutoSaveExisting = onAutoSaveCard,
-            onAttachImageToExisting = onAttachImageToCard,
-            onRemoveExistingImage = onRemoveCardImage,
-            onSwapExistingImages = { onSwapCardImages(liveCard.id) },
-            onDismiss = { editingCard = null }
-        )
-    }
-
-    renamingDeckTarget?.let { (targetId, initialTitle) ->
-        var newTitle by remember(targetId) { mutableStateOf(initialTitle) }
-        AlertDialog(
-            onDismissRequest = { renamingDeckTarget = null },
-            title = { Text("Rename Deck") },
-            text = { OutlinedTextField(value = newTitle, onValueChange = { newTitle = it }, singleLine = true) },
-            confirmButton = {
-                TextButton(
-                    onClick = { onRenameDeck(targetId, newTitle); renamingDeckTarget = null },
-                    enabled = newTitle.isNotBlank()
-                ) { Text("Save") }
-            },
-            dismissButton = { TextButton(onClick = { renamingDeckTarget = null }) { Text("Cancel") } }
-        )
-    }
-
-    deletingDeckTarget?.let { (targetId, targetTitle, hasChildren) ->
-        val message = if (hasChildren) {
-            "Deleting '$targetTitle' will also move all nested subdecks and their flashcards to Trash."
-        } else {
-            "Move '$targetTitle' and its flashcards to Trash?"
-        }
-        AlertDialog(
-            onDismissRequest = { deletingDeckTarget = null },
-            title = { Text("Delete Deck?") },
-            text = { Text(message) },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        deletingDeckTarget = null
-                        onDeleteDeck(targetId, targetId == deck.id)
-                    }
-                ) { Text("Delete", color = MaterialTheme.colorScheme.error) }
-            },
-            dismissButton = {
-                TextButton(onClick = { deletingDeckTarget = null }) { Text("Cancel") }
-            }
-        )
-    }
-
-    // Search-based Move Deck Popup
-    movingSubdeckId?.let { movingId ->
-        val deckById = remember(allDeckEntities) { allDeckEntities.associateBy { it.id } }
-        val indexedTargets = remember(movingId, allDeckEntities, deckById) {
-            val childrenByParent = allDeckEntities.groupBy { it.parentDeckId }
-            val blocked = DeckOrganizer.collectDescendantDeckIdsIndexed(movingId, childrenByParent)
-            allDeckEntities.asSequence()
-                .filter { candidate -> candidate.id !in blocked }
-                .map { candidate ->
-                    val path = DeckOrganizer.buildDeckPathLabel(candidate.id, allDeckEntities, deckById)
-                    DeckDetailDestOption(candidate.id, path, path.lowercase())
-                }
-                .sortedBy { it.lowerPath }
-                .toList()
-        }
-        var searchMove by remember(movingId) { mutableStateOf("") }
-        var debouncedQuery by remember(movingId) { mutableStateOf("") }
-        var selectedTargetId by remember(movingId) { mutableStateOf<String?>(null) }
-        var hasSelected by remember(movingId) { mutableStateOf(false) }
-        var filteredTargets by remember(indexedTargets) { mutableStateOf(indexedTargets) }
-
-        LaunchedEffect(searchMove, indexedTargets) {
-            val trimmed = searchMove.trim()
-            if (trimmed.isEmpty()) {
-                debouncedQuery = ""
-                filteredTargets = indexedTargets
-                return@LaunchedEffect
-            }
-            delay(320L)
-            val q = trimmed.lowercase()
-            val matches = withContext(Dispatchers.Default) {
-                indexedTargets.filter { it.lowerPath.contains(q) }
-            }
-            debouncedQuery = q
-            filteredTargets = matches
-        }
-
-        val selectedLabel = if (!hasSelected) {
-            null
-        } else if (selectedTargetId == null) {
-            "Top-level (Home)"
-        } else {
-            deckById[selectedTargetId!!]?.let {
-                DeckOrganizer.buildDeckPathLabel(selectedTargetId!!, allDeckEntities, deckById)
-            }
-        }
-
-        AlertDialog(
-            onDismissRequest = { movingSubdeckId = null },
-            title = { Text("Move Deck") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = searchMove,
-                        onValueChange = { searchMove = it },
-                        label = { Text("Search Main Deck or Subdeck") },
-                        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    selectedLabel?.let { lbl ->
-                        Text(
-                            "Destination: $lbl",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                    LazyColumn(
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                        modifier = Modifier.heightIn(max = 260.dp)
-                    ) {
-                        if (debouncedQuery.isEmpty() || "top-level home".contains(debouncedQuery)) {
-                            item(key = "__top_level_home__") {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable { selectedTargetId = null; hasSelected = true }
-                                        .padding(vertical = 4.dp)
-                                ) {
-                                    RadioButton(
-                                        selected = hasSelected && selectedTargetId == null,
-                                        onClick = { selectedTargetId = null; hasSelected = true }
-                                    )
-                                    Text("Top-level (Home)", style = MaterialTheme.typography.bodyMedium)
-                                }
-                            }
-                        }
-                        items(filteredTargets, key = { it.id }) { target ->
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { selectedTargetId = target.id; hasSelected = true }
-                                    .padding(vertical = 4.dp)
-                            ) {
-                                RadioButton(
-                                    selected = hasSelected && selectedTargetId == target.id,
-                                    onClick = { selectedTargetId = target.id; hasSelected = true }
-                                )
-                                Text(target.path, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = hasSelected,
-                    onClick = {
-                        onMoveSubdeck(movingId, selectedTargetId)
-                        movingSubdeckId = null
-                    }
-                ) { Text("Move") }
-            },
-            dismissButton = {
-                TextButton(onClick = { movingSubdeckId = null }) { Text("Cancel") }
-            }
-        )
-    }
-
-    if (showBulkSubdeckMoveDialog && selectedSubdeckIds.isNotEmpty()) {
-        val snapshotSubdeckIds = remember(showBulkSubdeckMoveDialog) { selectedSubdeckIds.toList() }
-        val indexedTargets = remember(snapshotSubdeckIds, allDeckEntities) {
-            val byId = allDeckEntities.associateBy { it.id }
-            val childrenByParent = allDeckEntities.groupBy { it.parentDeckId }
-            val blocked = HashSet<String>()
-            snapshotSubdeckIds.forEach { selId ->
-                blocked.addAll(DeckOrganizer.collectDescendantDeckIdsIndexed(selId, childrenByParent))
-            }
-            allDeckEntities.asSequence()
-                .filter { candidate -> candidate.id !in blocked }
-                .map { candidate ->
-                    val path = DeckOrganizer.buildDeckPathLabel(candidate.id, allDeckEntities, byId)
-                    DeckDetailDestOption(candidate.id, path, path.lowercase())
-                }
-                .sortedBy { it.lowerPath }
-                .toList()
-        }
-        var searchBulkMove by remember { mutableStateOf("") }
-        var debouncedQuery by remember { mutableStateOf("") }
-        var targetParentId by remember { mutableStateOf<String?>(null) }
-        var hasPickedTarget by remember { mutableStateOf(false) }
-        var filteredTargets by remember(indexedTargets) { mutableStateOf(indexedTargets) }
-
-        LaunchedEffect(searchBulkMove, indexedTargets) {
-            val trimmed = searchBulkMove.trim()
-            if (trimmed.isEmpty()) {
-                debouncedQuery = ""
-                filteredTargets = indexedTargets
-                return@LaunchedEffect
-            }
-            delay(320L)
-            val q = trimmed.lowercase()
-            val matches = withContext(Dispatchers.Default) {
-                indexedTargets.filter { it.lowerPath.contains(q) }
-            }
-            debouncedQuery = q
-            filteredTargets = matches
-        }
-
-        AlertDialog(
-            onDismissRequest = { showBulkSubdeckMoveDialog = false },
-            title = { Text("Move ${snapshotSubdeckIds.size} Deck(s)") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = searchBulkMove,
-                        onValueChange = { searchBulkMove = it },
-                        label = { Text("Search Main Deck or Subdeck") },
-                        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    LazyColumn(
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                        modifier = Modifier.heightIn(max = 260.dp)
-                    ) {
-                        if (debouncedQuery.isEmpty() || "top-level home".contains(debouncedQuery)) {
-                            item(key = "__top_level_home__") {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable { targetParentId = null; hasPickedTarget = true }
-                                        .padding(vertical = 4.dp)
-                                ) {
-                                    RadioButton(
-                                        selected = hasPickedTarget && targetParentId == null,
-                                        onClick = { targetParentId = null; hasPickedTarget = true }
-                                    )
-                                    Text("Top-level (Home)", style = MaterialTheme.typography.bodyMedium)
-                                }
-                            }
-                        }
-                        items(filteredTargets, key = { it.id }) { candidate ->
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { targetParentId = candidate.id; hasPickedTarget = true }
-                                    .padding(vertical = 4.dp)
-                            ) {
-                                RadioButton(
-                                    selected = hasPickedTarget && targetParentId == candidate.id,
-                                    onClick = { targetParentId = candidate.id; hasPickedTarget = true }
-                                )
-                                Text(candidate.path, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = hasPickedTarget,
-                    onClick = {
-                        onMoveDecksBatch(snapshotSubdeckIds, targetParentId)
-                        showBulkSubdeckMoveDialog = false
-                        selectedSubdeckIds = emptySet()
-                    }
-                ) { Text("Move") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showBulkSubdeckMoveDialog = false }) { Text("Cancel") }
-            }
-        )
-    }
-
-    if (showBulkSubdeckDeleteDialog && selectedSubdeckIds.isNotEmpty()) {
-        AlertDialog(
-            onDismissRequest = { showBulkSubdeckDeleteDialog = false },
-            title = { Text("Delete ${selectedSubdeckIds.size} Subdeck(s)?") },
-            text = {
-                Text("Selected subdecks, nested subdecks, and their flashcards will be moved to Trash. You can restore them from Trash.")
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        onDeleteDecksBatch(selectedSubdeckIds.toList())
-                        showBulkSubdeckDeleteDialog = false
-                        selectedSubdeckIds = emptySet()
-                    }
-                ) { Text("Delete", color = MaterialTheme.colorScheme.error) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showBulkSubdeckDeleteDialog = false }) { Text("Cancel") }
-            }
-        )
-    }
-
-    if (showBulkCardMoveDialog && selectedCardIds.isNotEmpty()) {
-        val snapshotCardIds = remember(showBulkCardMoveDialog) { selectedCardIds.toList() }
-        val indexedDestOptions = remember(allDeckEntities, deck.id) {
-            val byId = allDeckEntities.associateBy { it.id }
-            allDeckEntities.asSequence()
-                .filter { it.id != deck.id }
-                .map { candidate ->
-                    val path = DeckOrganizer.buildDeckPathLabel(candidate.id, allDeckEntities, byId)
-                    DeckDetailDestOption(candidate.id, path, path.lowercase())
-                }
-                .sortedBy { it.lowerPath }
-                .toList()
-        }
-        var searchCardDest by remember { mutableStateOf("") }
-        var targetDeckId by remember { mutableStateOf<String?>(null) }
-        var filteredDestOptions by remember(indexedDestOptions) { mutableStateOf(indexedDestOptions) }
-
-        LaunchedEffect(searchCardDest, indexedDestOptions) {
-            val trimmed = searchCardDest.trim()
-            if (trimmed.isEmpty()) {
-                filteredDestOptions = indexedDestOptions
-                return@LaunchedEffect
-            }
-            delay(320L)
-            val q = trimmed.lowercase()
-            filteredDestOptions = withContext(Dispatchers.Default) {
-                indexedDestOptions.filter { it.lowerPath.contains(q) }
-            }
-        }
-
-        AlertDialog(
-            onDismissRequest = { showBulkCardMoveDialog = false },
-            title = { Text("Move ${snapshotCardIds.size} Flashcard(s)") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = searchCardDest,
-                        onValueChange = { searchCardDest = it },
-                        label = { Text("Search destination deck or subdeck") },
-                        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    LazyColumn(
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                        modifier = Modifier.heightIn(max = 260.dp)
-                    ) {
-                        items(filteredDestOptions, key = { it.id }) { candidate ->
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { targetDeckId = candidate.id }
-                                    .padding(vertical = 4.dp)
-                            ) {
-                                RadioButton(
-                                    selected = targetDeckId == candidate.id,
-                                    onClick = { targetDeckId = candidate.id }
-                                )
-                                Text(candidate.path, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = targetDeckId != null,
-                    onClick = {
-                        targetDeckId?.let { dest ->
-                            onMoveCardsBatch(snapshotCardIds, dest)
-                        }
-                        showBulkCardMoveDialog = false
-                        selectedCardIds = emptySet()
-                        isSelectionMode = false
-                    }
-                ) { Text("Move") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showBulkCardMoveDialog = false }) { Text("Cancel") }
-            }
-        )
-    }
-
-    if (showBulkCardDeleteDialog && selectedCardIds.isNotEmpty()) {
-        AlertDialog(
-            onDismissRequest = { showBulkCardDeleteDialog = false },
-            title = { Text("Delete ${selectedCardIds.size} Flashcard(s)?") },
-            text = {
-                Text("Selected flashcards and their review history will be moved to Trash. You can restore them from Trash.")
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        onDeleteCardsBatch(selectedCardIds.toList())
-                        showBulkCardDeleteDialog = false
-                        selectedCardIds = emptySet()
-                        isSelectionMode = false
-                    }
-                ) { Text("Delete", color = MaterialTheme.colorScheme.error) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showBulkCardDeleteDialog = false }) { Text("Cancel") }
-            }
-        )
-    }
-
-    // Search-based Categorize Popup
-    if (showCategoryDialog) {
-        var catSearch by remember { mutableStateOf("") }
-        var selectedCatId by remember(deck.categoryId) { mutableStateOf(deck.categoryId) }
-        val q = catSearch.trim()
-        val filteredCats = remember(categories, q) {
-            if (q.isBlank()) categories
-            else categories.filter { it.name.contains(q, ignoreCase = true) }
-        }
-        val exactMatch = categories.any { it.name.equals(q, ignoreCase = true) }
-
-        AlertDialog(
-            onDismissRequest = { showCategoryDialog = false },
-            title = { Text("Categorize Deck") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = catSearch,
-                        onValueChange = { catSearch = it },
-                        label = { Text("Search or create category") },
-                        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    if (q.isNotBlank() && !exactMatch) {
-                        TextButton(
-                            onClick = {
-                                onCreateCategory(q)
-                                catSearch = ""
-                            }
-                        ) {
-                            Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Create \"$q\"")
-                        }
-                    }
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                        modifier = Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState())
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { selectedCatId = null }
-                                .padding(vertical = 4.dp)
-                        ) {
-                            RadioButton(selected = selectedCatId == null, onClick = { selectedCatId = null })
-                            Text("None (No Category)", style = MaterialTheme.typography.bodyMedium)
-                        }
-                        filteredCats.forEach { cat ->
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { selectedCatId = cat.id }
-                                    .padding(vertical = 4.dp)
-                            ) {
-                                RadioButton(selected = selectedCatId == cat.id, onClick = { selectedCatId = cat.id })
-                                Text(cat.name, style = MaterialTheme.typography.bodyMedium)
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        onAssignCategory(selectedCatId)
-                        showCategoryDialog = false
-                    }
-                ) { Text("Apply") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showCategoryDialog = false }) { Text("Cancel") }
-            }
-        )
-    }
-
-    pendingApkgExportFileName?.let { fileName ->
-        var includeProgress by remember { mutableStateOf(true) }
-        AlertDialog(
-            onDismissRequest = { pendingApkgExportFileName = null },
-            title = { Text("APKG Export Options") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.Top,
-                        modifier = Modifier.fillMaxWidth().clickable { includeProgress = true }
-                    ) {
-                        RadioButton(selected = includeProgress, onClick = { includeProgress = true })
-                        Column {
-                            Text("Export with Progress", fontWeight = FontWeight.SemiBold)
-                            Text(
-                                "Includes review history, intervals, due dates, learning progress, media, and cloze cards.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                    Row(
-                        verticalAlignment = Alignment.Top,
-                        modifier = Modifier.fillMaxWidth().clickable { includeProgress = false }
-                    ) {
-                        RadioButton(selected = !includeProgress, onClick = { includeProgress = false })
-                        Column {
-                            Text("Export without Progress", fontWeight = FontWeight.SemiBold)
-                            Text(
-                                "Exports flashcard content, formatting, media, and cloze cards only (excludes review history).",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                    Text(
-                        "Selected: ${if (includeProgress) "With Progress" else "Without Progress"}",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        pendingApkgExportFileName = null
-                        onExportDeckFormat(ExportFormat.APKG, fileName, includeProgress)
-                    }
-                ) { Text("Continue") }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingApkgExportFileName = null }) { Text("Cancel") }
-            }
-        )
-    }
-
-    pendingBulkSwapIds?.let { targetIds ->
-        AlertDialog(
-            onDismissRequest = { pendingBulkSwapIds = null },
-            title = { Text("Swap Front & Back?") },
-            text = {
-                Text(
-                    "Swap front and back text (and attached images) for ${targetIds.size} selected flashcard(s)? " +
-                        "Card IDs, FSRS scheduling, Cram progress, and review history will be preserved."
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        onBulkSwapCards(targetIds)
-                        pendingBulkSwapIds = null
-                        selectedCardIds = emptySet()
-                        isSelectionMode = false
-                    }
-                ) { Text("Swap") }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingBulkSwapIds = null }) { Text("Cancel") }
-            }
-        )
-    }
-
-    if (showTreeSwapConfirm) {
-        val scopeLabel = if (deck.isMainDeck) "Main Deck '${deck.title}' and all its subdecks" else "Subdeck '${deck.title}'"
-        AlertDialog(
-            onDismissRequest = { showTreeSwapConfirm = false },
-            title = { Text("Swap All Front & Back?") },
-            text = {
-                Text(
-                    "Swap front and back text (and attached images) for all ${modeStats.totalCards} flashcard(s) in $scopeLabel? " +
-                        "Card IDs, FSRS scheduling, Cram progress, and review history will be preserved."
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        onBulkSwapDeckTree(deck.id)
-                        showTreeSwapConfirm = false
-                    }
-                ) { Text("Swap All") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showTreeSwapConfirm = false }) { Text("Cancel") }
-            }
-        )
-    }
-}
-
-@Composable
-private fun StudyCategoryPill(label: String, color: Color, modifier: Modifier = Modifier) {
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier = modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(color)
-            .padding(horizontal = 8.dp, vertical = 8.dp)
-    ) {
-        Text(
-            label,
-            color = Color.White,
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1
-        )
-    }
-}
-
-@Composable
-private fun CramCategoryButton(
-    label: String,
-    color: Color,
-    enabled: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Button(
-        onClick = onClick,
-        enabled = enabled,
-        colors = ButtonDefaults.buttonColors(containerColor = color, contentColor = Color.White),
-        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-        modifier = modifier
-    ) {
-        Text(label, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
-    }
-}
-
-@Composable
-private fun CramSelectableOption(
-    label: String,
-    color: Color,
-    selected: Boolean,
-    enabled: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = when {
-            !enabled -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-            selected -> color.copy(alpha = 0.24f)
-            else -> color.copy(alpha = 0.08f)
-        },
-        border = BorderStroke(
-            width = if (selected) 2.dp else 1.dp,
-            color = when {
-                !enabled -> MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)
-                selected -> color
-                else -> color.copy(alpha = 0.45f)
-            }
-        ),
-        modifier = modifier
-            .height(42.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .clickable(enabled = enabled, onClick = onClick)
-    ) {
-        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp)) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                color = if (enabled) color else MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-    }
-}
-
-private data class DeckDetailDestOption(val id: String, val path: String, val lowerPath: String)
