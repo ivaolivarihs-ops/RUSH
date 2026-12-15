@@ -77,7 +77,7 @@ Database file: `rush_flashcards.db`. Type converters in `Converters.kt` map enum
   - `categories` (`CategoriesScreen`): Category CRUD and filtered deck browsing.
   - `favorites` (`FavoritesScreen`): Starred decks and favorite cards search.
   - `recently_studied` (`RecentlyStudiedScreen`): Recent study sessions & activity log feed.
-  - `history` (`LearningHistoryScreen`): `StudyHeatmap`, retention metrics, and review history management.
+  - `history` (`LearningHistoryScreen`): `StudyHeatmap`, collection learning progress, review recommendations, categorical learning progress, Study Improvement & Performance (with battery-health grid cards for `Needs More Attention` and `Performing Well`), `Least Reviewed` major decks/subdecks (study coverage), `Most Repeated` major decks/subdecks (study frequency), and review history management.
   - `import` (`ImportScreen`): `.apkg`/`.apkj` file picker, Quizlet single/bulk/folder importer (`QuizletWebViewDialog`), and bulk text/CSV parser.
   - `create` (`CreateScreen`): New deck/subdeck creation flow.
   - `export` (`ExportScreen`): Multi-deck export to `.apkg`, `.apkj`, CSV, TSV, or TXT.

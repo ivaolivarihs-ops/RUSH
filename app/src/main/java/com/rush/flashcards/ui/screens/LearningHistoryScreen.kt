@@ -1,5 +1,6 @@
 package com.rush.flashcards.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -36,7 +37,6 @@ import com.rush.flashcards.domain.CategoryLearningProgress
 import com.rush.flashcards.domain.DailyReviewTrend
 import com.rush.flashcards.domain.DeckAnalyticsSummary
 import com.rush.flashcards.domain.DeckDetailAnalytics
-import com.rush.flashcards.domain.DeckPerformanceCategory
 import com.rush.flashcards.domain.FsrsScheduler
 import com.rush.flashcards.domain.StudyAnalyticsDashboard
 import com.rush.flashcards.ui.components.CramColors
@@ -330,27 +330,61 @@ fun LearningHistoryScreen(
                     Text("Last 14 Days (Recalled vs Again)", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
                     DailyTrendBarChart(trends = dashboard.dailyTrends)
 
-                    if (dashboard.attentionDecks.isNotEmpty() || dashboard.strongDecks.isNotEmpty()) {
+                    if (dashboard.attentionDecks.isNotEmpty() || dashboard.strongDecks.isNotEmpty() || dashboard.insufficientDataDecks.isNotEmpty()) {
                         HorizontalDivider()
-                        if (dashboard.attentionDecks.isNotEmpty()) {
-                            Text("Needs More Attention", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = CramColors.Difficult)
-                            dashboard.attentionDecks.take(3).forEach { d ->
+
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = "Needs More Attention",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = CramColors.Difficult
+                            )
+                            if (dashboard.attentionDecks.isEmpty()) {
                                 Text(
-                                    "• ${d.pathLabel}: ${d.failedAttempts} failed (${100 - d.accuracyPercent}% fail rate), FSRS Diff ${String.format("%.1f", d.avgFsrsDifficulty)}",
+                                    text = "No decks with sufficient Recall attempts (≥ ${AnalyticsEngine.MIN_REVIEWS_FOR_PERFORMANCE} reviews) need attention right now.",
                                     style = MaterialTheme.typography.bodySmall,
-                                    modifier = Modifier.clickable { selectedDeckId = d.deck.id }
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            } else {
+                                BatteryHealthDeckGrid(
+                                    items = dashboard.attentionDecks.take(6),
+                                    percentSelector = { it.accuracyPercent },
+                                    colorSelector = { CramColors.Difficult },
+                                    onOpenDeck = onOpenDeck
                                 )
                             }
                         }
-                        if (dashboard.strongDecks.isNotEmpty()) {
-                            Text("Performing Well", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = CramColors.Easy)
-                            dashboard.strongDecks.take(3).forEach { d ->
+
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = "Performing Well",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = CramColors.Easy
+                            )
+                            if (dashboard.strongDecks.isEmpty()) {
                                 Text(
-                                    "• ${d.pathLabel}: ${d.accuracyPercent}% accuracy across ${d.totalReviews} reviews",
+                                    text = "No decks have reached ≥ ${AnalyticsEngine.MIN_REVIEWS_FOR_PERFORMANCE} Recall reviews with solid accuracy yet.",
                                     style = MaterialTheme.typography.bodySmall,
-                                    modifier = Modifier.clickable { selectedDeckId = d.deck.id }
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            } else {
+                                BatteryHealthDeckGrid(
+                                    items = dashboard.strongDecks.take(6),
+                                    percentSelector = { it.accuracyPercent },
+                                    colorSelector = { CramColors.Easy },
+                                    onOpenDeck = onOpenDeck
                                 )
                             }
+                        }
+
+                        if (dashboard.insufficientDataDecks.isNotEmpty()) {
+                            Text(
+                                text = "${dashboard.insufficientDataDecks.size} deck${if (dashboard.insufficientDataDecks.size == 1) "" else "s"} unstudied or under ${AnalyticsEngine.MIN_REVIEWS_FOR_PERFORMANCE} Recall reviews (insufficient data — excluded above).",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                 }
@@ -358,22 +392,50 @@ fun LearningHistoryScreen(
         }
 
         item {
-            DeckRankingBarCard(
-                title = "Most Repeated Major Decks",
-                subtitle = "Ranked by total reviews (tap for details)",
-                items = dashboard.majorDecks,
-                emptyText = "No major deck reviews recorded yet.",
-                onSelectDeck = { selectedDeckId = it }
+            BatteryHealthSectionCard(
+                title = "Least Reviewed Major Decks",
+                subtitle = "Study coverage (% of cards studied)",
+                items = dashboard.leastReviewedMajorDecks,
+                emptyText = "No major decks created yet.",
+                percentSelector = { it.coveragePercent },
+                colorSelector = { pct -> coverageHealthColor(pct) },
+                onOpenDeck = onOpenDeck
             )
         }
 
         item {
-            DeckRankingBarCard(
+            BatteryHealthSectionCard(
+                title = "Least Reviewed Subdecks",
+                subtitle = "Study coverage (% of cards studied)",
+                items = dashboard.leastReviewedSubdecks,
+                emptyText = "No subdecks created yet.",
+                percentSelector = { it.coveragePercent },
+                colorSelector = { pct -> coverageHealthColor(pct) },
+                onOpenDeck = onOpenDeck
+            )
+        }
+
+        item {
+            BatteryHealthSectionCard(
+                title = "Most Repeated Major Decks",
+                subtitle = "Study frequency (% of peak deck activity)",
+                items = dashboard.mostRepeatedMajorDecks,
+                emptyText = "No major deck study activity recorded yet.",
+                percentSelector = { it.activityPercent },
+                colorSelector = { MaterialTheme.colorScheme.primary },
+                onOpenDeck = onOpenDeck
+            )
+        }
+
+        item {
+            BatteryHealthSectionCard(
                 title = "Most Repeated Subdecks",
-                subtitle = "Ranked by review frequency & FSRS difficulty (tap for details)",
-                items = dashboard.subdecks,
-                emptyText = "No subdeck reviews recorded yet.",
-                onSelectDeck = { selectedDeckId = it }
+                subtitle = "Study frequency (% of peak subdeck activity)",
+                items = dashboard.mostRepeatedSubdecks,
+                emptyText = "No subdeck study activity recorded yet.",
+                percentSelector = { it.activityPercent },
+                colorSelector = { MaterialTheme.colorScheme.primary },
+                onOpenDeck = onOpenDeck
             )
         }
 
@@ -697,93 +759,162 @@ private fun DailyTrendBarChart(trends: List<DailyReviewTrend>) {
     }
 }
 
+private fun coverageHealthColor(coveragePercent: Int): Color = when {
+    coveragePercent < 25 -> CramColors.Difficult
+    coveragePercent < 70 -> CramColors.Moderate
+    else -> CramColors.Easy
+}
+
 @Composable
-private fun DeckRankingBarCard(
+private fun BatteryHealthSectionCard(
     title: String,
     subtitle: String,
     items: List<DeckAnalyticsSummary>,
     emptyText: String,
-    onSelectDeck: (String) -> Unit
+    percentSelector: (DeckAnalyticsSummary) -> Int,
+    colorSelector: @Composable (Int) -> Color,
+    onOpenDeck: (String) -> Unit
 ) {
-    val maxReviews = (items.maxOfOrNull { it.totalReviews } ?: 1).coerceAtLeast(1)
+    var expanded by remember(items.size) { mutableStateOf(false) }
+    val visibleItems = if (expanded || items.size <= 8) items else items.take(8)
 
     ElevatedCard(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Column {
-                Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                Text(subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text(subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (items.size > 8) {
+                    TextButton(
+                        onClick = { expanded = !expanded },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = if (expanded) "Show less" else "Show all (${items.size})",
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                    }
+                }
             }
 
             if (items.isEmpty()) {
                 Text(emptyText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             } else {
-                items.take(8).forEach { item ->
-                    val barFraction = (item.totalReviews.toFloat() / maxReviews.toFloat()).coerceIn(0.06f, 1f)
-                    val barColor = when (item.category) {
-                        DeckPerformanceCategory.NEEDS_ATTENTION -> CramColors.Difficult
-                        DeckPerformanceCategory.HIGH_REP_SOLID -> MaterialTheme.colorScheme.primary
-                        DeckPerformanceCategory.PERFORMING_WELL -> CramColors.Easy
-                        DeckPerformanceCategory.MODERATE -> CramColors.Moderate
-                    }
+                BatteryHealthDeckGrid(
+                    items = visibleItems,
+                    percentSelector = percentSelector,
+                    colorSelector = colorSelector,
+                    onOpenDeck = onOpenDeck
+                )
+            }
+        }
+    }
+}
 
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable { onSelectDeck(item.deck.id) }
-                            .padding(vertical = 4.dp)
-                    ) {
-                        Row(
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = item.pathLabel,
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Surface(
-                                color = barColor.copy(alpha = 0.16f),
-                                shape = RoundedCornerShape(6.dp)
-                            ) {
-                                Text(
-                                    text = item.category.label,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = barColor,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                )
-                            }
-                        }
-
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(10.dp)
-                                .clip(RoundedCornerShape(5.dp))
-                                .background(MaterialTheme.colorScheme.surfaceVariant)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth(barFraction)
-                                    .fillMaxHeight()
-                                    .clip(RoundedCornerShape(5.dp))
-                                    .background(barColor)
-                            )
-                        }
-
-                        Text(
-                            text = "${item.totalReviews} reviews • ${item.failedAttempts} again • ${item.accuracyPercent}% accuracy • FSRS Diff ${String.format("%.1f", item.avgFsrsDifficulty)}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+@Composable
+private fun BatteryHealthDeckGrid(
+    items: List<DeckAnalyticsSummary>,
+    percentSelector: (DeckAnalyticsSummary) -> Int,
+    colorSelector: @Composable (Int) -> Color,
+    onOpenDeck: (String) -> Unit
+) {
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val columns = when {
+            maxWidth >= 780.dp -> 4
+            maxWidth >= 520.dp -> 3
+            else -> 2
+        }
+        val rows = items.chunked(columns)
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            rows.forEach { rowItems ->
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    rowItems.forEach { item ->
+                        val percent = percentSelector(item).coerceIn(0, 100)
+                        val fillColor = colorSelector(percent)
+                        BatteryHealthDeckCard(
+                            title = item.deck.title,
+                            percent = percent,
+                            fillColor = fillColor,
+                            onClick = { onOpenDeck(item.deck.id) },
+                            modifier = Modifier.weight(1f)
                         )
                     }
+                    repeat(columns - rowItems.size) {
+                        Spacer(modifier = Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BatteryHealthDeckCard(
+    title: String,
+    percent: Int,
+    fillColor: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val clampedPercent = percent.coerceIn(0, 100)
+    val shape = RoundedCornerShape(14.dp)
+    Surface(
+        shape = shape,
+        tonalElevation = 2.dp,
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+        modifier = modifier
+            .clip(shape)
+            .clickable(onClick = onClick)
+    ) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = "${clampedPercent}%",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = fillColor
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(8.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+            ) {
+                if (clampedPercent > 0) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(clampedPercent / 100f)
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(fillColor)
+                    )
                 }
             }
         }

@@ -3,6 +3,7 @@ package com.rush.flashcards.domain
 import com.rush.flashcards.data.local.entity.CardEntity
 import com.rush.flashcards.data.local.entity.CategoryEntity
 import com.rush.flashcards.data.local.entity.CardStatus
+import com.rush.flashcards.data.local.entity.CramDifficulty
 import com.rush.flashcards.data.local.entity.DeckEntity
 import com.rush.flashcards.data.local.entity.ReviewHistoryEntity
 import com.rush.flashcards.data.local.entity.ReviewRating
@@ -15,7 +16,9 @@ enum class DeckPerformanceCategory(val label: String) {
     NEEDS_ATTENTION("Needs Attention"),
     HIGH_REP_SOLID("High Rep • Solid"),
     PERFORMING_WELL("Performing Well"),
-    MODERATE("Moderate")
+    MODERATE("Moderate"),
+    INSUFFICIENT_DATA("Insufficient Data"),
+    UNSTUDIED("Unstudied")
 }
 
 data class DeckAnalyticsSummary(
@@ -33,7 +36,15 @@ data class DeckAnalyticsSummary(
     val difficultCount: Int = 0,
     val needsReviewCount: Int = 0,
     val newCount: Int = 0,
-    val learnedPercent: Int = 0
+    val learnedPercent: Int = 0,
+    val availableCards: Int = cardCount,
+    val attemptedCards: Int = 0,
+    val unstudiedCards: Int = (cardCount - attemptedCards).coerceAtLeast(0),
+    val coveragePercent: Int = 0,
+    val cramActivityCount: Int = 0,
+    val totalActivityCount: Int = totalReviews,
+    val activityPercent: Int = 0,
+    val hasInsufficientData: Boolean = false
 )
 
 data class DailyReviewTrend(
@@ -128,10 +139,17 @@ data class StudyAnalyticsDashboard(
     val strongDecks: List<DeckAnalyticsSummary>,
     val recommendations: List<ReviewRecommendation> = emptyList(),
     val categoryProgress: List<CategoryLearningProgress> = emptyList(),
-    val collectionOverview: CollectionLearningOverview = CollectionLearningOverview()
+    val collectionOverview: CollectionLearningOverview = CollectionLearningOverview(),
+    val leastReviewedMajorDecks: List<DeckAnalyticsSummary> = emptyList(),
+    val leastReviewedSubdecks: List<DeckAnalyticsSummary> = emptyList(),
+    val mostRepeatedMajorDecks: List<DeckAnalyticsSummary> = emptyList(),
+    val mostRepeatedSubdecks: List<DeckAnalyticsSummary> = emptyList(),
+    val insufficientDataDecks: List<DeckAnalyticsSummary> = emptyList()
 )
 
 object AnalyticsEngine {
+
+    const val MIN_REVIEWS_FOR_PERFORMANCE = 3
 
     fun buildDashboard(
         decks: List<DeckEntity>,
@@ -148,30 +166,67 @@ object AnalyticsEngine {
         val majorDeckEntities = decks.filter { it.isMainDeck || it.parentDeckId == null }
         val subdeckEntities = decks.filter { !it.isMainDeck && it.parentDeckId != null }
 
-        val majorSummaries = majorDeckEntities
-            .map { buildDeckSummary(it, decks, cardsByDeck, historyByDeck, historyByCard, includeDescendants = true) }
-            .filter { it.totalReviews > 0 || it.learnedCount > 0 }
-            .sortedByDescending { it.totalReviews }
+        val rawMajorSummaries = majorDeckEntities.map {
+            buildDeckSummary(it, decks, cardsByDeck, historyByDeck, historyByCard, includeDescendants = true)
+        }
+        val maxMajorActivity = rawMajorSummaries.maxOfOrNull { it.totalActivityCount } ?: 0
+        val majorSummaries = rawMajorSummaries
+            .map { summary ->
+                summary.copy(activityPercent = computeActivityPercent(summary.totalActivityCount, maxMajorActivity))
+            }
+            .sortedWith(
+                compareByDescending<DeckAnalyticsSummary> { it.totalActivityCount }
+                    .thenByDescending { it.totalReviews }
+                    .thenBy { it.deck.title.lowercase() }
+            )
 
-        val subdeckSummaries = subdeckEntities
-            .map { buildDeckSummary(it, decks, cardsByDeck, historyByDeck, historyByCard, includeDescendants = false) }
-            .filter { it.totalReviews > 0 || it.learnedCount > 0 }
-            .sortedByDescending { it.totalReviews }
+        val rawSubdeckSummaries = subdeckEntities.map {
+            buildDeckSummary(it, decks, cardsByDeck, historyByDeck, historyByCard, includeDescendants = false)
+        }
+        val maxSubdeckActivity = rawSubdeckSummaries.maxOfOrNull { it.totalActivityCount } ?: 0
+        val subdeckSummaries = rawSubdeckSummaries
+            .map { summary ->
+                summary.copy(activityPercent = computeActivityPercent(summary.totalActivityCount, maxSubdeckActivity))
+            }
+            .sortedWith(
+                compareByDescending<DeckAnalyticsSummary> { it.totalActivityCount }
+                    .thenByDescending { it.totalReviews }
+                    .thenBy { it.deck.title.lowercase() }
+            )
+
+        val leastReviewedComparator = compareBy<DeckAnalyticsSummary> { it.availableCards == 0 }
+            .thenBy { it.coveragePercent }
+            .thenBy { it.attemptedCards }
+            .thenBy { it.totalActivityCount }
+            .thenByDescending { it.availableCards }
+            .thenBy { it.deck.title.lowercase() }
+
+        val leastReviewedMajorDecks = majorSummaries.sortedWith(leastReviewedComparator)
+        val leastReviewedSubdecks = subdeckSummaries.sortedWith(leastReviewedComparator)
+
+        val mostRepeatedMajorDecks = majorSummaries.filter { it.totalActivityCount > 0 }
+        val mostRepeatedSubdecks = subdeckSummaries.filter { it.totalActivityCount > 0 }
 
         val dailyTrends = buildDailyTrends(history, days = 14, today = today, zoneId = zoneId)
         val overallTrend = buildPerformanceTrend(history)
 
-        val allActive = (subdeckSummaries + majorSummaries).distinctBy { it.deck.id }
-        val attentionDecks = allActive
-            .filter { it.category == DeckPerformanceCategory.NEEDS_ATTENTION }
+        val allDecksDistinct = (subdeckSummaries + majorSummaries).distinctBy { it.deck.id }
+        val attentionDecks = allDecksDistinct
+            .filter { !it.hasInsufficientData && it.category == DeckPerformanceCategory.NEEDS_ATTENTION }
             .sortedWith(compareByDescending<DeckAnalyticsSummary> { it.failedAttempts }.thenByDescending { it.avgFsrsDifficulty })
 
-        val strongDecks = allActive
+        val strongDecks = allDecksDistinct
             .filter {
-                it.category == DeckPerformanceCategory.PERFORMING_WELL ||
-                    it.category == DeckPerformanceCategory.HIGH_REP_SOLID
+                !it.hasInsufficientData && (
+                    it.category == DeckPerformanceCategory.PERFORMING_WELL ||
+                        it.category == DeckPerformanceCategory.HIGH_REP_SOLID
+                    )
             }
             .sortedByDescending { it.accuracyPercent }
+
+        val insufficientDataDecks = allDecksDistinct
+            .filter { it.hasInsufficientData && it.availableCards > 0 }
+            .sortedWith(compareBy<DeckAnalyticsSummary> { it.coveragePercent }.thenBy { it.deck.title.lowercase() })
 
         val nowMs = today.atStartOfDay(zoneId).toInstant().toEpochMilli() + 86_400_000L - 1L
         val recommendations = buildRecommendations(decks, cards, history, nowMs = nowMs)
@@ -187,7 +242,12 @@ object AnalyticsEngine {
             strongDecks = strongDecks,
             recommendations = recommendations,
             categoryProgress = categoryProgress,
-            collectionOverview = overview
+            collectionOverview = overview,
+            leastReviewedMajorDecks = leastReviewedMajorDecks,
+            leastReviewedSubdecks = leastReviewedSubdecks,
+            mostRepeatedMajorDecks = mostRepeatedMajorDecks,
+            mostRepeatedSubdecks = mostRepeatedSubdecks,
+            insufficientDataDecks = insufficientDataDecks
         )
     }
 
@@ -282,16 +342,34 @@ object AnalyticsEngine {
 
         val trend = buildPerformanceTrend(scopedHistory)
 
-        // Distinguish high repetition from genuine difficulty:
-        // Needs Attention = high failure rate (>= 25%) OR high FSRS difficulty (>= 5.8) with failures
+        val availableCards = scopedCards.size
+        val attemptedCards = scopedCards.count { card ->
+            isCardAttempted(card, historyByCard[card.id].orEmpty())
+        }
+        val unstudiedCards = (availableCards - attemptedCards).coerceAtLeast(0)
+        val coveragePercent = if (availableCards > 0) {
+            ((attemptedCards.toDouble() / availableCards.toDouble()) * 100.0).roundToInt().coerceIn(0, 100)
+        } else 0
+        val cramActivityCount = scopedCards.sumOf { card ->
+            card.cramReviewCount.coerceAtLeast(if (card.lastCramStudiedAt != null) 1 else 0)
+        }
+        val totalActivityCount = totalReviews + cramActivityCount
+        val hasInsufficientData = totalReviews < MIN_REVIEWS_FOR_PERFORMANCE
+
+        // Distinguish unstudied/insufficient data from genuine weakness or mastery:
+        // Needs Attention = >= MIN_REVIEWS_FOR_PERFORMANCE and high failure rate (>= 25%) OR high FSRS difficulty (>= 5.8) with failures
         // High Rep Solid = many reviews (>= 15) with high accuracy (>= 80%) and difficulty < 5.5
         val failRate = if (totalReviews > 0) failedAttempts.toDouble() / totalReviews.toDouble() else 0.0
         val category = when {
-            totalReviews > 0 && (failRate >= 0.25 || (avgDifficulty >= 5.8 && failRate >= 0.12)) ->
+            attemptedCards == 0 && totalActivityCount == 0 ->
+                DeckPerformanceCategory.UNSTUDIED
+            hasInsufficientData ->
+                DeckPerformanceCategory.INSUFFICIENT_DATA
+            failRate >= 0.25 || (avgDifficulty >= 5.8 && failRate >= 0.12) ->
                 DeckPerformanceCategory.NEEDS_ATTENTION
             totalReviews >= 15 && accuracyPercent >= 80 && avgDifficulty < 5.5 ->
                 DeckPerformanceCategory.HIGH_REP_SOLID
-            totalReviews > 0 && accuracyPercent >= 80 && avgDifficulty < 5.5 ->
+            accuracyPercent >= 80 && avgDifficulty < 5.5 ->
                 DeckPerformanceCategory.PERFORMING_WELL
             else ->
                 DeckPerformanceCategory.MODERATE
@@ -332,8 +410,36 @@ object AnalyticsEngine {
             difficultCount = difficultCount,
             needsReviewCount = needsReviewCount,
             newCount = newCount,
-            learnedPercent = learnedPct
+            learnedPercent = learnedPct,
+            availableCards = availableCards,
+            attemptedCards = attemptedCards,
+            unstudiedCards = unstudiedCards,
+            coveragePercent = coveragePercent,
+            cramActivityCount = cramActivityCount,
+            totalActivityCount = totalActivityCount,
+            activityPercent = 0,
+            hasInsufficientData = hasInsufficientData
         )
+    }
+
+    private fun isCardAttempted(
+        card: CardEntity,
+        cardHistory: List<ReviewHistoryEntity>
+    ): Boolean {
+        return card.reviewCount > 0 ||
+            card.status != CardStatus.NEW ||
+            card.lastReviewedAt != null ||
+            card.cramReviewCount > 0 ||
+            card.lastCramStudiedAt != null ||
+            card.cramDifficulty != CramDifficulty.NONE ||
+            cardHistory.isNotEmpty()
+    }
+
+    private fun computeActivityPercent(activityCount: Int, maxGroupActivity: Int): Int {
+        if (activityCount <= 0 || maxGroupActivity <= 0) return 0
+        return ((activityCount.toDouble() / maxGroupActivity.toDouble()) * 100.0)
+            .roundToInt()
+            .coerceIn(1, 100)
     }
 
     fun buildDailyTrends(
