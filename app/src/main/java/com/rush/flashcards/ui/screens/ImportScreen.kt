@@ -19,6 +19,7 @@ import com.rush.flashcards.data.local.dao.DeckWithStats
 import com.rush.flashcards.data.local.entity.CategoryEntity
 import com.rush.flashcards.data.repository.ApkgDuplicateStrategy
 import com.rush.flashcards.ui.PendingApkgImport
+import com.rush.flashcards.ui.ImportDuplicateReviewItem
 import com.rush.flashcards.data.repository.ApkgImportSummary
 import com.rush.flashcards.ui.QuizletBatchItemStatus
 import com.rush.flashcards.ui.QuizletBulkImportState
@@ -50,6 +51,11 @@ fun ImportScreen(
     bulkParseResult: BulkParseResult?,
     pendingApkgImport: PendingApkgImport? = null,
     apkgImportSummary: ApkgImportSummary? = null,
+    importDuplicateReview: List<ImportDuplicateReviewItem> = emptyList(),
+    onSetImportDuplicateKeep: (String, Boolean) -> Unit = { _, _ -> },
+    onConfirmDuplicateImportReview: () -> Unit = {},
+    onCancelDuplicateImportReview: () -> Unit = {},
+    onToggleApkgDuplicate: (String, Boolean) -> Unit = { _, _ -> },
     onConfirmApkgImport: (Boolean, ApkgDuplicateStrategy) -> Unit = { _, _ -> },
     onCancelApkgImport: () -> Unit = {},
     onDismissApkgSummary: () -> Unit = {},
@@ -67,6 +73,7 @@ fun ImportScreen(
     onPickAnyFile: () -> Unit,
     onParseBulkText: (String, BulkFormat, SeparatorOption, Int, Int, Int?, Boolean) -> Unit,
     onConfirmBulkImport: (String?, String, String?, Boolean) -> Unit,
+    onToggleBulkDuplicate: (Int, Boolean) -> Unit = { _, _ -> },
     onClearBulkPreview: () -> Unit,
     onLoadQuizletFolder: (String) -> Unit = {},
     onQuizletFolderWebViewExtracted: (String) -> Unit = {},
@@ -90,7 +97,7 @@ fun ImportScreen(
     var frontCol by remember { mutableIntStateOf(0) }
     var backCol by remember { mutableIntStateOf(1) }
     var hasHeader by remember { mutableStateOf(false) }
-    var skipDuplicates by remember { mutableStateOf(true) }
+    val skipDuplicates = true
     var targetDeckId by remember { mutableStateOf<String?>(null) }
     var newDeckTitle by remember { mutableStateOf("") }
     var selectedCatId by remember { mutableStateOf<String?>(null) }
@@ -667,10 +674,11 @@ fun ImportScreen(
                         )
                     }
                     if (bulkParseResult.duplicateCount > 0) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(checked = skipDuplicates, onCheckedChange = { skipDuplicates = it })
-                            Text("Skip ${bulkParseResult.duplicateCount} duplicate(s)", style = MaterialTheme.typography.bodySmall)
-                        }
+                        Text(
+                            "${bulkParseResult.duplicateCount} likely duplicate(s). Review each match below and choose which duplicates to keep.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.tertiary
+                        )
                     }
 
                     Row(
@@ -797,6 +805,37 @@ fun ImportScreen(
                         )
                     }
 
+                    bulkParseResult.previewCards.filter { it.isDuplicate }.forEach { row ->
+                        val match = row.duplicateMatch
+                        ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.padding(10.dp)
+                            ) {
+                                Text("Possible duplicate • ${match?.similarityPercent ?: 80}% similar", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("Import", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                        Text(row.front, style = MaterialTheme.typography.bodySmall, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                                        Text(row.back, style = MaterialTheme.typography.bodySmall, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("Existing / earlier card", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.tertiary)
+                                        Text(match?.matchedFront ?: "—", style = MaterialTheme.typography.bodySmall, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                                        Text(match?.matchedBack ?: "—", style = MaterialTheme.typography.bodySmall, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Checkbox(
+                                        checked = row.keepDuplicate,
+                                        onCheckedChange = { onToggleBulkDuplicate(row.rowNumber, it) }
+                                    )
+                                    Text("Keep this duplicate and import it", style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                        }
+                    }
+
                     Button(
                         onClick = {
                             onConfirmBulkImport(targetDeckId, newDeckTitle, selectedCatId, skipDuplicates)
@@ -804,7 +843,8 @@ fun ImportScreen(
                         enabled = bulkParseResult.previewCards.isNotEmpty() && !isImporting,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("Import ${if (skipDuplicates) bulkParseResult.previewCards.count { !it.isDuplicate } else bulkParseResult.previewCards.size} Cards")
+                        val importCount = bulkParseResult.previewCards.count { !it.isDuplicate || it.keepDuplicate }
+                        Text("Import $importCount Cards")
                     }
                 }
             }
@@ -841,6 +881,40 @@ fun ImportScreen(
                                 style = MaterialTheme.typography.labelMedium,
                                 color = if (preview.duplicateCount > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                            if (preview.duplicates.isNotEmpty()) {
+                                Text(
+                                    "Review each match. Unchecked duplicates are skipped; checked duplicates import as separate cards.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.tertiary
+                                )
+                                preview.duplicates.forEach { duplicate ->
+                                    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                                        Column(
+                                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                            modifier = Modifier.padding(10.dp)
+                                        ) {
+                                            Text("Possible duplicate • ${duplicate.similarityPercent}% similar", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text("Import", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                                    Text(duplicate.front, style = MaterialTheme.typography.bodySmall, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                                                    Text(duplicate.back, style = MaterialTheme.typography.bodySmall, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                                                }
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text("Existing / earlier card", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.tertiary)
+                                                    Text(duplicate.matchedFront, style = MaterialTheme.typography.bodySmall, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                                                    Text(duplicate.matchedBack, style = MaterialTheme.typography.bodySmall, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                                                }
+                                            }
+                                            val keep = duplicate.key in pending.keepDuplicateKeys
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Checkbox(checked = keep, onCheckedChange = { onToggleApkgDuplicate(duplicate.key, it) })
+                                                Text("Keep and import this duplicate separately", style = MaterialTheme.typography.bodySmall)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
 
@@ -925,6 +999,56 @@ fun ImportScreen(
                 TextButton(onClick = onCancelApkgImport) {
                     Text("Cancel")
                 }
+            }
+        )
+    }
+
+    if (importDuplicateReview.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = onCancelDuplicateImportReview,
+            title = { Text("Review Possible Duplicates (${importDuplicateReview.size})") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text("Each card matched at least 80% on both question and answer. Choose which flagged cards to keep.")
+                    importDuplicateReview.forEach { duplicate ->
+                        ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.padding(10.dp)
+                            ) {
+                                Text("${duplicate.similarityPercent}% similar", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("Import", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                        Text(duplicate.importedFront, style = MaterialTheme.typography.bodySmall, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                                        Text(duplicate.importedBack, style = MaterialTheme.typography.bodySmall, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("Matching card", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.tertiary)
+                                        Text(duplicate.matchedFront, style = MaterialTheme.typography.bodySmall, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                                        Text(duplicate.matchedBack, style = MaterialTheme.typography.bodySmall, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Checkbox(
+                                        checked = duplicate.keep,
+                                        onCheckedChange = { onSetImportDuplicateKeep(duplicate.id, it) }
+                                    )
+                                    Text("Keep and import this duplicate", style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = onConfirmDuplicateImportReview) { Text("Continue Import") }
+            },
+            dismissButton = {
+                TextButton(onClick = onCancelDuplicateImportReview) { Text("Cancel") }
             }
         )
     }

@@ -101,8 +101,29 @@ data class PendingApkgImport(
     val uri: Uri,
     val fileName: String,
     val preview: ApkgDuplicatePreview? = null,
-    val isScanning: Boolean = false
+    val isScanning: Boolean = false,
+    val keepDuplicateKeys: Set<String> = emptySet()
 )
+
+data class ImportDuplicateReviewItem(
+    val id: String,
+    val importedFront: String,
+    val importedBack: String,
+    val matchedFront: String,
+    val matchedBack: String,
+    val similarityPercent: Int,
+    val keep: Boolean = false
+)
+
+private data class PendingQuizletSetImport(
+    val studySet: ImportedStudySet,
+    val title: String?,
+    val parentDeckId: String?,
+    val url: String,
+    val setId: String?
+)
+
+private enum class QuizletReviewContext { SINGLE, BULK, FOLDER }
 
 class RushViewModel(application: Application) : AndroidViewModel(application) {
     private val repo = (application as RushApplication).repository
@@ -358,6 +379,13 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     private val _quizletBulkState = MutableStateFlow(QuizletBulkImportState())
     val quizletBulkState: StateFlow<QuizletBulkImportState> = _quizletBulkState.asStateFlow()
     private var quizletWebViewParentDeckId: String? = null
+
+    private val _importDuplicateReview = MutableStateFlow<List<ImportDuplicateReviewItem>>(emptyList())
+    val importDuplicateReview: StateFlow<List<ImportDuplicateReviewItem>> = _importDuplicateReview.asStateFlow()
+    private var pendingQuizletImports: List<PendingQuizletSetImport> = emptyList()
+    private var pendingQuizletContext: QuizletReviewContext? = null
+    private var pendingQuizletFolderTitle: String? = null
+    private var pendingSingleQuizletSuccess: ((String) -> Unit)? = null
 
     private val _bulkRawText = MutableStateFlow("")
     val bulkRawText: StateFlow<String> = _bulkRawText.asStateFlow()
@@ -1147,10 +1175,17 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
             _isImporting.value = true
             when (val res = quizletImporter.importFromUrl(url)) {
                 is ImportResult.Success -> {
-                    val deck = repo.saveImportedStudySet(res.studySet, customTitle, parentDeckId = quizletWebViewParentDeckId)
-                    quizletWebViewParentDeckId = null
-                    _statusMessage.value = "Imported '${deck.title}' (${res.studySet.cards.size} cards)"
-                    onSuccess(deck.id)
+                    stageQuizletImports(
+                        imports = listOf(PendingQuizletSetImport(
+                            studySet = res.studySet,
+                            title = customTitle,
+                            parentDeckId = quizletWebViewParentDeckId,
+                            url = url,
+                            setId = quizletImporter.extractSetId(url)
+                        )),
+                        context = QuizletReviewContext.SINGLE,
+                        onSingleSuccess = onSuccess
+                    )
                 }
                 is ImportResult.RequiresWebView -> {
                     _quizletWebViewRequest.value = res
@@ -1167,10 +1202,17 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
             when (val res = quizletImporter.parseWebViewPayload(payloadJson, req.url, req.fallbackTitle)) {
                 is ImportResult.Success -> {
                     _quizletWebViewRequest.value = null
-                    val deck = repo.saveImportedStudySet(res.studySet, customTitle, parentDeckId = quizletWebViewParentDeckId)
-                    quizletWebViewParentDeckId = null
-                    _statusMessage.value = "Imported '${deck.title}' (${res.studySet.cards.size} cards)"
-                    onSuccess(deck.id)
+                    stageQuizletImports(
+                        imports = listOf(PendingQuizletSetImport(
+                            studySet = res.studySet,
+                            title = customTitle,
+                            parentDeckId = quizletWebViewParentDeckId,
+                            url = req.url,
+                            setId = req.setId
+                        )),
+                        context = QuizletReviewContext.SINGLE,
+                        onSingleSuccess = onSuccess
+                    )
                 }
                 is ImportResult.Error -> {
                     _statusMessage.value = res.message
@@ -1181,6 +1223,179 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun dismissQuizletWebView() { _quizletWebViewRequest.value = null }
+
+    private suspend fun stageQuizletImports(
+        imports: List<PendingQuizletSetImport>,
+        context: QuizletReviewContext,
+        folderTitle: String? = null,
+        onSingleSuccess: ((String) -> Unit)? = null
+    ) {
+        pendingQuizletImports = imports
+        pendingQuizletContext = context
+        pendingQuizletFolderTitle = folderTitle
+        pendingSingleQuizletSuccess = onSingleSuccess
+
+        val existingCards = repo.getAllCardsOnce()
+        val duplicateRows = withContext(Dispatchers.Default) {
+            val seenPairs = existingCards
+            .asSequence()
+            .filter { it.deletedAt == null }
+            .map { it.front to it.back }
+            .toList()
+            val duplicateIndex = ImportDuplicateDetector.index(seenPairs)
+            buildList {
+                imports.forEachIndexed { setIndex, item ->
+                    item.studySet.cards.forEachIndexed { cardIndex, card ->
+                        val match = duplicateIndex.findMatch(card.front, card.back)
+                        if (match != null) {
+                            add(
+                                ImportDuplicateReviewItem(
+                                    id = "$setIndex:$cardIndex",
+                                    importedFront = card.front,
+                                    importedBack = card.back,
+                                    matchedFront = match.matchedFront,
+                                    matchedBack = match.matchedBack,
+                                    similarityPercent = match.similarityPercent
+                                )
+                            )
+                        }
+                        duplicateIndex.add(card.front, card.back)
+                    }
+                }
+            }
+        }
+        _importDuplicateReview.value = duplicateRows
+        if (duplicateRows.isEmpty()) {
+            commitPendingQuizletImports()
+        } else {
+            _statusMessage.value = "Review ${duplicateRows.size} likely duplicate card(s) before import"
+        }
+    }
+
+    fun setImportDuplicateKeep(id: String, keep: Boolean) {
+        _importDuplicateReview.update { rows ->
+            rows.map { if (it.id == id) it.copy(keep = keep) else it }
+        }
+    }
+
+    fun cancelDuplicateImportReview() {
+        when (pendingQuizletContext) {
+            QuizletReviewContext.BULK -> _quizletBulkState.update { it.copy(isRunning = false, currentTitle = "") }
+            QuizletReviewContext.FOLDER -> _quizletFolderState.update { it.copy(isImporting = false, currentTitle = "") }
+            else -> Unit
+        }
+        pendingQuizletImports = emptyList()
+        pendingQuizletContext = null
+        pendingQuizletFolderTitle = null
+        pendingSingleQuizletSuccess = null
+        quizletWebViewParentDeckId = null
+        _importDuplicateReview.value = emptyList()
+        _statusMessage.value = "Import cancelled"
+    }
+
+    fun confirmDuplicateImportReview() {
+        if (pendingQuizletImports.isEmpty()) return
+        viewModelScope.launch { commitPendingQuizletImports() }
+    }
+
+    private suspend fun commitPendingQuizletImports() {
+        val imports = pendingQuizletImports
+        val context = pendingQuizletContext
+        if (imports.isEmpty() || context == null) return
+        val decisions = _importDuplicateReview.value.associate { it.id to it.keep }
+        _isImporting.value = true
+        try {
+            val importableCounts = imports.mapIndexed { setIndex, item ->
+                item.studySet.cards.indices.count { cardIndex -> decisions["$setIndex:$cardIndex"] != false }
+            }
+            val folderMainDeck = if (pendingQuizletFolderTitle != null && importableCounts.any { it > 0 }) {
+                repo.createDeck(
+                    title = pendingQuizletFolderTitle!!.trim().ifBlank { "Quizlet Folder" },
+                    description = "Imported from Quizlet folder",
+                    isMainDeck = true
+                )
+            } else null
+            val successRows = mutableListOf<QuizletBatchItemResult>()
+            imports.forEachIndexed { setIndex, item ->
+                val keptCards = item.studySet.cards.filterIndexed { cardIndex, _ ->
+                    decisions["$setIndex:$cardIndex"] != false
+                }
+                val skipped = item.studySet.cards.size - keptCards.size
+                if (keptCards.isEmpty()) {
+                    if (skipped > 0) successRows.add(
+                        QuizletBatchItemResult(
+                            url = item.url,
+                            setId = item.setId,
+                            subdeckTitle = item.title ?: item.studySet.title,
+                            status = QuizletBatchItemStatus.SKIPPED_DUPLICATE,
+                            cardCount = 0,
+                            message = "$skipped duplicate card(s) skipped"
+                        )
+                    )
+                    return@forEachIndexed
+                }
+                val parentId = folderMainDeck?.id ?: item.parentDeckId
+                val saved = repo.saveImportedStudySet(
+                    studySet = item.studySet.copy(cards = keptCards),
+                    customTitle = item.title,
+                    parentDeckId = parentId
+                )
+                successRows.add(
+                    QuizletBatchItemResult(
+                        url = item.url,
+                        setId = item.setId,
+                        subdeckTitle = saved.title,
+                        status = QuizletBatchItemStatus.SUCCESS,
+                        cardCount = keptCards.size,
+                        createdDeckId = saved.id,
+                        message = "Imported ${keptCards.size} card(s)${if (skipped > 0) " • $skipped duplicate(s) skipped" else ""}"
+                    )
+                )
+                if (context == QuizletReviewContext.SINGLE) {
+                    _statusMessage.value = "Imported '${saved.title}' (${keptCards.size} cards)"
+                    pendingSingleQuizletSuccess?.invoke(saved.id)
+                }
+            }
+            when (context) {
+                QuizletReviewContext.SINGLE -> if (successRows.isEmpty()) _statusMessage.value = "All duplicate cards were skipped"
+                QuizletReviewContext.BULK -> {
+                    val results = _quizletBulkState.value.results + successRows
+                    _quizletBulkState.update { it.copy(results = results, isRunning = false, currentTitle = "") }
+                    val ok = successRows.count { it.status == QuizletBatchItemStatus.SUCCESS }
+                    val failed = results.count { it.status == QuizletBatchItemStatus.FAILED || it.status == QuizletBatchItemStatus.AUTH_REQUIRED }
+                    _statusMessage.value = "Bulk Quizlet import: $ok set(s) imported, $failed failed/blocked"
+                }
+                QuizletReviewContext.FOLDER -> {
+                    val results = _quizletFolderState.value.results + successRows
+                    _quizletFolderState.update {
+                        it.copy(
+                            createdMainDeckId = folderMainDeck?.id,
+                            results = results,
+                            isImporting = false,
+                            currentTitle = ""
+                        )
+                    }
+                    val ok = successRows.count { it.status == QuizletBatchItemStatus.SUCCESS }
+                    _statusMessage.value = "Folder '${pendingQuizletFolderTitle ?: "Quizlet Folder"}': $ok set(s) imported"
+                }
+            }
+        } catch (e: Exception) {
+            _statusMessage.value = "Import failed: ${e.localizedMessage ?: "Unknown error"}"
+            when (context) {
+                QuizletReviewContext.BULK -> _quizletBulkState.update { it.copy(isRunning = false, currentTitle = "") }
+                QuizletReviewContext.FOLDER -> _quizletFolderState.update { it.copy(isImporting = false, currentTitle = "") }
+                QuizletReviewContext.SINGLE -> Unit
+            }
+        } finally {
+            pendingQuizletImports = emptyList()
+            pendingQuizletContext = null
+            pendingQuizletFolderTitle = null
+            pendingSingleQuizletSuccess = null
+            _importDuplicateReview.value = emptyList()
+            _isImporting.value = false
+            quizletWebViewParentDeckId = null
+        }
+    }
 
     fun validateQuizletLinks(rawText: String) {
         val lines = rawText.lines().map { it.trim() }.filter { it.isNotBlank() }
@@ -1253,6 +1468,7 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val destParentId = state.destinationMainDeckId
             val results = mutableListOf<QuizletBatchItemResult>()
+            val stagedImports = mutableListOf<PendingQuizletSetImport>()
 
             // Mark skipped/duplicate unselected valid links clearly
             state.drafts.filter { !it.selected && it.isValid && (it.isDuplicateInBatch || it.existingDeckTitle != null) }
@@ -1301,20 +1517,13 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
                             } else {
                                 res.studySet.title.ifBlank { draft.subdeckTitle }
                             }
-                            val savedDeck = repo.saveImportedStudySet(
-                                studySet = res.studySet,
-                                customTitle = finalTitle,
-                                parentDeckId = destParentId
-                            )
-                            results.add(
-                                QuizletBatchItemResult(
+                            stagedImports.add(
+                                PendingQuizletSetImport(
+                                    studySet = res.studySet,
+                                    title = finalTitle,
+                                    parentDeckId = destParentId,
                                     url = draft.url,
-                                    setId = draft.setId,
-                                    subdeckTitle = savedDeck.title,
-                                    status = QuizletBatchItemStatus.SUCCESS,
-                                    cardCount = res.studySet.cards.size,
-                                    createdDeckId = savedDeck.id,
-                                    message = "Imported ${res.studySet.cards.size} cards"
+                                    setId = draft.setId
                                 )
                             )
                         }
@@ -1345,10 +1554,13 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
                 _quizletBulkState.update { it.copy(results = results.toList()) }
             }
 
-            val okCount = results.count { it.status == QuizletBatchItemStatus.SUCCESS }
-            val failCount = results.count { it.status == QuizletBatchItemStatus.FAILED || it.status == QuizletBatchItemStatus.AUTH_REQUIRED }
             _quizletBulkState.update { it.copy(isRunning = false, currentTitle = "") }
-            _statusMessage.value = "Bulk Quizlet import: $okCount succeeded, $failCount failed/blocked"
+            if (stagedImports.isNotEmpty()) {
+                stageQuizletImports(stagedImports, QuizletReviewContext.BULK)
+            } else {
+                val failCount = results.count { it.status == QuizletBatchItemStatus.FAILED || it.status == QuizletBatchItemStatus.AUTH_REQUIRED }
+                _statusMessage.value = "Bulk Quizlet import: 0 sets imported, $failCount failed/blocked"
+            }
         }
     }
 
@@ -1449,12 +1661,8 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
 
         viewModelScope.launch {
             val folderName = state.folderTitle.trim().ifBlank { "Quizlet Folder" }
-            val mainDeck = repo.createDeck(
-                title = folderName,
-                description = "Imported from Quizlet folder",
-                isMainDeck = true
-            )
             val results = mutableListOf<QuizletBatchItemResult>()
+            val stagedImports = mutableListOf<PendingQuizletSetImport>()
 
             state.sets.filter { !it.selected && it.existingDeckTitle != null }.forEach { dup ->
                 results.add(
@@ -1470,7 +1678,7 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
 
             _quizletFolderState.update {
                 it.copy(
-                    createdMainDeckId = mainDeck.id,
+                    createdMainDeckId = null,
                     isImporting = true,
                     currentIndex = 0,
                     totalToImport = selectedSets.size,
@@ -1485,20 +1693,13 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
                 when (val res = quizletImporter.importFromUrl(set.url)) {
                     is ImportResult.Success -> {
                         val finalTitle = set.title.ifBlank { res.studySet.title }
-                        val savedSubdeck = repo.saveImportedStudySet(
-                            studySet = res.studySet,
-                            customTitle = finalTitle,
-                            parentDeckId = mainDeck.id
-                        )
-                        results.add(
-                            QuizletBatchItemResult(
+                        stagedImports.add(
+                            PendingQuizletSetImport(
+                                studySet = res.studySet,
+                                title = finalTitle,
+                                parentDeckId = null,
                                 url = set.url,
-                                setId = set.setId,
-                                subdeckTitle = savedSubdeck.title,
-                                status = QuizletBatchItemStatus.SUCCESS,
-                                cardCount = res.studySet.cards.size,
-                                createdDeckId = savedSubdeck.id,
-                                message = "Imported ${res.studySet.cards.size} cards"
+                                setId = set.setId
                             )
                         )
                     }
@@ -1528,10 +1729,13 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
                 _quizletFolderState.update { it.copy(results = results.toList()) }
             }
 
-            val okCount = results.count { it.status == QuizletBatchItemStatus.SUCCESS }
             val failCount = results.count { it.status == QuizletBatchItemStatus.FAILED || it.status == QuizletBatchItemStatus.AUTH_REQUIRED }
-            _quizletFolderState.update { it.copy(isImporting = false, currentTitle = "") }
-            _statusMessage.value = "Folder '$folderName': $okCount set(s) imported, $failCount failed/blocked"
+            if (stagedImports.isNotEmpty()) {
+                stageQuizletImports(stagedImports, QuizletReviewContext.FOLDER, folderTitle = folderName)
+            } else {
+                _quizletFolderState.update { it.copy(isImporting = false, currentTitle = "") }
+                _statusMessage.value = "Folder '$folderName': 0 set(s) imported, $failCount failed/blocked"
+            }
         }
     }
 
@@ -1576,7 +1780,9 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
                         repo.importApkg(
                             inputStream = input,
                             includeProgress = includeProgress,
-                            duplicateStrategy = duplicateStrategy
+                            duplicateStrategy = duplicateStrategy,
+                            duplicateReviewKeys = pending.preview?.duplicates?.map { it.key }?.toSet(),
+                            keepDuplicateKeys = pending.keepDuplicateKeys
                         )
                     } ?: error("Cannot open APKG file")
                 }
@@ -1596,6 +1802,13 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun cancelApkgImport() { _pendingApkgImport.value = null }
+    fun toggleApkgDuplicate(key: String, keep: Boolean) {
+        _pendingApkgImport.update { pending ->
+            pending?.let {
+                it.copy(keepDuplicateKeys = if (keep) it.keepDuplicateKeys + key else it.keepDuplicateKeys - key)
+            }
+        }
+    }
     fun dismissApkgSummary() { _apkgImportSummary.value = null }
 
     fun loadBulkFileUri(uri: Uri, fileName: String?) {
@@ -1643,7 +1856,38 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
                     existingFronts = emptySet()
                 )
             }
-            _bulkParseResult.value = parsed
+            val existingCards = withContext(Dispatchers.IO) { repo.getAllCardsOnce() }
+            val reviewedRows = withContext(Dispatchers.Default) {
+            val seenPairs = existingCards
+                .asSequence()
+                .filter { it.deletedAt == null }
+                .map { it.front to it.back }
+                .toList()
+            val duplicateIndex = ImportDuplicateDetector.index(seenPairs)
+            parsed.previewCards.map { row ->
+                val match = duplicateIndex.findMatch(row.front, row.back)
+                duplicateIndex.add(row.front, row.back)
+                row.copy(
+                    isDuplicate = match != null,
+                    duplicateMatch = match,
+                    keepDuplicate = false
+                )
+            }
+            }
+            _bulkParseResult.value = parsed.copy(
+                previewCards = reviewedRows,
+                duplicateCount = reviewedRows.count { it.isDuplicate }
+            )
+        }
+    }
+
+    fun setBulkDuplicateKeep(rowNumber: Int, keep: Boolean) {
+        _bulkParseResult.update { result ->
+            result?.copy(
+                previewCards = result.previewCards.map { row ->
+                    if (row.rowNumber == rowNumber && row.isDuplicate) row.copy(keepDuplicate = keep) else row
+                }
+            )
         }
     }
 
@@ -1656,6 +1900,12 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         val result = _bulkParseResult.value ?: return
         if (result.previewCards.isEmpty()) return
+        val selectedRows = result.previewCards.filter { !skipDuplicates || !it.isDuplicate || it.keepDuplicate }
+        if (selectedRows.isEmpty()) {
+            _statusMessage.value = "No cards imported; all duplicate cards were skipped"
+            _bulkParseResult.value = null
+            return
+        }
         viewModelScope.launch {
             _isImporting.value = true
             val (deck, count) = repo.saveBulkImport(
@@ -1665,7 +1915,8 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
                     _bulkFileName.value?.substringBeforeLast('.') ?: "Imported Deck"
                 },
                 categoryId = categoryId,
-                skipDuplicates = skipDuplicates
+                skipDuplicates = skipDuplicates,
+                sourceLabel = _bulkFileName.value?.substringAfterLast('.', "Text")?.uppercase() ?: "Text"
             )
             _bulkParseResult.value = null
             _bulkRawText.value = ""

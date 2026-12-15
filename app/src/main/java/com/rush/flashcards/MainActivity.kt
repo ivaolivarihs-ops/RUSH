@@ -95,6 +95,7 @@ fun RushAppShell(vm: RushViewModel) {
     val activityLogs by vm.activityLogs.collectAsState()
     val pendingApkgImport by vm.pendingApkgImport.collectAsState()
     val apkgImportSummary by vm.apkgImportSummary.collectAsState()
+    val importDuplicateReview by vm.importDuplicateReview.collectAsState()
     val quizletBulkState by vm.quizletBulkState.collectAsState()
     val heatmapCounts by vm.heatmapCounts.collectAsState()
     val totalReviews by vm.totalReviews.collectAsState()
@@ -439,6 +440,11 @@ fun RushAppShell(vm: RushViewModel) {
                         bulkParseResult = bulkParseResult,
                         pendingApkgImport = pendingApkgImport,
                         apkgImportSummary = apkgImportSummary,
+                        importDuplicateReview = importDuplicateReview,
+                        onSetImportDuplicateKeep = vm::setImportDuplicateKeep,
+                        onConfirmDuplicateImportReview = vm::confirmDuplicateImportReview,
+                        onCancelDuplicateImportReview = vm::cancelDuplicateImportReview,
+                        onToggleApkgDuplicate = vm::toggleApkgDuplicate,
                         onConfirmApkgImport = vm::confirmApkgImport,
                         onCancelApkgImport = vm::cancelApkgImport,
                         onDismissApkgSummary = vm::dismissApkgSummary,
@@ -470,6 +476,7 @@ fun RushAppShell(vm: RushViewModel) {
                                 navController.navigate(RushRoutes.deckDetail(deckId))
                             }
                         },
+                        onToggleBulkDuplicate = vm::setBulkDuplicateKeep,
                         onClearBulkPreview = vm::clearBulkPreview,
                         onLoadQuizletFolder = vm::loadQuizletFolder,
                         onQuizletFolderWebViewExtracted = vm::onQuizletFolderWebViewExtracted,

@@ -12,6 +12,7 @@ import com.rush.flashcards.data.export.DeckExporter
 import com.rush.flashcards.data.export.DetectedPackageType
 import com.rush.flashcards.data.export.ExportFormat
 import com.rush.flashcards.data.importer.BulkRowPreview
+import com.rush.flashcards.data.importer.ImportDuplicateDetector
 import com.rush.flashcards.data.importer.ImportedStudySet
 import com.rush.flashcards.data.local.CardImageStorage
 import com.rush.flashcards.data.local.RushDatabase
@@ -55,7 +56,17 @@ enum class ApkgDuplicateStrategy(val label: String, val description: String) {
 data class ApkgDuplicatePreview(
     val totalCards: Int,
     val duplicateCount: Int,
-    val deckCount: Int
+    val deckCount: Int,
+    val duplicates: List<ApkgDuplicateCard> = emptyList()
+)
+
+data class ApkgDuplicateCard(
+    val key: String,
+    val front: String,
+    val back: String,
+    val matchedFront: String,
+    val matchedBack: String,
+    val similarityPercent: Int
 )
 
 data class ApkgImportSummary(
@@ -260,6 +271,7 @@ class RushRepository(
     fun observeDeletedCategories(): Flow<List<CategoryEntity>> = categoryDao.observeDeleted()
     fun observeDeck(deckId: String): Flow<DeckEntity?> = deckDao.observeById(deckId)
     fun observeAllCards(): Flow<List<CardEntity>> = cardDao.observeAll()
+    suspend fun getAllCardsOnce(): List<CardEntity> = withContext(Dispatchers.IO) { cardDao.getAllOnce() }
     fun observeCards(deckId: String): Flow<List<CardEntity>> = cardDao.observeByDeck(deckId)
     fun observeAllCardImages(): Flow<List<CardImageEntity>> = cardImageDao.observeAll()
     fun observeFavoriteCards(query: String = ""): Flow<List<CardSearchHit>> = cardDao.observeFavoriteHits(query)
@@ -463,10 +475,10 @@ class RushRepository(
         categoryId: String? = null,
         parentDeckId: String? = null
     ): DeckEntity {
-        val uniquePairs = studySet.cards.distinctBy { it.front.trim().lowercase() to it.back.trim().lowercase() }
+        val importPairs = studySet.cards
         val downloadedImages = mutableMapOf<Int, String>()
         if (imageStorage != null) {
-            uniquePairs.forEachIndexed { idx, pair ->
+            importPairs.forEachIndexed { idx, pair ->
                 val imgUrl = pair.imageUrl?.takeIf { it.isNotBlank() }
                 if (imgUrl != null) {
                     imageStorage.saveFromUrl(imgUrl)?.let { fileName ->
@@ -492,7 +504,7 @@ class RushRepository(
             deckDao.upsert(deck)
             val cards = mutableListOf<CardEntity>()
             val imageEntities = mutableListOf<CardImageEntity>()
-            uniquePairs.forEachIndexed { idx, pair ->
+            importPairs.forEachIndexed { idx, pair ->
                 val cardId = UUID.randomUUID().toString()
                 val detectedType = CardTypeDetector.detect(
                     front = pair.front,
@@ -534,6 +546,14 @@ class RushRepository(
             deck
         }
         notifyMutated()
+        if (importPairs.isNotEmpty()) {
+            logActivity(
+                type = ActivityType.IMPORTED,
+                itemName = saved.title,
+                deckId = saved.id,
+                details = "${if (studySet.sourceUrl != null) "Quizlet" else "Study set"} import • ${importPairs.size} cards"
+            )
+        }
         return saved
     }
 
@@ -543,10 +563,11 @@ class RushRepository(
         newDeckTitle: String,
         categoryId: String?,
         parentDeckId: String? = null,
-        skipDuplicates: Boolean
+        skipDuplicates: Boolean,
+        sourceLabel: String = "Text/file"
     ): Pair<DeckEntity, Int> {
-        val filtered = if (skipDuplicates) rows.filterNot { it.isDuplicate } else rows
-        return db.withTransaction {
+        val filtered = rows.filter { !skipDuplicates || !it.isDuplicate || it.keepDuplicate }
+        val saved = db.withTransaction {
             val now = System.currentTimeMillis()
             val deck = if (targetDeckId != null) {
                 deckDao.getById(targetDeckId) ?: createDeck(
@@ -595,6 +616,15 @@ class RushRepository(
             }
             deck to entities.size
         }
+        if (saved.second > 0) {
+            logActivity(
+                type = ActivityType.IMPORTED,
+                itemName = saved.first.title,
+                deckId = saved.first.id,
+                details = "$sourceLabel import • ${saved.second} cards"
+            )
+        }
+        return saved
     }
 
     suspend fun previewApkgDuplicates(inputStream: InputStream): ApkgDuplicatePreview {
@@ -607,51 +637,44 @@ class RushRepository(
         )
         if (importedDecks.isEmpty()) return ApkgDuplicatePreview(0, 0, 0)
 
-        val existingDecks = deckDao.getAllOnce()
         var totalCards = 0
-        var duplicateCount = 0
+        val duplicateRows = mutableListOf<ApkgDuplicateCard>()
+        val existingCards = cardDao.getAllOnce()
+        val duplicateIndex = ImportDuplicateDetector.index(existingCards.map { it.front to it.back })
 
         importedDecks.forEach { impDeck ->
-            val segments = impDeck.pathSegments.ifEmpty {
-                listOfNotNull(impDeck.mainDeckTitle, impDeck.title)
-            }
-            var currentParentId: String? = null
-            var matchedLeaf: DeckEntity? = null
-            segments.forEachIndexed { segIdx, segTitle ->
-                val match = existingDecks.firstOrNull {
-                    it.parentDeckId == currentParentId && it.title.equals(segTitle, ignoreCase = true)
-                }
-                if (match == null) {
-                    currentParentId = null
-                    matchedLeaf = null
-                    return@forEachIndexed
-                }
-                currentParentId = match.id
-                if (segIdx == segments.lastIndex) matchedLeaf = match
-            }
             totalCards += impDeck.cards.size
-            val leaf = matchedLeaf ?: return@forEach
-            val existingKeys = cardDao.getByDeckOnce(leaf.id)
-                .map { it.front.trim().lowercase() to it.back.trim().lowercase() }
-                .toMutableSet()
-            impDeck.cards.forEach { c ->
-                val key = c.front.trim().lowercase() to c.back.trim().lowercase()
-                if (!existingKeys.add(key)) {
-                    duplicateCount++
+            impDeck.cards.forEachIndexed { idx, c ->
+                val match = duplicateIndex.findMatch(c.front, c.back)
+                if (match != null) {
+                    duplicateRows.add(
+                        ApkgDuplicateCard(
+                            key = "${impDeck.fullPathName}#$idx",
+                            front = c.front,
+                            back = c.back,
+                            matchedFront = match.matchedFront,
+                            matchedBack = match.matchedBack,
+                            similarityPercent = match.similarityPercent
+                        )
+                    )
                 }
+                duplicateIndex.add(c.front, c.back)
             }
         }
         return ApkgDuplicatePreview(
             totalCards = totalCards,
-            duplicateCount = duplicateCount,
-            deckCount = importedDecks.size
+            duplicateCount = duplicateRows.size,
+            deckCount = importedDecks.size,
+            duplicates = duplicateRows
         )
     }
 
     suspend fun importApkg(
         inputStream: InputStream,
         includeProgress: Boolean = true,
-        duplicateStrategy: ApkgDuplicateStrategy = ApkgDuplicateStrategy.KEEP_EXISTING
+        duplicateStrategy: ApkgDuplicateStrategy = ApkgDuplicateStrategy.KEEP_EXISTING,
+        duplicateReviewKeys: Set<String>? = null,
+        keepDuplicateKeys: Set<String> = emptySet()
     ): ApkgImportSummary {
         val dir = cacheDir ?: error("Cache directory unavailable")
         val importedDecks = apkgManager.importFromApkg(inputStream, imageStorage, dir, includeProgress = includeProgress)
@@ -760,11 +783,19 @@ class RushRepository(
                 val historyEntities = mutableListOf<ReviewHistoryEntity>()
 
                 impDeck.cards.forEachIndexed { idx, c ->
+                    val reviewKey = "${impDeck.fullPathName}#$idx"
+                    if (duplicateReviewKeys?.contains(reviewKey) == true && reviewKey !in keepDuplicateKeys) {
+                        duplicatesSkipped++
+                        return@forEachIndexed
+                    }
                     val key = c.front.trim().lowercase() to c.back.trim().lowercase()
                     val existingCard = existingCardsByKey[key]
 
                     if (existingCard != null) {
-                        when (duplicateStrategy) {
+                        val effectiveDuplicateStrategy = if (reviewKey in keepDuplicateKeys) {
+                            ApkgDuplicateStrategy.IMPORT_SEPARATE
+                        } else duplicateStrategy
+                        when (effectiveDuplicateStrategy) {
                             ApkgDuplicateStrategy.KEEP_EXISTING -> {
                                 duplicatesSkipped++
                                 return@forEachIndexed
@@ -961,7 +992,7 @@ class RushRepository(
             type = ActivityType.APKG_IMPORTED,
             itemName = firstDeckTitle,
             deckId = firstDeckId,
-            details = "$totalCards added, $cardsUpdated updated ($modeLabel)"
+            details = "APKG import • $totalCards cards imported • $duplicatesSkipped duplicates skipped • $cardsUpdated updated ($modeLabel)"
         )
         notifyMutated()
         val note = if (includeProgress && reviewsImported == 0 && (totalCards > 0 || cardsUpdated > 0)) {
