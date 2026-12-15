@@ -112,132 +112,6 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     private val bulkImporter = BulkImporter()
     private val undoRedoManager = UndoRedoManager()
 
-    val destinationSearchIndex: StateFlow<DestinationSearchIndex> = repo.observeDestinationSearchIndex()
-        .stateIn(viewModelScope, SharingStarted.Eagerly, DestinationSearchIndex.EMPTY)
-
-    private val _activeMoveSession = MutableStateFlow<InteractiveMoveSession?>(null)
-    val activeMoveSession: StateFlow<InteractiveMoveSession?> = _activeMoveSession.asStateFlow()
-
-    private val _isExecutingMove = MutableStateFlow(false)
-    val isExecutingMove: StateFlow<Boolean> = _isExecutingMove.asStateFlow()
-
-    val blockedDeckIdsInMove: StateFlow<Set<String>> =
-        combine(activeMoveSession, destinationSearchIndex) { session, index ->
-            InteractiveMoveValidator.computeBlockedDeckIds(session, index)
-        }.stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
-
-    val currentMoveValidation: StateFlow<MoveDestinationValidation> =
-        combine(activeMoveSession, destinationSearchIndex) { session, index ->
-            if (session == null) {
-                MoveDestinationValidation(canMoveHere = false)
-            } else {
-                InteractiveMoveValidator.validateMoveDestination(
-                    session = session,
-                    targetDeckId = session.currentBrowsingDeckId,
-                    searchIndex = index
-                )
-            }
-        }.stateIn(viewModelScope, SharingStarted.Eagerly, MoveDestinationValidation(canMoveHere = false))
-
-    val currentMoveLocationTitle: StateFlow<String> =
-        combine(activeMoveSession, destinationSearchIndex) { session, index ->
-            val browsingId = session?.currentBrowsingDeckId
-            if (browsingId == null) {
-                "Home"
-            } else {
-                index.entriesById[browsingId]?.title ?: "Selected Deck"
-            }
-        }.stateIn(viewModelScope, SharingStarted.Eagerly, "Home")
-
-    fun startMoveDecks(deckIds: Set<String>, initialBrowsingDeckId: String? = null) {
-        if (deckIds.isEmpty()) return
-        _activeMoveSession.value = InteractiveMoveSession(
-            itemType = MoveItemType.DECKS,
-            selectedIds = deckIds,
-            sourceDeckId = initialBrowsingDeckId,
-            currentBrowsingDeckId = initialBrowsingDeckId
-        )
-    }
-
-    fun startMoveCards(
-        cardIds: Set<String>,
-        sourceDeckId: String? = null,
-        initialBrowsingDeckId: String? = sourceDeckId
-    ) {
-        if (cardIds.isEmpty()) return
-        _activeMoveSession.value = InteractiveMoveSession(
-            itemType = MoveItemType.CARDS,
-            selectedIds = cardIds,
-            sourceDeckId = sourceDeckId,
-            currentBrowsingDeckId = initialBrowsingDeckId
-        )
-    }
-
-    fun updateMoveBrowsingLocation(deckId: String?) {
-        val current = _activeMoveSession.value ?: return
-        if (current.currentBrowsingDeckId != deckId) {
-            _activeMoveSession.value = current.copy(currentBrowsingDeckId = deckId)
-        }
-    }
-
-    fun cancelMoveSession() {
-        if (!_isExecutingMove.value) {
-            _activeMoveSession.value = null
-        }
-    }
-
-    fun confirmMoveToCurrentLocation(onSuccess: (() -> Unit)? = null) {
-        val session = _activeMoveSession.value ?: return
-        if (_isExecutingMove.value) return
-        val validation = InteractiveMoveValidator.validateMoveDestination(
-            session = session,
-            targetDeckId = session.currentBrowsingDeckId,
-            searchIndex = destinationSearchIndex.value
-        )
-        if (!validation.canMoveHere) {
-            _statusMessage.value = validation.reason ?: "Open a valid destination deck"
-            return
-        }
-        viewModelScope.launch {
-            _isExecutingMove.value = true
-            try {
-                when (session.itemType) {
-                    MoveItemType.DECKS -> {
-                        val action = repo.moveDecksToParentTracked(
-                            deckIds = session.selectedIds.toList(),
-                            newParentDeckId = session.currentBrowsingDeckId
-                        )
-                        if (action != null) {
-                            undoRedoManager.record(action)
-                            syncUndoState()
-                            val movedCount = action.beforeDecks.size
-                            _statusMessage.value = "Moved $movedCount deck${if (movedCount == 1) "" else "s"}"
-                        } else {
-                            _statusMessage.value = "Cannot move a deck into itself or its subdeck"
-                        }
-                    }
-                    MoveItemType.CARDS -> {
-                        val targetDeckId = session.currentBrowsingDeckId ?: return@launch
-                        val action = repo.moveCardsToDeckTracked(
-                            cardIds = session.selectedIds.toList(),
-                            targetDeckId = targetDeckId
-                        )
-                        val count = action?.beforeCards?.size ?: session.selectedIds.size
-                        if (action != null) {
-                            undoRedoManager.record(action)
-                            syncUndoState()
-                        }
-                        _statusMessage.value = "Moved $count flashcard${if (count == 1) "" else "s"}"
-                    }
-                }
-                _activeMoveSession.value = null
-                onSuccess?.invoke()
-            } finally {
-                _isExecutingMove.value = false
-            }
-        }
-    }
-
     val allDecks: StateFlow<List<DeckWithStats>> = repo.observeAllDecks()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val totalCardCount: StateFlow<Int> = repo.observeTotalCardCount()
@@ -507,85 +381,46 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     fun observeDecksByCategory(categoryId: String): Flow<List<DeckWithStats>> = repo.observeDecksByCategory(categoryId)
     fun observeFavoriteCards(query: String): Flow<List<CardSearchHit>> = repo.observeFavoriteCards(query)
 
-    suspend fun loadCombinedMainDeckQueue(
-        mainDeckId: String,
-        cardFilter: StudyCardFilter? = null
-    ): List<CardEntity> {
+    suspend fun loadCombinedMainDeckQueue(mainDeckId: String): List<CardEntity> {
         return withContext(Dispatchers.IO) {
             val cardsBySub = repo.getCardsBySubdeckForMainDeck(mainDeckId)
-            DeckOrganizer.buildCombinedMainDeckQueue(cardsBySub, cardFilter = cardFilter)
+            DeckOrganizer.buildCombinedMainDeckQueue(cardsBySub)
         }
     }
 
-    suspend fun loadCombinedMainDeckQueueWithNextDue(
-        mainDeckId: String,
-        cardFilter: StudyCardFilter? = null
-    ): Pair<List<CardEntity>, Long?> {
+    suspend fun loadCombinedMainDeckQueueWithNextDue(mainDeckId: String): Pair<List<CardEntity>, Long?> {
         return withContext(Dispatchers.IO) {
             val now = System.currentTimeMillis()
             val cardsBySub = repo.getCardsBySubdeckForMainDeck(mainDeckId)
-            val queue = DeckOrganizer.buildCombinedMainDeckQueue(
-                cardsBySub,
-                nowMs = now,
-                cardFilter = cardFilter
-            )
-            val nextDue = DeckOrganizer.nextDueTimestamp(
-                cardsBySub.values.flatten(),
-                nowMs = now,
-                cardFilter = cardFilter
-            )
+            val queue = DeckOrganizer.buildCombinedMainDeckQueue(cardsBySub, nowMs = now)
+            val nextDue = DeckOrganizer.nextDueTimestamp(cardsBySub.values.flatten(), nowMs = now)
             queue to nextDue
         }
     }
 
     fun moveCardsToDeck(cardIds: List<String>, targetDeckId: String) {
-        if (cardIds.isEmpty() || _isExecutingMove.value) return
+        if (cardIds.isEmpty()) return
         viewModelScope.launch {
-            _isExecutingMove.value = true
-            try {
-                val action = repo.moveCardsToDeckTracked(cardIds, targetDeckId)
-                if (action != null) {
-                    undoRedoManager.record(action)
-                    syncUndoState()
-                }
-                _statusMessage.value = "Moved ${action?.beforeCards?.size ?: cardIds.size} card(s)"
-            } finally {
-                _isExecutingMove.value = false
-            }
+            repo.moveCardsToDeck(cardIds, targetDeckId)
+            _statusMessage.value = "Moved ${cardIds.size} card(s)"
         }
     }
 
     fun softDeleteCards(cardIds: List<String>) {
         if (cardIds.isEmpty()) return
         viewModelScope.launch {
-            val action = repo.softDeleteCardsBatchTracked(cardIds)
-            if (action != null) {
-                undoRedoManager.record(action)
-                syncUndoState()
-            }
-            _statusMessage.value = "Moved ${action?.beforeCards?.size ?: cardIds.size} card(s) to Trash"
+            repo.softDeleteCards(cardIds)
+            _statusMessage.value = "Moved ${cardIds.size} card(s) to Trash"
         }
     }
 
-    suspend fun loadCombinedCramQueue(
-        rootDeckId: String,
-        filterDifficulty: CramDifficulty?,
-        cardFilter: StudyCardFilter? = null
-    ): List<CardEntity> =
-        loadCombinedCramQueue(
-            rootDeckId,
-            if (filterDifficulty != null) setOf(filterDifficulty) else emptySet(),
-            cardFilter
-        )
+    suspend fun loadCombinedCramQueue(rootDeckId: String, filterDifficulty: CramDifficulty?): List<CardEntity> =
+        loadCombinedCramQueue(rootDeckId, if (filterDifficulty != null) setOf(filterDifficulty) else emptySet())
 
-    suspend fun loadCombinedCramQueue(
-        rootDeckId: String,
-        filterDifficulties: Set<CramDifficulty>,
-        cardFilter: StudyCardFilter? = null
-    ): List<CardEntity> {
+    suspend fun loadCombinedCramQueue(rootDeckId: String, filterDifficulties: Set<CramDifficulty>): List<CardEntity> {
         return withContext(Dispatchers.IO) {
             val cards = repo.getAllCardsInScope(rootDeckId)
-            DeckOrganizer.buildCramQueue(cards, filterDifficulties, cardFilter = cardFilter)
+            DeckOrganizer.buildCramQueue(cards, filterDifficulties)
         }
     }
 
@@ -598,15 +433,13 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         if (title.isBlank()) return
         viewModelScope.launch {
-            val deck = repo.createDeck(
+            repo.createDeck(
                 title = title,
                 description = description,
                 categoryId = categoryId,
                 parentDeckId = parentDeckId,
                 isMainDeck = isMainDeck
             )
-            undoRedoManager.record(UndoableAction.CreateDeck(deck))
-            syncUndoState()
             _statusMessage.value = "Created '$title'"
         }
     }
@@ -628,8 +461,6 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
                 parentDeckId = parentDeckId,
                 isMainDeck = isMainDeck
             )
-            undoRedoManager.record(UndoableAction.CreateDeck(deck))
-            syncUndoState()
             _statusMessage.value = "Created '${deck.title}'"
             onCreated(deck.id)
         }
@@ -637,41 +468,19 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
 
     fun moveSubdeck(deckId: String, newParentDeckId: String?) {
         viewModelScope.launch {
-            val before = repo.getDeckById(deckId)
             val moved = repo.moveSubdeck(deckId, newParentDeckId)
-            if (moved && before != null) {
-                val after = repo.getDeckById(deckId)
-                if (after != null && before != after) {
-                    undoRedoManager.record(
-                        UndoableAction.UpdateDecks(
-                            description = "Move deck",
-                            beforeDecks = listOf(before),
-                            afterDecks = listOf(after)
-                        )
-                    )
-                    syncUndoState()
-                }
-            }
             _statusMessage.value = if (moved) "Moved deck" else "Cannot move a deck into itself or its subdeck"
         }
     }
 
     fun moveDecksToParent(deckIds: List<String>, newParentDeckId: String?) {
-        if (deckIds.isEmpty() || _isExecutingMove.value) return
+        if (deckIds.isEmpty()) return
         viewModelScope.launch {
-            _isExecutingMove.value = true
-            try {
-                val action = repo.moveDecksToParentTracked(deckIds, newParentDeckId)
-                if (action != null) {
-                    undoRedoManager.record(action)
-                    syncUndoState()
-                    val movedCount = action.beforeDecks.size
-                    _statusMessage.value = "Moved $movedCount deck(s)"
-                } else {
-                    _statusMessage.value = "Cannot move a deck into itself or its subdeck"
-                }
-            } finally {
-                _isExecutingMove.value = false
+            val movedCount = repo.moveDecksToParent(deckIds, newParentDeckId)
+            _statusMessage.value = if (movedCount > 0) {
+                "Moved $movedCount deck(s)"
+            } else {
+                "Cannot move a deck into itself or its subdeck"
             }
         }
     }
@@ -679,11 +488,11 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     fun deleteDecksBatch(deckIds: List<String>) {
         if (deckIds.isEmpty()) return
         viewModelScope.launch {
-            val action = repo.softDeleteDecksTracked(deckIds)
-            if (action != null) {
-                undoRedoManager.record(action)
-                syncUndoState()
+            val deletedAt = repo.softDeleteDecks(deckIds)
+            deckIds.distinct().forEach { id ->
+                undoRedoManager.record(UndoableAction.SoftDeleteDeck(id, deletedAt))
             }
+            syncUndoState()
             _statusMessage.value = "Moved ${deckIds.distinct().size} deck(s) to Trash"
         }
     }
@@ -691,11 +500,11 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     fun deleteCardsBatch(cardIds: List<String>) {
         if (cardIds.isEmpty()) return
         viewModelScope.launch {
-            val action = repo.softDeleteCardsBatchTracked(cardIds)
-            if (action != null) {
-                undoRedoManager.record(action)
-                syncUndoState()
+            val deletedAt = repo.softDeleteCardsBatch(cardIds)
+            cardIds.distinct().forEach { id ->
+                undoRedoManager.record(UndoableAction.SoftDeleteCard(id, deletedAt))
             }
+            syncUndoState()
             _statusMessage.value = "Moved ${cardIds.distinct().size} card(s) to Trash"
         }
     }
@@ -703,20 +512,7 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     fun reorderDecks(orderedDeckIds: List<String>) {
         if (orderedDeckIds.isEmpty()) return
         viewModelScope.launch {
-            val beforeDecks = repo.getDecksByIds(orderedDeckIds)
             repo.updateDeckOrders(orderedDeckIds)
-            val afterDecks = repo.getDecksByIds(orderedDeckIds)
-            if (beforeDecks.isNotEmpty() && beforeDecks != afterDecks) {
-                undoRedoManager.recordGrouped(
-                    action = UndoableAction.UpdateDecks(
-                        description = "Reorder decks",
-                        beforeDecks = beforeDecks,
-                        afterDecks = afterDecks
-                    ),
-                    groupKey = "reorder_decks:${orderedDeckIds.sorted().joinToString(",")}"
-                )
-                syncUndoState()
-            }
         }
     }
 
@@ -729,94 +525,27 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
 
     fun swapCardImages(cardId: String) {
         viewModelScope.launch {
-            val beforeCard = repo.getCardById(cardId) ?: return@launch
-            val beforeImages = repo.getImagesForCardIds(listOf(cardId))[cardId].orEmpty()
             repo.swapCardImagesSide(cardId)
-            val afterImages = repo.getImagesForCardIds(listOf(cardId))[cardId].orEmpty()
-            if (beforeImages != afterImages) {
-                undoRedoManager.record(
-                    UndoableAction.UpdateCards(
-                        description = "Swap card images",
-                        beforeCards = listOf(beforeCard),
-                        afterCards = listOf(beforeCard),
-                        beforeImages = beforeImages,
-                        afterImages = afterImages,
-                        includeImages = true
-                    )
-                )
-                syncUndoState()
-            }
         }
     }
 
     fun swapCardsFrontAndBack(cardIds: List<String>) {
         if (cardIds.isEmpty()) return
         viewModelScope.launch {
-            val distinctIds = cardIds.distinct()
-            val beforeCards = repo.getCardsByIds(distinctIds).filter { it.deletedAt == null }
-            val beforeImages = repo.getImagesForCardIds(beforeCards.map { it.id }).values.flatten()
-            val count = repo.swapCardsFrontAndBack(distinctIds)
-            if (count > 0 && beforeCards.isNotEmpty()) {
-                val afterCards = repo.getCardsByIds(beforeCards.map { it.id })
-                val afterImages = repo.getImagesForCardIds(beforeCards.map { it.id }).values.flatten()
-                undoRedoManager.record(
-                    UndoableAction.UpdateCards(
-                        description = if (count == 1) "Swap front & back" else "Swap front & back ($count cards)",
-                        beforeCards = beforeCards,
-                        afterCards = afterCards,
-                        beforeImages = beforeImages,
-                        afterImages = afterImages,
-                        includeImages = true
-                    )
-                )
-                syncUndoState()
-            }
+            val count = repo.swapCardsFrontAndBack(cardIds)
             _statusMessage.value = "Swapped front & back for $count card(s)"
         }
     }
 
     fun swapDeckTreeFrontAndBack(rootDeckId: String) {
         viewModelScope.launch {
-            val scopeCards = repo.getAllCardsInScope(rootDeckId)
-            val scopeIds = scopeCards.map { it.id }
-            val beforeImages = repo.getImagesForCardIds(scopeIds).values.flatten()
             val count = repo.swapDeckTreeFrontAndBack(rootDeckId)
-            if (count > 0 && scopeCards.isNotEmpty()) {
-                val afterCards = repo.getCardsByIds(scopeIds)
-                val afterImages = repo.getImagesForCardIds(scopeIds).values.flatten()
-                undoRedoManager.record(
-                    UndoableAction.UpdateCards(
-                        description = "Swap deck front & back ($count cards)",
-                        beforeCards = scopeCards,
-                        afterCards = afterCards,
-                        beforeImages = beforeImages,
-                        afterImages = afterImages,
-                        includeImages = true
-                    )
-                )
-                syncUndoState()
-            }
             _statusMessage.value = "Swapped front & back for $count card(s)"
         }
     }
 
     fun renameDeck(deckId: String, newTitle: String) {
-        viewModelScope.launch {
-            val before = repo.getDeckById(deckId)
-            repo.renameDeck(deckId, newTitle)
-            val after = repo.getDeckById(deckId)
-            if (before != null && after != null && before != after) {
-                undoRedoManager.recordGrouped(
-                    action = UndoableAction.UpdateDecks(
-                        description = "Rename deck",
-                        beforeDecks = listOf(before),
-                        afterDecks = listOf(after)
-                    ),
-                    groupKey = "rename_deck:$deckId"
-                )
-                syncUndoState()
-            }
-        }
+        viewModelScope.launch { repo.renameDeck(deckId, newTitle) }
     }
 
     fun toggleDeckFavorite(deckId: String, current: Boolean) {
@@ -828,22 +557,7 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun assignDeckCategory(deckId: String, categoryId: String?) {
-        viewModelScope.launch {
-            val before = repo.getDeckById(deckId)
-            repo.assignDeckCategory(deckId, categoryId)
-            val after = repo.getDeckById(deckId)
-            if (before != null && after != null && before != after) {
-                undoRedoManager.recordGrouped(
-                    action = UndoableAction.UpdateDecks(
-                        description = "Change deck category",
-                        beforeDecks = listOf(before),
-                        afterDecks = listOf(after)
-                    ),
-                    groupKey = "deck_category:$deckId"
-                )
-                syncUndoState()
-            }
-        }
+        viewModelScope.launch { repo.assignDeckCategory(deckId, categoryId) }
     }
 
     fun deleteDeck(deckId: String) {
@@ -855,21 +569,9 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun addCard(
-        deckId: String,
-        front: String,
-        back: String,
-        notes: String = "",
-        explicitCardType: CardType? = null,
-        manualOverride: Boolean = false,
-        mcqMetadata: McqMetadata? = null
-    ) {
+    fun addCard(deckId: String, front: String, back: String, notes: String = "") {
         if (front.isBlank() || (back.isBlank() && !ClozeParser.hasClozeSyntax(front))) return
-        viewModelScope.launch {
-            val created = repo.addCard(deckId, front, back, notes, explicitCardType, manualOverride, mcqMetadata)
-            undoRedoManager.record(UndoableAction.CreateCard(card = created))
-            syncUndoState()
-        }
+        viewModelScope.launch { repo.addCard(deckId, front, back, notes) }
     }
 
     fun addCardWithImages(
@@ -878,21 +580,15 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
         back: String,
         notes: String,
         frontImgUris: List<Uri>,
-        backImgUris: List<Uri>,
-        explicitCardType: CardType? = null,
-        manualOverride: Boolean = false,
-        mcqMetadata: McqMetadata? = null
+        backImgUris: List<Uri>
     ) {
         if (front.isBlank() || (back.isBlank() && !ClozeParser.hasClozeSyntax(front))) return
         viewModelScope.launch {
-            val card = repo.addCard(deckId, front, back, notes, explicitCardType, manualOverride, mcqMetadata)
-            val savedImages = withContext(Dispatchers.IO) {
+            val card = repo.addCard(deckId, front, back, notes)
+            withContext(Dispatchers.IO) {
                 frontImgUris.forEach { uri -> runCatching { repo.attachImageToCard(card.id, CardSide.FRONT, uri) } }
                 backImgUris.forEach { uri -> runCatching { repo.attachImageToCard(card.id, CardSide.BACK, uri) } }
-                repo.getImagesForCardIds(listOf(card.id))[card.id].orEmpty()
             }
-            undoRedoManager.record(UndoableAction.CreateCard(card = card, images = savedImages))
-            syncUndoState()
             _statusMessage.value = "Card added"
         }
     }
@@ -903,43 +599,17 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
         newBack: String,
         newNotes: String,
         newDeckId: String,
-        resetScheduling: Boolean,
-        explicitCardType: CardType? = null,
-        manualOverride: Boolean? = null,
-        mcqMetadata: McqMetadata? = null
+        resetScheduling: Boolean
     ) {
         if (newFront.isBlank() || (newBack.isBlank() && !ClozeParser.hasClozeSyntax(newFront))) return
         viewModelScope.launch {
-            val beforeCard = repo.getCardById(card.id) ?: card
-            val afterCard = repo.updateCardContent(
-                card = card,
-                newFront = newFront,
-                newBack = newBack,
-                newNotes = newNotes,
-                newDeckId = newDeckId,
-                resetScheduling = resetScheduling,
-                explicitCardType = explicitCardType,
-                manualOverride = manualOverride,
-                mcqMetadata = mcqMetadata
-            )
-            undoRedoManager.recordGrouped(
-                action = UndoableAction.UpdateCards(
-                    description = "Edit card",
-                    beforeCards = listOf(beforeCard),
-                    afterCards = listOf(afterCard)
-                ),
-                groupKey = "update_card:${card.id}"
-            )
-            syncUndoState()
+            repo.updateCardContent(card, newFront, newBack, newNotes, newDeckId, resetScheduling)
         }
     }
 
     fun duplicateCard(card: CardEntity) {
         viewModelScope.launch {
-            val copy = repo.duplicateCard(card)
-            val images = repo.getImagesForCardIds(listOf(copy.id))[copy.id].orEmpty()
-            undoRedoManager.record(UndoableAction.CreateCard(card = copy, images = images))
-            syncUndoState()
+            repo.duplicateCard(card)
             _statusMessage.value = "Card duplicated"
         }
     }
@@ -947,23 +617,7 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     fun attachImageToCard(cardId: String, side: CardSide, uri: Uri) {
         viewModelScope.launch {
             runCatching {
-                val beforeCard = repo.getCardById(cardId)
-                val beforeImages = repo.getImagesForCardIds(listOf(cardId))[cardId].orEmpty()
                 withContext(Dispatchers.IO) { repo.attachImageToCard(cardId, side, uri) }
-                val afterImages = repo.getImagesForCardIds(listOf(cardId))[cardId].orEmpty()
-                if (beforeCard != null && beforeImages != afterImages) {
-                    undoRedoManager.record(
-                        UndoableAction.UpdateCards(
-                            description = "Add card image",
-                            beforeCards = listOf(beforeCard),
-                            afterCards = listOf(beforeCard),
-                            beforeImages = beforeImages,
-                            afterImages = afterImages,
-                            includeImages = true
-                        )
-                    )
-                    syncUndoState()
-                }
             }.onFailure { e ->
                 _statusMessage.value = "Image error: ${e.localizedMessage}"
             }
@@ -972,23 +626,7 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
 
     fun removeCardImage(image: CardImageEntity) {
         viewModelScope.launch {
-            val beforeCard = repo.getCardById(image.cardId)
-            val beforeImages = repo.getImagesForCardIds(listOf(image.cardId))[image.cardId].orEmpty()
             withContext(Dispatchers.IO) { repo.removeCardImage(image) }
-            val afterImages = repo.getImagesForCardIds(listOf(image.cardId))[image.cardId].orEmpty()
-            if (beforeCard != null && beforeImages != afterImages) {
-                undoRedoManager.record(
-                    UndoableAction.UpdateCards(
-                        description = "Remove card image",
-                        beforeCards = listOf(beforeCard),
-                        afterCards = listOf(beforeCard),
-                        beforeImages = beforeImages,
-                        afterImages = afterImages,
-                        includeImages = true
-                    )
-                )
-                syncUndoState()
-            }
         }
     }
 
@@ -1024,29 +662,17 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
 
     fun undo() {
         val action = undoRedoManager.popUndo() ?: return
-        syncUndoState()
         viewModelScope.launch {
-            undoRedoManager.beginApplying()
-            try {
-                repo.applyUndo(action)
-            } finally {
-                undoRedoManager.endApplying()
-                syncUndoState()
-            }
+            repo.applyUndo(action)
+            syncUndoState()
         }
     }
 
     fun redo() {
         val action = undoRedoManager.popRedo() ?: return
-        syncUndoState()
         viewModelScope.launch {
-            undoRedoManager.beginApplying()
-            try {
-                repo.applyRedo(action)
-            } finally {
-                undoRedoManager.endApplying()
-                syncUndoState()
-            }
+            repo.applyRedo(action)
+            syncUndoState()
         }
     }
 
@@ -1093,45 +719,18 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     fun createCategory(name: String) {
         if (name.isBlank()) return
         viewModelScope.launch {
-            val created = repo.createCategory(name)
-            undoRedoManager.record(
-                UndoableAction.CategoryMutation(
-                    description = "Create category '${created.name}'",
-                    beforeCategory = null,
-                    afterCategory = created
-                )
-            )
-            syncUndoState()
+            repo.createCategory(name)
             _statusMessage.value = "Created category '$name'"
         }
     }
 
     fun renameCategory(categoryId: String, newName: String) {
-        viewModelScope.launch {
-            val before = repo.getCategoryById(categoryId)
-            repo.renameCategory(categoryId, newName)
-            val after = repo.getCategoryById(categoryId)
-            if (before != null && after != null && before != after) {
-                undoRedoManager.recordGrouped(
-                    action = UndoableAction.CategoryMutation(
-                        description = "Rename category '${after.name}'",
-                        beforeCategory = before,
-                        afterCategory = after
-                    ),
-                    groupKey = "rename_category:$categoryId"
-                )
-                syncUndoState()
-            }
-        }
+        viewModelScope.launch { repo.renameCategory(categoryId, newName) }
     }
 
     fun deleteCategory(category: CategoryEntity) {
         viewModelScope.launch {
-            val action = repo.softDeleteCategoryTracked(category.id)
-            if (action != null) {
-                undoRedoManager.record(action)
-                syncUndoState()
-            }
+            repo.softDeleteCategory(category.id)
             _statusMessage.value = "Deleted category '${category.name}'. Associated decks and cards were kept."
         }
     }

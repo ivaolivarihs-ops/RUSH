@@ -29,10 +29,7 @@ fun RecentlyStudiedScreen(
     onOpenDeck: (String) -> Unit,
     onStudyDeck: (String) -> Unit,
     onToggleFavorite: (String, Boolean) -> Unit,
-    onClearActivity: () -> Unit = {},
-    isMoveModeActive: Boolean = false,
-    blockedDeckIds: Set<String> = emptySet(),
-    onStartMoveDecks: ((Set<String>) -> Unit)? = null
+    onClearActivity: () -> Unit = {}
 ) {
     var showConfirmClear by remember { mutableStateOf(false) }
     val dateFormatter = remember { SimpleDateFormat("MMM d, yyyy • h:mm a", Locale.getDefault()) }
@@ -101,11 +98,7 @@ fun RecentlyStudiedScreen(
                             item = item,
                             onOpenDeck = { onOpenDeck(item.deck.id) },
                             onStudyDeck = { onStudyDeck(item.deck.id) },
-                            onToggleFavorite = { onToggleFavorite(item.deck.id, item.deck.isFavorite) },
-                            onMoveDeck = if (!isMoveModeActive && onStartMoveDecks != null) {
-                                { onStartMoveDecks(setOf(item.deck.id)) }
-                            } else null,
-                            isMoveBlocked = isMoveModeActive && item.deck.id in blockedDeckIds
+                            onToggleFavorite = { onToggleFavorite(item.deck.id, item.deck.isFavorite) }
                         )
                     }
                 }

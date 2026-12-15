@@ -33,20 +33,11 @@ interface CardImageDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertIgnore(images: List<CardImageEntity>)
 
-    @Update
-    suspend fun updateAll(images: List<CardImageEntity>)
-
     @Query("DELETE FROM card_images WHERE id = :id")
     suspend fun deleteById(id: String)
 
     @Query("DELETE FROM card_images WHERE cardId = :cardId")
     suspend fun deleteByCardId(cardId: String)
-
-    @Query("DELETE FROM card_images WHERE cardId IN (:cardIds)")
-    suspend fun deleteByCardIds(cardIds: List<String>)
-
-    @Query("DELETE FROM card_images WHERE id IN (:imageIds)")
-    suspend fun deleteByIds(imageIds: List<String>)
 
     @Query("DELETE FROM card_images")
     suspend fun deleteAll()

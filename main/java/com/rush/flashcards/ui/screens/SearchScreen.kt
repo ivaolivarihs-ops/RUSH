@@ -19,10 +19,7 @@ fun SearchScreen(
     onQueryChange: (String) -> Unit,
     onOpenDeck: (String) -> Unit,
     onStudyDeck: (String) -> Unit,
-    onToggleDeckFavorite: (String, Boolean) -> Unit,
-    isMoveModeActive: Boolean = false,
-    blockedDeckIds: Set<String> = emptySet(),
-    onStartMoveDecks: ((Set<String>) -> Unit)? = null
+    onToggleDeckFavorite: (String, Boolean) -> Unit
 ) {
     Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
         OutlinedTextField(
@@ -47,11 +44,7 @@ fun SearchScreen(
                         item = deck,
                         onOpenDeck = { onOpenDeck(deck.deck.id) },
                         onStudyDeck = { onStudyDeck(deck.deck.id) },
-                        onToggleFavorite = { onToggleDeckFavorite(deck.deck.id, deck.deck.isFavorite) },
-                        onMoveDeck = if (!isMoveModeActive && onStartMoveDecks != null) {
-                            { onStartMoveDecks(setOf(deck.deck.id)) }
-                        } else null,
-                        isMoveBlocked = isMoveModeActive && deck.deck.id in blockedDeckIds
+                        onToggleFavorite = { onToggleDeckFavorite(deck.deck.id, deck.deck.isFavorite) }
                     )
                 }
             }

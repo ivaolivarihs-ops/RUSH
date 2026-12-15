@@ -13,9 +13,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -36,7 +33,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
-import com.rush.flashcards.data.drive.GoogleDriveBackupCoordinator
 import com.rush.flashcards.data.export.ExportFormat
 import com.rush.flashcards.data.local.dao.DeckWithStats
 import com.rush.flashcards.data.local.entity.CardEntity
@@ -45,11 +41,8 @@ import com.rush.flashcards.data.local.entity.CardSide
 import com.rush.flashcards.data.local.entity.CategoryEntity
 import com.rush.flashcards.data.local.entity.CramDifficulty
 import com.rush.flashcards.data.local.entity.DeckEntity
-import com.rush.flashcards.data.local.entity.CardType
-import com.rush.flashcards.data.local.entity.StudyCardFilter
 import com.rush.flashcards.data.local.entity.StudyMode
 import com.rush.flashcards.domain.DeckOrganizer
-import com.rush.flashcards.domain.McqMetadata
 import com.rush.flashcards.ui.components.CardEditorDialog
 import com.rush.flashcards.ui.components.CramColors
 import com.rush.flashcards.ui.components.DeckCard
@@ -76,15 +69,15 @@ fun DeckDetailScreen(
     imagesByCard: Map<String, List<CardImageEntity>>,
     imageFileProvider: (String) -> File?,
     onNavigateHome: () -> Unit,
-    onStudyRecall: (StudyCardFilter?) -> Unit,
-    onStudyCram: (Set<CramDifficulty>, StudyCardFilter?) -> Unit,
+    onStudyRecall: () -> Unit,
+    onStudyCram: (Set<CramDifficulty>) -> Unit,
     onOpenSubdeck: (String) -> Unit,
     onStudySubdeck: (String) -> Unit,
     onCreateSubdeck: (title: String, description: String) -> Unit,
     onMoveSubdeck: (subdeckId: String, newParentId: String?) -> Unit,
     onToggleDeckFavorite: (String, Boolean) -> Unit,
-    onAddCardWithImages: (String, String, String, List<Uri>, List<Uri>, CardType?, Boolean, McqMetadata?) -> Unit,
-    onAutoSaveCard: (CardEntity, String, String, String, String, Boolean, CardType?, Boolean?, McqMetadata?) -> Unit,
+    onAddCardWithImages: (String, String, String, List<Uri>, List<Uri>) -> Unit,
+    onAutoSaveCard: (CardEntity, String, String, String, String, Boolean) -> Unit,
     onAttachImageToCard: (String, CardSide, Uri) -> Unit,
     onRemoveCardImage: (CardImageEntity) -> Unit,
     onDuplicateCard: (CardEntity) -> Unit,
@@ -101,12 +94,6 @@ fun DeckDetailScreen(
     onMoveDecksBatch: (List<String>, String?) -> Unit = { ids, dest -> ids.forEach { onMoveSubdeck(it, dest) } },
     onDeleteDecksBatch: (List<String>) -> Unit = { ids -> ids.forEach { id -> onDeleteDeck(id, id == deck?.id) } },
     onMoveCardsBatch: (List<String>, String) -> Unit = { _, _ -> },
-    isMoveModeActive: Boolean = false,
-    blockedDeckIds: Set<String> = emptySet(),
-    onStartMoveDecks: ((Set<String>) -> Unit)? = null,
-    onStartMoveCards: ((Set<String>, String) -> Unit)? = null,
-    onOpenMoveDecksPicker: ((Set<String>) -> Unit)? = null,
-    onOpenMoveCardsPicker: ((Set<String>, String) -> Unit)? = null,
     onDeleteCardsBatch: (List<String>) -> Unit = { ids -> ids.forEach { onDeleteCard(it) } }
 ) {
     if (deck == null) {
@@ -125,26 +112,10 @@ fun DeckDetailScreen(
     var showDeckMenu by remember { mutableStateOf(false) }
     var showExportMenu by remember { mutableStateOf(false) }
     var selectedStudyMode by remember { mutableStateOf<StudyMode?>(null) }
-    var selectedCardFilter by remember(deck.id) { mutableStateOf<StudyCardFilter?>(null) }
-    val effectiveCardFilter = remember(selectedCardFilter, modeStats) {
-        com.rush.flashcards.domain.DeckOrganizer.resolveEffectiveStudyCardFilter(selectedCardFilter, modeStats)
-    }
-    LaunchedEffect(selectedCardFilter, effectiveCardFilter) {
-        if (selectedCardFilter != effectiveCardFilter) {
-            selectedCardFilter = effectiveCardFilter
-        }
-    }
     var isSelectionMode by remember { mutableStateOf(false) }
     var selectedCardIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var selectedSubdeckIds by remember { mutableStateOf<Set<String>>(emptySet()) }
-    LaunchedEffect(isMoveModeActive) {
-        if (isMoveModeActive) {
-            selectedSubdeckIds = emptySet()
-            selectedCardIds = emptySet()
-            isSelectionMode = false
-        }
-    }
-    val isSubdeckSelectionMode = !isMoveModeActive && selectedSubdeckIds.isNotEmpty()
+    val isSubdeckSelectionMode = selectedSubdeckIds.isNotEmpty()
     var showBulkSubdeckMoveDialog by remember { mutableStateOf(false) }
     var showBulkSubdeckDeleteDialog by remember { mutableStateOf(false) }
     var showBulkCardMoveDialog by remember { mutableStateOf(false) }
@@ -181,21 +152,19 @@ fun DeckDetailScreen(
 
     Scaffold(
         floatingActionButton = {
-            if (!isMoveModeActive) {
-                if (deck.isMainDeck) {
-                    FloatingActionButton(onClick = { showNewSubdeckDialog = true }) {
-                        Icon(Icons.Filled.CreateNewFolder, contentDescription = "New Subdeck")
-                    }
-                } else {
-                    FloatingActionButton(onClick = { showNewCardEditor = true }) {
-                        Icon(Icons.Filled.Add, contentDescription = "Add Flashcard")
-                    }
+            if (deck.isMainDeck) {
+                FloatingActionButton(onClick = { showNewSubdeckDialog = true }) {
+                    Icon(Icons.Filled.CreateNewFolder, contentDescription = "New Subdeck")
+                }
+            } else {
+                FloatingActionButton(onClick = { showNewCardEditor = true }) {
+                    Icon(Icons.Filled.Add, contentDescription = "Add Flashcard")
                 }
             }
         }
     ) { padding ->
         Column(modifier = Modifier.fillMaxSize().padding(padding)) {
-            if (!isMoveModeActive && (isSubdeckSelectionMode || (isSelectionMode && selectedCardIds.isNotEmpty()))) {
+            if (isSubdeckSelectionMode || (isSelectionMode && selectedCardIds.isNotEmpty())) {
                 val activeCount = if (isSubdeckSelectionMode) selectedSubdeckIds.size else selectedCardIds.size
                 Surface(
                     tonalElevation = 3.dp,
@@ -225,20 +194,8 @@ fun DeckDetailScreen(
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             IconButton(onClick = {
-                                if (isSubdeckSelectionMode) {
-                                    val chosen = selectedSubdeckIds
-                                    selectedSubdeckIds = emptySet()
-                                    val deckMoveHandler = onStartMoveDecks ?: onOpenMoveDecksPicker
-                                    if (deckMoveHandler != null) deckMoveHandler(chosen)
-                                    else showBulkSubdeckMoveDialog = true
-                                } else {
-                                    val chosen = selectedCardIds
-                                    selectedCardIds = emptySet()
-                                    isSelectionMode = false
-                                    val cardMoveHandler = onStartMoveCards ?: onOpenMoveCardsPicker
-                                    if (cardMoveHandler != null) cardMoveHandler(chosen, deck.id)
-                                    else showBulkCardMoveDialog = true
-                                }
+                                if (isSubdeckSelectionMode) showBulkSubdeckMoveDialog = true
+                                else showBulkCardMoveDialog = true
                             }) {
                                 Icon(Icons.Filled.DriveFileMove, contentDescription = "Move Selected")
                             }
@@ -321,13 +278,8 @@ fun DeckDetailScreen(
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis
                                     )
-                                    val cardBreakdownText = if (modeStats.hasMcq) {
-                                        "${modeStats.flashcardCount} flashcards • ${modeStats.mcqCount} MCQ"
-                                    } else {
-                                        "${modeStats.totalCards} flashcards"
-                                    }
                                     Text(
-                                        "${modeStats.childDeckCount} subdecks • $cardBreakdownText",
+                                        "${modeStats.childDeckCount} subdecks • ${modeStats.totalCards} flashcards",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -364,14 +316,7 @@ fun DeckDetailScreen(
                                             text = { Text("Move Deck") },
                                             onClick = {
                                                 showDeckMenu = false
-                                                val deckMoveHandler = onStartMoveDecks ?: onOpenMoveDecksPicker
-                                                if (deckMoveHandler != null) {
-                                                    deckMoveHandler(setOf(deck.id))
-                                                    val parentId = deck.parentDeckId
-                                                    if (parentId != null) onOpenSubdeck(parentId) else onNavigateHome()
-                                                } else {
-                                                    movingSubdeckId = deck.id
-                                                }
+                                                movingSubdeckId = deck.id
                                             }
                                         )
                                         DropdownMenuItem(
@@ -411,11 +356,7 @@ fun DeckDetailScreen(
                                                 onClick = {
                                                     showExportMenu = false
                                                     val safeName = deck.title.replace(Regex("[^a-zA-Z0-9_-]"), "_")
-                                                    val fileName = if (fmt == ExportFormat.APKG) {
-                                                        GoogleDriveBackupCoordinator.buildStandardBackupFilename(System.currentTimeMillis())
-                                                    } else {
-                                                        "$safeName.${fmt.extension}"
-                                                    }
+                                                    val fileName = "$safeName.${fmt.extension}"
                                                     if (fmt == ExportFormat.APKG) {
                                                         pendingApkgExportFileName = fileName
                                                     } else {
@@ -433,7 +374,7 @@ fun DeckDetailScreen(
                             Text(deck.description, style = MaterialTheme.typography.bodyMedium)
                         }
 
-                        if (!deck.isMainDeck || modeStats.totalCards > 0) {
+                        if (!deck.isMainDeck) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -490,72 +431,32 @@ fun DeckDetailScreen(
                                 }
                             }
 
-                            val filteredTotal = modeStats.totalCardsFor(effectiveCardFilter)
-                            val filteredDue = modeStats.dueCardsFor(effectiveCardFilter)
-                            val filteredNew = modeStats.newCardsFor(effectiveCardFilter)
-                            val filteredEasy = modeStats.easyCountFor(effectiveCardFilter)
-                            val filteredModerate = modeStats.moderateCountFor(effectiveCardFilter)
-                            val filteredDifficult = modeStats.difficultCountFor(effectiveCardFilter)
-
                             if (selectedStudyMode == StudyMode.RECALL && modeStats.totalCards > 0) {
-                                val scheduledLaterCount = (filteredTotal - filteredDue - filteredNew).coerceAtLeast(0)
+                                val scheduledLaterCount = (modeStats.totalCards - modeStats.dueCards - modeStats.newCards).coerceAtLeast(0)
                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    if (modeStats.hasMcq) {
-                                        StudyCardTypeSelector(
-                                            modeStats = modeStats,
-                                            selectedFilter = effectiveCardFilter,
-                                            onSelectFilter = { selectedCardFilter = it }
-                                        )
-                                    }
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                        StudyCategoryPill(label = "Due ($filteredDue)", color = CramColors.Difficult, modifier = Modifier.weight(1f))
-                                        StudyCategoryPill(label = "New ($filteredNew)", color = Color(0xFF1E88E5), modifier = Modifier.weight(1f))
+                                        StudyCategoryPill(label = "Due (${modeStats.dueCards})", color = CramColors.Difficult, modifier = Modifier.weight(1f))
+                                        StudyCategoryPill(label = "New (${modeStats.newCards})", color = Color(0xFF1E88E5), modifier = Modifier.weight(1f))
                                         StudyCategoryPill(label = "Scheduled ($scheduledLaterCount)", color = CramColors.Easy, modifier = Modifier.weight(1f))
                                     }
-                                    Button(
-                                        onClick = { onStudyRecall(effectiveCardFilter) },
-                                        enabled = filteredTotal > 0,
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        val startLabel = when (effectiveCardFilter) {
-                                            StudyCardFilter.FLASHCARDS -> "START FLASHCARDS RECALL"
-                                            StudyCardFilter.MCQ -> "START MCQ RECALL"
-                                            null -> "START RECALL"
-                                        }
-                                        Text(startLabel, fontWeight = FontWeight.Bold)
+                                    Button(onClick = onStudyRecall, modifier = Modifier.fillMaxWidth()) {
+                                        Text("START RECALL", fontWeight = FontWeight.Bold)
                                     }
                                 }
                             }
 
                             if (selectedStudyMode == StudyMode.CRAM && modeStats.totalCards > 0) {
                                 var selectedCramDifficulties by remember(deck.id) { mutableStateOf<Set<CramDifficulty>>(emptySet()) }
-                                LaunchedEffect(effectiveCardFilter, filteredEasy, filteredModerate, filteredDifficult) {
-                                    selectedCramDifficulties = selectedCramDifficulties.filter { diff ->
-                                        when (diff) {
-                                            CramDifficulty.EASY -> filteredEasy > 0
-                                            CramDifficulty.MODERATE -> filteredModerate > 0
-                                            CramDifficulty.DIFFICULT -> filteredDifficult > 0
-                                            CramDifficulty.NONE -> false
-                                        }
-                                    }.toSet()
-                                }
                                 val isAllSelected = selectedCramDifficulties.isEmpty()
                                 val matchingCramCount = if (isAllSelected) {
-                                    filteredTotal
+                                    modeStats.totalCards
                                 } else {
-                                    (if (CramDifficulty.EASY in selectedCramDifficulties) filteredEasy else 0) +
-                                        (if (CramDifficulty.MODERATE in selectedCramDifficulties) filteredModerate else 0) +
-                                        (if (CramDifficulty.DIFFICULT in selectedCramDifficulties) filteredDifficult else 0)
+                                    (if (CramDifficulty.EASY in selectedCramDifficulties) modeStats.easyCount else 0) +
+                                        (if (CramDifficulty.MODERATE in selectedCramDifficulties) modeStats.moderateCount else 0) +
+                                        (if (CramDifficulty.DIFFICULT in selectedCramDifficulties) modeStats.difficultCount else 0)
                                 }
 
                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    if (modeStats.hasMcq) {
-                                        StudyCardTypeSelector(
-                                            modeStats = modeStats,
-                                            selectedFilter = effectiveCardFilter,
-                                            onSelectFilter = { selectedCardFilter = it }
-                                        )
-                                    }
                                     Text(
                                         "Select difficulty:",
                                         style = MaterialTheme.typography.labelLarge,
@@ -564,10 +465,10 @@ fun DeckDetailScreen(
                                     )
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                         CramSelectableOption(
-                                            label = "Easy ($filteredEasy)",
+                                            label = "Easy (${modeStats.easyCount})",
                                             color = CramColors.Easy,
                                             selected = CramDifficulty.EASY in selectedCramDifficulties,
-                                            enabled = filteredEasy > 0,
+                                            enabled = modeStats.easyCount > 0,
                                             onClick = {
                                                 selectedCramDifficulties = if (CramDifficulty.EASY in selectedCramDifficulties) {
                                                     selectedCramDifficulties - CramDifficulty.EASY
@@ -578,10 +479,10 @@ fun DeckDetailScreen(
                                             modifier = Modifier.weight(1f)
                                         )
                                         CramSelectableOption(
-                                            label = "Moderate ($filteredModerate)",
+                                            label = "Moderate (${modeStats.moderateCount})",
                                             color = CramColors.Moderate,
                                             selected = CramDifficulty.MODERATE in selectedCramDifficulties,
-                                            enabled = filteredModerate > 0,
+                                            enabled = modeStats.moderateCount > 0,
                                             onClick = {
                                                 selectedCramDifficulties = if (CramDifficulty.MODERATE in selectedCramDifficulties) {
                                                     selectedCramDifficulties - CramDifficulty.MODERATE
@@ -594,10 +495,10 @@ fun DeckDetailScreen(
                                     }
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                         CramSelectableOption(
-                                            label = "Difficult ($filteredDifficult)",
+                                            label = "Difficult (${modeStats.difficultCount})",
                                             color = CramColors.Difficult,
                                             selected = CramDifficulty.DIFFICULT in selectedCramDifficulties,
-                                            enabled = filteredDifficult > 0,
+                                            enabled = modeStats.difficultCount > 0,
                                             onClick = {
                                                 selectedCramDifficulties = if (CramDifficulty.DIFFICULT in selectedCramDifficulties) {
                                                     selectedCramDifficulties - CramDifficulty.DIFFICULT
@@ -608,25 +509,20 @@ fun DeckDetailScreen(
                                             modifier = Modifier.weight(1f)
                                         )
                                         CramSelectableOption(
-                                            label = "ALL ($filteredTotal)",
+                                            label = "ALL (${modeStats.totalCards})",
                                             color = MaterialTheme.colorScheme.secondary,
                                             selected = isAllSelected,
-                                            enabled = filteredTotal > 0,
+                                            enabled = modeStats.totalCards > 0,
                                             onClick = { selectedCramDifficulties = emptySet() },
                                             modifier = Modifier.weight(1f)
                                         )
                                     }
                                     Button(
-                                        onClick = { onStudyCram(selectedCramDifficulties, effectiveCardFilter) },
+                                        onClick = { onStudyCram(selectedCramDifficulties) },
                                         enabled = matchingCramCount > 0,
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
-                                        val cramLabel = when (effectiveCardFilter) {
-                                            StudyCardFilter.FLASHCARDS -> "START FLASHCARDS CRAM"
-                                            StudyCardFilter.MCQ -> "START MCQ CRAM"
-                                            null -> "START CRAMMING"
-                                        }
-                                        Text(cramLabel, fontWeight = FontWeight.Bold)
+                                        Text("START CRAMMING", fontWeight = FontWeight.Bold)
                                     }
                                 }
                             }
@@ -693,8 +589,8 @@ fun DeckDetailScreen(
                                     Modifier.border(2.dp, MaterialTheme.colorScheme.primary, MaterialTheme.shapes.medium)
                                 } else Modifier
                             )
-                            .pointerInput(sub.deck.id, localSubdecks.size, isSubdeckSelectionMode, isMoveModeActive) {
-                                if (isSubdeckSelectionMode || isMoveModeActive) return@pointerInput
+                            .pointerInput(sub.deck.id, localSubdecks.size, isSubdeckSelectionMode) {
+                                if (isSubdeckSelectionMode) return@pointerInput
                                 detectDragGesturesAfterLongPress(
                                     onDragStart = {
                                         draggingSubdeckId = sub.deck.id
@@ -734,8 +630,6 @@ fun DeckDetailScreen(
                             }
                     ) {
                         val isSubSelected = sub.deck.id in selectedSubdeckIds
-                        val isSubBlocked = isMoveModeActive && sub.deck.id in blockedDeckIds
-                        val deckMoveHandler = onStartMoveDecks ?: onOpenMoveDecksPicker
                         DeckCard(
                             item = enrichedSub,
                             onOpenDeck = {
@@ -747,19 +641,13 @@ fun DeckDetailScreen(
                             },
                             onStudyDeck = { onStudySubdeck(sub.deck.id) },
                             onToggleFavorite = { onToggleDeckFavorite(sub.deck.id, sub.deck.isFavorite) },
-                            onEditDeck = if (isMoveModeActive) null else { { renamingDeckTarget = sub.deck.id to sub.deck.title } },
-                            onMoveDeck = if (!isMoveModeActive) {
-                                {
-                                    if (deckMoveHandler != null) deckMoveHandler(setOf(sub.deck.id))
-                                    else movingSubdeckId = sub.deck.id
-                                }
-                            } else null,
-                            onDeleteDeck = if (isMoveModeActive) null else { { deletingDeckTarget = Triple(sub.deck.id, sub.deck.title, sub.subdeckCount > 0) } },
+                            onEditDeck = { renamingDeckTarget = sub.deck.id to sub.deck.title },
+                            onMoveDeck = { movingSubdeckId = sub.deck.id },
+                            onDeleteDeck = { deletingDeckTarget = Triple(sub.deck.id, sub.deck.title, sub.subdeckCount > 0) },
                             isSelectionMode = isSubdeckSelectionMode,
                             isSelected = isSubSelected,
-                            isMoveBlocked = isSubBlocked,
-                            onLongPress = if (isMoveModeActive) null else {
-                                { selectedSubdeckIds = if (isSubSelected) selectedSubdeckIds - sub.deck.id else selectedSubdeckIds + sub.deck.id }
+                            onLongPress = {
+                                selectedSubdeckIds = if (isSubSelected) selectedSubdeckIds - sub.deck.id else selectedSubdeckIds + sub.deck.id
                             }
                         )
                     }
@@ -880,7 +768,6 @@ fun DeckDetailScreen(
                                     } else Modifier
                                 )
                                 .combinedClickable(
-                                    enabled = !isMoveModeActive,
                                     onClick = {
                                         if (isSelectionMode) {
                                             selectedCardIds = if (isSelected) selectedCardIds - card.id else selectedCardIds + card.id
@@ -888,11 +775,9 @@ fun DeckDetailScreen(
                                             editingCard = card
                                         }
                                     },
-                                    onLongClick = if (isMoveModeActive) null else {
-                                        {
-                                            isSelectionMode = true
-                                            selectedCardIds = if (isSelected) selectedCardIds - card.id else selectedCardIds + card.id
-                                        }
+                                    onLongClick = {
+                                        isSelectionMode = true
+                                        selectedCardIds = if (isSelected) selectedCardIds - card.id else selectedCardIds + card.id
                                     }
                                 )
                         ) {
@@ -995,10 +880,8 @@ fun DeckDetailScreen(
             allDecks = allDecks,
             cardImages = emptyList(),
             imageFileProvider = imageFileProvider,
-            onSaveNew = { f, b, n, fUris, bUris, cType, manual, mcq ->
-                onAddCardWithImages(f, b, n, fUris, bUris, cType, manual, mcq)
-            },
-            onAutoSaveExisting = { _, _, _, _, _, _, _, _, _ -> },
+            onSaveNew = { f, b, n, fUris, bUris -> onAddCardWithImages(f, b, n, fUris, bUris) },
+            onAutoSaveExisting = { _, _, _, _, _, _ -> },
             onAttachImageToExisting = { _, _, _ -> },
             onRemoveExistingImage = {},
             onDismiss = { showNewCardEditor = false }
@@ -1050,7 +933,7 @@ fun DeckDetailScreen(
             allDecks = allDecks,
             cardImages = imagesByCard[liveCard.id].orEmpty(),
             imageFileProvider = imageFileProvider,
-            onSaveNew = { _, _, _, _, _, _, _, _ -> },
+            onSaveNew = { _, _, _, _, _ -> },
             onAutoSaveExisting = onAutoSaveCard,
             onAttachImageToExisting = onAttachImageToCard,
             onRemoveExistingImage = onRemoveCardImage,
@@ -1101,49 +984,24 @@ fun DeckDetailScreen(
 
     // Search-based Move Deck Popup
     movingSubdeckId?.let { movingId ->
-        val deckById = remember(allDeckEntities) { allDeckEntities.associateBy { it.id } }
-        val indexedTargets = remember(movingId, allDeckEntities, deckById) {
-            val childrenByParent = allDeckEntities.groupBy { it.parentDeckId }
-            val blocked = DeckOrganizer.collectDescendantDeckIdsIndexed(movingId, childrenByParent)
-            allDeckEntities.asSequence()
-                .filter { candidate -> candidate.id !in blocked }
-                .map { candidate ->
-                    val path = DeckOrganizer.buildDeckPathLabel(candidate.id, allDeckEntities, deckById)
-                    DeckDetailDestOption(candidate.id, path, path.lowercase())
-                }
-                .sortedBy { it.lowerPath }
-                .toList()
-        }
         var searchMove by remember(movingId) { mutableStateOf("") }
-        var debouncedQuery by remember(movingId) { mutableStateOf("") }
         var selectedTargetId by remember(movingId) { mutableStateOf<String?>(null) }
         var hasSelected by remember(movingId) { mutableStateOf(false) }
-        var filteredTargets by remember(indexedTargets) { mutableStateOf(indexedTargets) }
 
-        LaunchedEffect(searchMove, indexedTargets) {
-            val trimmed = searchMove.trim()
-            if (trimmed.isEmpty()) {
-                debouncedQuery = ""
-                filteredTargets = indexedTargets
-                return@LaunchedEffect
-            }
-            delay(320L)
-            val q = trimmed.lowercase()
-            val matches = withContext(Dispatchers.Default) {
-                indexedTargets.filter { it.lowerPath.contains(q) }
-            }
-            debouncedQuery = q
-            filteredTargets = matches
+        val validTargets = remember(movingId, allDeckEntities, searchMove) {
+            val q = searchMove.trim().lowercase()
+            allDeckEntities
+                .filter { candidate -> !DeckOrganizer.wouldCreateCycle(movingId, candidate.id, allDeckEntities) }
+                .map { candidate -> candidate to DeckOrganizer.buildDeckPathLabel(candidate.id, allDeckEntities) }
+                .filter { (_, path) -> q.isBlank() || path.lowercase().contains(q) }
+                .sortedBy { it.second.lowercase() }
         }
-
         val selectedLabel = if (!hasSelected) {
             null
         } else if (selectedTargetId == null) {
             "Top-level (Home)"
         } else {
-            deckById[selectedTargetId!!]?.let {
-                DeckOrganizer.buildDeckPathLabel(selectedTargetId!!, allDeckEntities, deckById)
-            }
+            DeckOrganizer.buildDeckPathLabel(selectedTargetId!!, allDeckEntities)
         }
 
         AlertDialog(
@@ -1166,28 +1024,26 @@ fun DeckDetailScreen(
                             color = MaterialTheme.colorScheme.primary
                         )
                     }
-                    LazyColumn(
+                    Column(
                         verticalArrangement = Arrangement.spacedBy(2.dp),
-                        modifier = Modifier.heightIn(max = 260.dp)
+                        modifier = Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState())
                     ) {
-                        if (debouncedQuery.isEmpty() || "top-level home".contains(debouncedQuery)) {
-                            item(key = "__top_level_home__") {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable { selectedTargetId = null; hasSelected = true }
-                                        .padding(vertical = 4.dp)
-                                ) {
-                                    RadioButton(
-                                        selected = hasSelected && selectedTargetId == null,
-                                        onClick = { selectedTargetId = null; hasSelected = true }
-                                    )
-                                    Text("Top-level (Home)", style = MaterialTheme.typography.bodyMedium)
-                                }
+                        if (searchMove.isBlank() || "top-level home".contains(searchMove.trim().lowercase())) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { selectedTargetId = null; hasSelected = true }
+                                    .padding(vertical = 4.dp)
+                            ) {
+                                RadioButton(
+                                    selected = hasSelected && selectedTargetId == null,
+                                    onClick = { selectedTargetId = null; hasSelected = true }
+                                )
+                                Text("Top-level (Home)", style = MaterialTheme.typography.bodyMedium)
                             }
                         }
-                        items(filteredTargets, key = { it.id }) { target ->
+                        validTargets.forEach { (target, path) ->
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier
@@ -1199,7 +1055,7 @@ fun DeckDetailScreen(
                                     selected = hasSelected && selectedTargetId == target.id,
                                     onClick = { selectedTargetId = target.id; hasSelected = true }
                                 )
-                                Text(target.path, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(path, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
@@ -1221,48 +1077,23 @@ fun DeckDetailScreen(
     }
 
     if (showBulkSubdeckMoveDialog && selectedSubdeckIds.isNotEmpty()) {
-        val snapshotSubdeckIds = remember(showBulkSubdeckMoveDialog) { selectedSubdeckIds.toList() }
-        val indexedTargets = remember(snapshotSubdeckIds, allDeckEntities) {
-            val byId = allDeckEntities.associateBy { it.id }
-            val childrenByParent = allDeckEntities.groupBy { it.parentDeckId }
-            val blocked = HashSet<String>()
-            snapshotSubdeckIds.forEach { selId ->
-                blocked.addAll(DeckOrganizer.collectDescendantDeckIdsIndexed(selId, childrenByParent))
-            }
-            allDeckEntities.asSequence()
-                .filter { candidate -> candidate.id !in blocked }
-                .map { candidate ->
-                    val path = DeckOrganizer.buildDeckPathLabel(candidate.id, allDeckEntities, byId)
-                    DeckDetailDestOption(candidate.id, path, path.lowercase())
-                }
-                .sortedBy { it.lowerPath }
-                .toList()
-        }
         var searchBulkMove by remember { mutableStateOf("") }
-        var debouncedQuery by remember { mutableStateOf("") }
         var targetParentId by remember { mutableStateOf<String?>(null) }
         var hasPickedTarget by remember { mutableStateOf(false) }
-        var filteredTargets by remember(indexedTargets) { mutableStateOf(indexedTargets) }
-
-        LaunchedEffect(searchBulkMove, indexedTargets) {
-            val trimmed = searchBulkMove.trim()
-            if (trimmed.isEmpty()) {
-                debouncedQuery = ""
-                filteredTargets = indexedTargets
-                return@LaunchedEffect
-            }
-            delay(320L)
-            val q = trimmed.lowercase()
-            val matches = withContext(Dispatchers.Default) {
-                indexedTargets.filter { it.lowerPath.contains(q) }
-            }
-            debouncedQuery = q
-            filteredTargets = matches
+        val validTargets = remember(selectedSubdeckIds, allDeckEntities, searchBulkMove) {
+            val q = searchBulkMove.trim().lowercase()
+            allDeckEntities.filter { candidate ->
+                candidate.id !in selectedSubdeckIds &&
+                    selectedSubdeckIds.none { selId -> DeckOrganizer.wouldCreateCycle(selId, candidate.id, allDeckEntities) }
+            }.map { candidate ->
+                candidate to DeckOrganizer.buildDeckPathLabel(candidate.id, allDeckEntities)
+            }.filter { (_, path) ->
+                q.isBlank() || path.lowercase().contains(q)
+            }.sortedBy { it.second.lowercase() }
         }
-
         AlertDialog(
             onDismissRequest = { showBulkSubdeckMoveDialog = false },
-            title = { Text("Move ${snapshotSubdeckIds.size} Deck(s)") },
+            title = { Text("Move ${selectedSubdeckIds.size} Deck(s)") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
@@ -1273,28 +1104,26 @@ fun DeckDetailScreen(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    LazyColumn(
+                    Column(
                         verticalArrangement = Arrangement.spacedBy(2.dp),
-                        modifier = Modifier.heightIn(max = 260.dp)
+                        modifier = Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState())
                     ) {
-                        if (debouncedQuery.isEmpty() || "top-level home".contains(debouncedQuery)) {
-                            item(key = "__top_level_home__") {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable { targetParentId = null; hasPickedTarget = true }
-                                        .padding(vertical = 4.dp)
-                                ) {
-                                    RadioButton(
-                                        selected = hasPickedTarget && targetParentId == null,
-                                        onClick = { targetParentId = null; hasPickedTarget = true }
-                                    )
-                                    Text("Top-level (Home)", style = MaterialTheme.typography.bodyMedium)
-                                }
+                        if (searchBulkMove.isBlank() || "top-level home".contains(searchBulkMove.trim().lowercase())) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { targetParentId = null; hasPickedTarget = true }
+                                    .padding(vertical = 4.dp)
+                            ) {
+                                RadioButton(
+                                    selected = hasPickedTarget && targetParentId == null,
+                                    onClick = { targetParentId = null; hasPickedTarget = true }
+                                )
+                                Text("Top-level (Home)", style = MaterialTheme.typography.bodyMedium)
                             }
                         }
-                        items(filteredTargets, key = { it.id }) { candidate ->
+                        validTargets.forEach { (candidate, path) ->
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier
@@ -1306,7 +1135,7 @@ fun DeckDetailScreen(
                                     selected = hasPickedTarget && targetParentId == candidate.id,
                                     onClick = { targetParentId = candidate.id; hasPickedTarget = true }
                                 )
-                                Text(candidate.path, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(path, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
@@ -1316,7 +1145,7 @@ fun DeckDetailScreen(
                 TextButton(
                     enabled = hasPickedTarget,
                     onClick = {
-                        onMoveDecksBatch(snapshotSubdeckIds, targetParentId)
+                        onMoveDecksBatch(selectedSubdeckIds.toList(), targetParentId)
                         showBulkSubdeckMoveDialog = false
                         selectedSubdeckIds = emptySet()
                     }
@@ -1351,38 +1180,19 @@ fun DeckDetailScreen(
     }
 
     if (showBulkCardMoveDialog && selectedCardIds.isNotEmpty()) {
-        val snapshotCardIds = remember(showBulkCardMoveDialog) { selectedCardIds.toList() }
-        val indexedDestOptions = remember(allDeckEntities, deck.id) {
-            val byId = allDeckEntities.associateBy { it.id }
-            allDeckEntities.asSequence()
-                .filter { it.id != deck.id }
-                .map { candidate ->
-                    val path = DeckOrganizer.buildDeckPathLabel(candidate.id, allDeckEntities, byId)
-                    DeckDetailDestOption(candidate.id, path, path.lowercase())
-                }
-                .sortedBy { it.lowerPath }
-                .toList()
-        }
         var searchCardDest by remember { mutableStateOf("") }
         var targetDeckId by remember { mutableStateOf<String?>(null) }
-        var filteredDestOptions by remember(indexedDestOptions) { mutableStateOf(indexedDestOptions) }
-
-        LaunchedEffect(searchCardDest, indexedDestOptions) {
-            val trimmed = searchCardDest.trim()
-            if (trimmed.isEmpty()) {
-                filteredDestOptions = indexedDestOptions
-                return@LaunchedEffect
-            }
-            delay(320L)
-            val q = trimmed.lowercase()
-            filteredDestOptions = withContext(Dispatchers.Default) {
-                indexedDestOptions.filter { it.lowerPath.contains(q) }
-            }
+        val destOptions = remember(allDeckEntities, deck.id, searchCardDest) {
+            val q = searchCardDest.trim().lowercase()
+            allDeckEntities
+                .filter { it.id != deck.id }
+                .map { it to DeckOrganizer.buildDeckPathLabel(it.id, allDeckEntities) }
+                .filter { (_, path) -> q.isBlank() || path.lowercase().contains(q) }
+                .sortedBy { it.second.lowercase() }
         }
-
         AlertDialog(
             onDismissRequest = { showBulkCardMoveDialog = false },
-            title = { Text("Move ${snapshotCardIds.size} Flashcard(s)") },
+            title = { Text("Move ${selectedCardIds.size} Flashcard(s)") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
@@ -1393,11 +1203,11 @@ fun DeckDetailScreen(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    LazyColumn(
+                    Column(
                         verticalArrangement = Arrangement.spacedBy(2.dp),
-                        modifier = Modifier.heightIn(max = 260.dp)
+                        modifier = Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState())
                     ) {
-                        items(filteredDestOptions, key = { it.id }) { candidate ->
+                        destOptions.forEach { (candidate, path) ->
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier
@@ -1409,7 +1219,7 @@ fun DeckDetailScreen(
                                     selected = targetDeckId == candidate.id,
                                     onClick = { targetDeckId = candidate.id }
                                 )
-                                Text(candidate.path, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(path, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
@@ -1420,7 +1230,7 @@ fun DeckDetailScreen(
                     enabled = targetDeckId != null,
                     onClick = {
                         targetDeckId?.let { dest ->
-                            onMoveCardsBatch(snapshotCardIds, dest)
+                            onMoveCardsBatch(selectedCardIds.toList(), dest)
                         }
                         showBulkCardMoveDialog = false
                         selectedCardIds = emptySet()
@@ -1644,95 +1454,6 @@ fun DeckDetailScreen(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun StudyCardTypeSelector(
-    modeStats: com.rush.flashcards.domain.DeckModeStats,
-    selectedFilter: StudyCardFilter?,
-    onSelectFilter: (StudyCardFilter?) -> Unit
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(
-            "Card type:",
-            style = MaterialTheme.typography.labelLarge,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-            if (modeStats.hasFlashcards && modeStats.hasMcq) {
-                SegmentedButton(
-                    selected = selectedFilter == null,
-                    onClick = { onSelectFilter(null) },
-                    shape = SegmentedButtonDefaults.itemShape(index = 0, count = 3),
-                    icon = {}
-                ) {
-                    Text(
-                        "All (${modeStats.totalCards})",
-                        style = MaterialTheme.typography.labelMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                SegmentedButton(
-                    selected = selectedFilter == StudyCardFilter.FLASHCARDS,
-                    onClick = { onSelectFilter(StudyCardFilter.FLASHCARDS) },
-                    shape = SegmentedButtonDefaults.itemShape(index = 1, count = 3),
-                    icon = {}
-                ) {
-                    Text(
-                        "Flashcards (${modeStats.flashcardCount})",
-                        style = MaterialTheme.typography.labelMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                SegmentedButton(
-                    selected = selectedFilter == StudyCardFilter.MCQ,
-                    onClick = { onSelectFilter(StudyCardFilter.MCQ) },
-                    shape = SegmentedButtonDefaults.itemShape(index = 2, count = 3),
-                    icon = {}
-                ) {
-                    Text(
-                        "MCQ (${modeStats.mcqCount})",
-                        style = MaterialTheme.typography.labelMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            } else {
-                SegmentedButton(
-                    selected = selectedFilter == StudyCardFilter.FLASHCARDS,
-                    onClick = { onSelectFilter(StudyCardFilter.FLASHCARDS) },
-                    enabled = modeStats.hasFlashcards,
-                    shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
-                    icon = {}
-                ) {
-                    Text(
-                        "Flashcards (${modeStats.flashcardCount})",
-                        style = MaterialTheme.typography.labelMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                SegmentedButton(
-                    selected = selectedFilter == StudyCardFilter.MCQ,
-                    onClick = { onSelectFilter(StudyCardFilter.MCQ) },
-                    enabled = modeStats.hasMcq,
-                    shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
-                    icon = {}
-                ) {
-                    Text(
-                        "MCQ (${modeStats.mcqCount})",
-                        style = MaterialTheme.typography.labelMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-        }
-    }
-}
-
 @Composable
 private fun StudyCategoryPill(label: String, color: Color, modifier: Modifier = Modifier) {
     Box(
@@ -1812,5 +1533,3 @@ private fun CramSelectableOption(
         }
     }
 }
-
-private data class DeckDetailDestOption(val id: String, val path: String, val lowerPath: String)

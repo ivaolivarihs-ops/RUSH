@@ -6,7 +6,6 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Star
@@ -15,7 +14,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -34,7 +32,6 @@ fun DeckCard(
     onDeleteDeck: (() -> Unit)? = null,
     isSelectionMode: Boolean = false,
     isSelected: Boolean = false,
-    isMoveBlocked: Boolean = false,
     onLongPress: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
@@ -48,18 +45,16 @@ fun DeckCard(
         ),
         modifier = modifier
             .fillMaxWidth()
-            .alpha(if (isMoveBlocked) 0.45f else 1f)
             .then(
                 if (isSelected) {
                     Modifier.border(1.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(12.dp))
                 } else Modifier
             )
             .combinedClickable(
-                enabled = !isMoveBlocked,
                 onClick = {
                     if (isSelectionMode) onLongPress?.invoke() else onOpenDeck()
                 },
-                onLongClick = if (isMoveBlocked) null else onLongPress
+                onLongClick = onLongPress
             )
     ) {
         Row(
@@ -101,14 +96,7 @@ fun DeckCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    if (isMoveBlocked) {
-                        Icon(
-                            Icons.Filled.Block,
-                            contentDescription = "Moving item",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    } else if (item.deck.isMainDeck) {
+                    if (item.deck.isMainDeck) {
                         Icon(
                             Icons.Filled.Folder,
                             contentDescription = "Main Deck",
@@ -160,14 +148,14 @@ fun DeckCard(
             }
 
             Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onToggleFavorite, enabled = !isMoveBlocked) {
+                IconButton(onClick = onToggleFavorite) {
                     Icon(
                         imageVector = if (item.deck.isFavorite) Icons.Filled.Star else Icons.Outlined.StarOutline,
                         contentDescription = "Favorite Deck",
                         tint = if (item.deck.isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                if (!isMoveBlocked && (onEditDeck != null || onDeleteDeck != null || onMoveDeck != null)) {
+                if (onEditDeck != null || onDeleteDeck != null || onMoveDeck != null) {
                     Box {
                         IconButton(onClick = { menuExpanded = true }) {
                             Icon(Icons.Filled.MoreVert, contentDescription = "Deck Options")
@@ -207,11 +195,9 @@ fun MainDeckGridTile(
     onStudyDeck: () -> Unit = onOpenDeck,
     onToggleFavorite: () -> Unit,
     onEditDeck: (() -> Unit)? = null,
-    onMoveDeck: (() -> Unit)? = null,
     onDeleteDeck: (() -> Unit)? = null,
     isSelectionMode: Boolean = false,
     isSelected: Boolean = false,
-    isMoveBlocked: Boolean = false,
     onLongPress: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
@@ -225,18 +211,16 @@ fun MainDeckGridTile(
         ),
         modifier = modifier
             .heightIn(min = 128.dp)
-            .alpha(if (isMoveBlocked) 0.45f else 1f)
             .then(
                 if (isSelected) {
                     Modifier.border(1.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(12.dp))
                 } else Modifier
             )
             .combinedClickable(
-                enabled = !isMoveBlocked,
                 onClick = {
                     if (isSelectionMode) onLongPress?.invoke() else onOpenDeck()
                 },
-                onLongClick = if (isMoveBlocked) null else onLongPress
+                onLongClick = onLongPress
             )
     ) {
         Column(
@@ -258,14 +242,7 @@ fun MainDeckGridTile(
                             modifier = Modifier.size(24.dp)
                         )
                     }
-                    if (isMoveBlocked) {
-                        Icon(
-                            imageVector = Icons.Filled.Block,
-                            contentDescription = "Moving item",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    } else if (item.deck.isMainDeck || item.subdeckCount > 0) {
+                    if (item.deck.isMainDeck || item.subdeckCount > 0) {
                         Surface(
                             color = MaterialTheme.colorScheme.secondaryContainer,
                             shape = RoundedCornerShape(6.dp)
@@ -290,7 +267,6 @@ fun MainDeckGridTile(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(
                         onClick = onToggleFavorite,
-                        enabled = !isMoveBlocked,
                         modifier = Modifier.size(28.dp)
                     ) {
                         Icon(
@@ -300,7 +276,7 @@ fun MainDeckGridTile(
                             modifier = Modifier.size(18.dp)
                         )
                     }
-                    if (!isMoveBlocked && (onEditDeck != null || onMoveDeck != null || onDeleteDeck != null)) {
+                    if (onEditDeck != null || onDeleteDeck != null) {
                         Box {
                             IconButton(
                                 onClick = { menuExpanded = true },
@@ -312,12 +288,6 @@ fun MainDeckGridTile(
                                 onEditDeck?.let {
                                     DropdownMenuItem(
                                         text = { Text("Edit") },
-                                        onClick = { menuExpanded = false; it() }
-                                    )
-                                }
-                                onMoveDeck?.let {
-                                    DropdownMenuItem(
-                                        text = { Text("Move") },
                                         onClick = { menuExpanded = false; it() }
                                     )
                                 }

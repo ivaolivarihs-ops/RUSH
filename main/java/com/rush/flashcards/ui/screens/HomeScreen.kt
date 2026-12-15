@@ -6,10 +6,6 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -49,19 +45,12 @@ fun HomeScreen(
     onReorderDecks: (List<String>) -> Unit = {},
     allDecks: List<DeckWithStats> = topLevelDecks,
     onMoveDecks: (List<String>, String?) -> Unit = { _, _ -> },
-    isMoveModeActive: Boolean = false,
-    blockedDeckIds: Set<String> = emptySet(),
-    onStartMoveDecks: ((Set<String>) -> Unit)? = null,
-    onOpenMoveDecksPicker: ((Set<String>) -> Unit)? = null,
     onDeleteDecksBatch: (List<String>) -> Unit = {}
 ) {
     var editingDeck by remember { mutableStateOf<DeckWithStats?>(null) }
     var deletingDeck by remember { mutableStateOf<DeckWithStats?>(null) }
     var selectedDeckIds by remember { mutableStateOf<Set<String>>(emptySet()) }
-    LaunchedEffect(isMoveModeActive) {
-        if (isMoveModeActive) selectedDeckIds = emptySet()
-    }
-    val isDeckSelectionMode = !isMoveModeActive && selectedDeckIds.isNotEmpty()
+    val isDeckSelectionMode = selectedDeckIds.isNotEmpty()
     var showBulkMoveDialog by remember { mutableStateOf(false) }
     var showBulkDeleteDialog by remember { mutableStateOf(false) }
 
@@ -96,12 +85,7 @@ fun HomeScreen(
                         )
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = {
-                            val chosen = selectedDeckIds
-                            selectedDeckIds = emptySet()
-                            val handler = onStartMoveDecks ?: onOpenMoveDecksPicker
-                            if (handler != null) handler(chosen) else showBulkMoveDialog = true
-                        }) {
+                        IconButton(onClick = { showBulkMoveDialog = true }) {
                             Icon(Icons.Filled.DriveFileMove, contentDescription = "Move Selected")
                         }
                         IconButton(onClick = { showBulkDeleteDialog = true }) {
@@ -232,8 +216,8 @@ fun HomeScreen(
                                         Modifier.border(2.dp, MaterialTheme.colorScheme.primary, MaterialTheme.shapes.medium)
                                     } else Modifier
                                 )
-                                .pointerInput(item.deck.id, localOrderedDecks.size, isDeckSelectionMode, isMoveModeActive) {
-                                    if (isDeckSelectionMode || isMoveModeActive) return@pointerInput
+                                .pointerInput(item.deck.id, localOrderedDecks.size, isDeckSelectionMode) {
+                                    if (isDeckSelectionMode) return@pointerInput
                                     detectDragGesturesAfterLongPress(
                                         onDragStart = {
                                             draggingDeckId = item.deck.id
@@ -284,8 +268,6 @@ fun HomeScreen(
                                 }
                         ) {
                             val isSelected = item.deck.id in selectedDeckIds
-                            val isMoveBlocked = isMoveModeActive && item.deck.id in blockedDeckIds
-                            val moveHandler = onStartMoveDecks ?: onOpenMoveDecksPicker
                             MainDeckGridTile(
                                 item = item,
                                 onOpenDeck = {
@@ -296,14 +278,12 @@ fun HomeScreen(
                                     }
                                 },
                                 onToggleFavorite = { onToggleDeckFavorite(item.deck.id, item.deck.isFavorite) },
-                                onEditDeck = if (isMoveModeActive) null else { { editingDeck = item } },
-                                onMoveDeck = if (!isMoveModeActive && moveHandler != null) { { moveHandler(setOf(item.deck.id)) } } else null,
-                                onDeleteDeck = if (isMoveModeActive) null else { { deletingDeck = item } },
+                                onEditDeck = { editingDeck = item },
+                                onDeleteDeck = { deletingDeck = item },
                                 isSelectionMode = isDeckSelectionMode,
                                 isSelected = isSelected,
-                                isMoveBlocked = isMoveBlocked,
-                                onLongPress = if (isMoveModeActive) null else {
-                                    { selectedDeckIds = if (isSelected) selectedDeckIds - item.deck.id else selectedDeckIds + item.deck.id }
+                                onLongPress = {
+                                    selectedDeckIds = if (isSelected) selectedDeckIds - item.deck.id else selectedDeckIds + item.deck.id
                                 },
                                 modifier = Modifier.fillMaxWidth()
                             )
@@ -378,57 +358,26 @@ fun HomeScreen(
     }
 
     if (showBulkMoveDialog && selectedDeckIds.isNotEmpty()) {
-        val snapshotSelectedIds = remember(showBulkMoveDialog) { selectedDeckIds.toList() }
         val allEntities = remember(allDecks, topLevelDecks) {
             (if (allDecks.isNotEmpty()) allDecks else topLevelDecks).map { it.deck }.distinctBy { it.id }
         }
-        val indexedDestinations = remember(snapshotSelectedIds, allEntities) {
-            val byId = allEntities.associateBy { it.id }
-            val childrenByParent = allEntities.groupBy { it.parentDeckId }
-            val blockedDescendants = HashSet<String>()
-            snapshotSelectedIds.forEach { selId ->
-                blockedDescendants.addAll(DeckOrganizer.collectDescendantDeckIdsIndexed(selId, childrenByParent))
-            }
-            allEntities.asSequence()
-                .filter { candidate -> candidate.id !in blockedDescendants }
-                .map { candidate ->
-                    val path = DeckOrganizer.buildDeckPathLabel(candidate.id, allEntities, byId)
-                    DestinationDeckOption(
-                        id = candidate.id,
-                        path = path,
-                        lowerPath = path.lowercase()
-                    )
-                }
-                .sortedBy { it.lowerPath }
-                .toList()
-        }
         var searchQuery by remember { mutableStateOf("") }
-        var debouncedQuery by remember { mutableStateOf("") }
         var targetParentId by remember { mutableStateOf<String?>(null) }
         var hasPickedTarget by remember { mutableStateOf(false) }
-        var filteredDestinations by remember(indexedDestinations) {
-            mutableStateOf(indexedDestinations)
+        val validDestinations = remember(selectedDeckIds, allEntities, searchQuery) {
+            val q = searchQuery.trim().lowercase()
+            allEntities.filter { candidate ->
+                candidate.id !in selectedDeckIds &&
+                    selectedDeckIds.none { selId -> DeckOrganizer.wouldCreateCycle(selId, candidate.id, allEntities) }
+            }.map { candidate ->
+                candidate to DeckOrganizer.buildDeckPathLabel(candidate.id, allEntities)
+            }.filter { (_, path) ->
+                q.isBlank() || path.lowercase().contains(q)
+            }.sortedBy { it.second.lowercase() }
         }
-
-        LaunchedEffect(searchQuery, indexedDestinations) {
-            val trimmed = searchQuery.trim()
-            if (trimmed.isEmpty()) {
-                debouncedQuery = ""
-                filteredDestinations = indexedDestinations
-                return@LaunchedEffect
-            }
-            delay(320L)
-            val q = trimmed.lowercase()
-            val matches = withContext(Dispatchers.Default) {
-                indexedDestinations.filter { it.lowerPath.contains(q) }
-            }
-            debouncedQuery = q
-            filteredDestinations = matches
-        }
-
         AlertDialog(
             onDismissRequest = { showBulkMoveDialog = false },
-            title = { Text("Move ${snapshotSelectedIds.size} Deck(s)") },
+            title = { Text("Move ${selectedDeckIds.size} Deck(s)") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
@@ -439,40 +388,38 @@ fun HomeScreen(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    LazyColumn(
+                    Column(
                         verticalArrangement = Arrangement.spacedBy(2.dp),
-                        modifier = Modifier.heightIn(max = 260.dp)
+                        modifier = Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState())
                     ) {
-                        if (debouncedQuery.isEmpty() || "top-level home".contains(debouncedQuery)) {
-                            item(key = "__top_level_home__") {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable { targetParentId = null; hasPickedTarget = true }
-                                        .padding(vertical = 4.dp)
-                                ) {
-                                    RadioButton(
-                                        selected = hasPickedTarget && targetParentId == null,
-                                        onClick = { targetParentId = null; hasPickedTarget = true }
-                                    )
-                                    Text("Top-level (Home)", style = MaterialTheme.typography.bodyMedium)
-                                }
-                            }
-                        }
-                        items(filteredDestinations, key = { it.id }) { option ->
+                        if (searchQuery.isBlank() || "top-level home".contains(searchQuery.trim().lowercase())) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { targetParentId = option.id; hasPickedTarget = true }
+                                    .clickable { targetParentId = null; hasPickedTarget = true }
                                     .padding(vertical = 4.dp)
                             ) {
                                 RadioButton(
-                                    selected = hasPickedTarget && targetParentId == option.id,
-                                    onClick = { targetParentId = option.id; hasPickedTarget = true }
+                                    selected = hasPickedTarget && targetParentId == null,
+                                    onClick = { targetParentId = null; hasPickedTarget = true }
                                 )
-                                Text(option.path, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("Top-level (Home)", style = MaterialTheme.typography.bodyMedium)
+                            }
+                        }
+                        validDestinations.forEach { (candidate, path) ->
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { targetParentId = candidate.id; hasPickedTarget = true }
+                                    .padding(vertical = 4.dp)
+                            ) {
+                                RadioButton(
+                                    selected = hasPickedTarget && targetParentId == candidate.id,
+                                    onClick = { targetParentId = candidate.id; hasPickedTarget = true }
+                                )
+                                Text(path, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
@@ -482,7 +429,7 @@ fun HomeScreen(
                 TextButton(
                     enabled = hasPickedTarget,
                     onClick = {
-                        onMoveDecks(snapshotSelectedIds, targetParentId)
+                        onMoveDecks(selectedDeckIds.toList(), targetParentId)
                         showBulkMoveDialog = false
                         selectedDeckIds = emptySet()
                     }
@@ -517,5 +464,3 @@ fun HomeScreen(
     }
     }
 }
-
-private data class DestinationDeckOption(val id: String, val path: String, val lowerPath: String)

@@ -30,9 +30,6 @@ interface CategoryDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertIgnore(categories: List<CategoryEntity>)
 
-    @Update
-    suspend fun updateAll(categories: List<CategoryEntity>)
-
     @Query("UPDATE categories SET name = :name, updatedAt = :updatedAt WHERE id = :id")
     suspend fun rename(id: String, name: String, updatedAt: Long = System.currentTimeMillis())
 
