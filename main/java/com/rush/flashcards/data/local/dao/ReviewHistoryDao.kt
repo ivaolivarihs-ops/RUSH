@@ -44,6 +44,12 @@ interface ReviewHistoryDao {
     @Query("SELECT * FROM review_history WHERE cardId = :cardId AND deletedAt IS NULL")
     suspend fun getByCardOnce(cardId: String): List<ReviewHistoryEntity>
 
+    @Query("SELECT * FROM review_history WHERE cardId IN (:cardIds)")
+    suspend fun getByCardIdsIncludingDeleted(cardIds: List<String>): List<ReviewHistoryEntity>
+
+    @Query("SELECT * FROM review_history WHERE id IN (:ids)")
+    suspend fun getByIds(ids: List<String>): List<ReviewHistoryEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(entry: ReviewHistoryEntity)
 
@@ -52,6 +58,9 @@ interface ReviewHistoryDao {
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertIgnore(entries: List<ReviewHistoryEntity>)
+
+    @Update
+    suspend fun updateAll(entries: List<ReviewHistoryEntity>)
 
     @Query("UPDATE review_history SET deletedAt = :deletedAt WHERE id = :id")
     suspend fun setDeletedAt(id: String, deletedAt: Long?)

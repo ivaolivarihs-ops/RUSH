@@ -39,19 +39,34 @@ fun AllDecksScreen(
     onOpenDeck: (String) -> Unit,
     onStudyDeck: (String) -> Unit,
     onToggleFavorite: (String, Boolean) -> Unit,
+    isMoveModeActive: Boolean = false,
+    blockedDeckIds: Set<String> = emptySet(),
+    onStartMoveDecks: ((Set<String>) -> Unit)? = null,
+    onStartMoveCards: ((Set<String>, String?) -> Unit)? = null,
     onMoveCardsToDeck: (List<String>, String) -> Unit = { _, _ -> },
-    onDeleteCards: (List<String>) -> Unit = {}
+    onOpenMoveCardsPicker: ((Set<String>, String?) -> Unit)? = null,
+    onDeleteCards: (List<String>) -> Unit = {},
+    onDeleteDecksBatch: (List<String>) -> Unit = {}
 ) {
     var activeTab by remember { mutableStateOf(AllDecksTab.DECKS) }
     var showCreateDialog by remember { mutableStateOf(false) }
     var sortMode by remember { mutableStateOf(DeckOrganizer.DeckSortMode.PINNED_AND_FAVORITES) }
     val sortedDecks = remember(decks, sortMode) { DeckOrganizer.sortDecks(decks, sortMode) }
 
-    // Deck-grouped Recently Added state
+    // Deck-grouped Recently Added state & Decks multi-selection state
     var openedRecentDeckId by remember { mutableStateOf<String?>(null) }
     var selectedCardIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var selectedDeckIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showMoveDialog by remember { mutableStateOf(false) }
     var showDeleteDialog by remember { mutableStateOf(false) }
+    var showBulkDeckDeleteDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(isMoveModeActive) {
+        if (isMoveModeActive) {
+            selectedCardIds = emptySet()
+            selectedDeckIds = emptySet()
+        }
+    }
 
     val groupedRecentByDeck = remember(recentlyAddedCards, decks) {
         recentlyAddedCards
@@ -82,7 +97,7 @@ fun AllDecksScreen(
 
     Scaffold(
         floatingActionButton = {
-            if (activeTab == AllDecksTab.DECKS) {
+            if (activeTab == AllDecksTab.DECKS && !isMoveModeActive) {
                 FloatingActionButton(onClick = { showCreateDialog = true }) {
                     Icon(Icons.Filled.Add, contentDescription = "Create Deck")
                 }
@@ -112,6 +127,48 @@ fun AllDecksScreen(
             }
 
             if (activeTab == AllDecksTab.DECKS) {
+                val isDeckSelectionMode = !isMoveModeActive && selectedDeckIds.isNotEmpty()
+                if (isDeckSelectionMode) {
+                    Surface(
+                        tonalElevation = 3.dp,
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(onClick = { selectedDeckIds = emptySet() }) {
+                                    Icon(Icons.Filled.Close, contentDescription = "Cancel Selection")
+                                }
+                                Text(
+                                    "${selectedDeckIds.size} selected",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(
+                                    onClick = {
+                                        val chosen = selectedDeckIds
+                                        selectedDeckIds = emptySet()
+                                        onStartMoveDecks?.invoke(chosen)
+                                    },
+                                    enabled = onStartMoveDecks != null
+                                ) {
+                                    Icon(Icons.Filled.DriveFileMove, contentDescription = "Move Selected")
+                                }
+                                IconButton(onClick = { showBulkDeckDeleteDialog = true }) {
+                                    Icon(Icons.Filled.Delete, contentDescription = "Delete Selected", tint = MaterialTheme.colorScheme.error)
+                                }
+                            }
+                        }
+                    }
+                }
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier
@@ -141,11 +198,28 @@ fun AllDecksScreen(
                     modifier = Modifier.fillMaxSize()
                 ) {
                     items(sortedDecks, key = { it.deck.id }) { item ->
+                        val isSelected = item.deck.id in selectedDeckIds
+                        val isMoveBlocked = isMoveModeActive && item.deck.id in blockedDeckIds
                         DeckCard(
                             item = item,
-                            onOpenDeck = { onOpenDeck(item.deck.id) },
+                            onOpenDeck = {
+                                if (isDeckSelectionMode) {
+                                    selectedDeckIds = if (isSelected) selectedDeckIds - item.deck.id else selectedDeckIds + item.deck.id
+                                } else {
+                                    onOpenDeck(item.deck.id)
+                                }
+                            },
                             onStudyDeck = { onStudyDeck(item.deck.id) },
-                            onToggleFavorite = { onToggleFavorite(item.deck.id, item.deck.isFavorite) }
+                            onToggleFavorite = { onToggleFavorite(item.deck.id, item.deck.isFavorite) },
+                            onMoveDeck = if (!isMoveModeActive && onStartMoveDecks != null) {
+                                { onStartMoveDecks(setOf(item.deck.id)) }
+                            } else null,
+                            isSelectionMode = isDeckSelectionMode,
+                            isSelected = isSelected,
+                            isMoveBlocked = isMoveBlocked,
+                            onLongPress = if (isMoveModeActive) null else {
+                                { selectedDeckIds = if (isSelected) selectedDeckIds - item.deck.id else selectedDeckIds + item.deck.id }
+                            }
                         )
                     }
                 }
@@ -312,7 +386,13 @@ fun AllDecksScreen(
                                 if (selectedCardIds.isNotEmpty()) {
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         FilledTonalButton(
-                                            onClick = { showMoveDialog = true },
+                                            onClick = {
+                                                val chosen = selectedCardIds
+                                                selectedCardIds = emptySet()
+                                                val cardMoveHandler = onStartMoveCards ?: onOpenMoveCardsPicker
+                                                if (cardMoveHandler != null) cardMoveHandler(chosen, currentDeckId)
+                                                else showMoveDialog = true
+                                            },
                                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                                         ) {
                                             Icon(Icons.Filled.DriveFileMove, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -449,6 +529,25 @@ fun AllDecksScreen(
                 ) { Text("Move") }
             },
             dismissButton = { TextButton(onClick = { showMoveDialog = false }) { Text("Cancel") } }
+        )
+    }
+
+    if (showBulkDeckDeleteDialog && selectedDeckIds.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { showBulkDeckDeleteDialog = false },
+            title = { Text("Delete ${selectedDeckIds.size} Deck(s)?") },
+            text = { Text("Selected decks, their subdecks, and their flashcards will be moved to Trash.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onDeleteDecksBatch(selectedDeckIds.toList())
+                        selectedDeckIds = emptySet()
+                        showBulkDeckDeleteDialog = false
+                    },
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                ) { Text("Delete") }
+            },
+            dismissButton = { TextButton(onClick = { showBulkDeckDeleteDialog = false }) { Text("Cancel") } }
         )
     }
 

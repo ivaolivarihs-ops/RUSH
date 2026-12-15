@@ -44,16 +44,28 @@ class GoogleDriveBackupCoordinator(
         private const val KEY_SYNC_META_FILE_ID = "gdrive_sync_meta_file_id"
 
         const val ROLLING_SYNC_FILENAME = "rush_sync_latest.apkg"
-        private const val DATED_BACKUP_PREFIX = "RUSH_Backup_"
+        private const val STANDARD_APKG_SUFFIX = " RUSH.apkg"
         private const val AUTO_SYNC_DEBOUNCE_MS = 8_000L
 
-        fun buildDatedBackupFilename(nowMs: Long, existingNames: Set<String> = emptySet()): String {
-            val baseFmt = SimpleDateFormat("yyyy-MM-dd_HH-mm", Locale.US)
-            val baseName = "${DATED_BACKUP_PREFIX}${baseFmt.format(Date(nowMs))}.apkg"
+        /**
+         * Standard APKG backup filename format used consistently across manual sync,
+         * automatic sync, local backups, and Google Drive backups:
+         * YYYY-MM-DD hh-mm-ss AM/PM RUSH.apkg (12-hour local time with seconds).
+         */
+        fun buildStandardBackupFilename(nowMs: Long, existingNames: Set<String> = emptySet()): String {
+            val fmt = SimpleDateFormat("yyyy-MM-dd hh-mm-ss a", Locale.US)
+            val baseName = "${fmt.format(Date(nowMs))}$STANDARD_APKG_SUFFIX"
             if (baseName !in existingNames) return baseName
-            val secFmt = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.US)
-            return "${DATED_BACKUP_PREFIX}${secFmt.format(Date(nowMs))}.apkg"
+            var counter = 2
+            while (true) {
+                val candidate = "${fmt.format(Date(nowMs))} ($counter)$STANDARD_APKG_SUFFIX"
+                if (candidate !in existingNames) return candidate
+                counter++
+            }
         }
+
+        fun buildDatedBackupFilename(nowMs: Long, existingNames: Set<String> = emptySet()): String =
+            buildStandardBackupFilename(nowMs, existingNames)
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -405,20 +417,28 @@ class GoogleDriveBackupCoordinator(
                         val uploadedFileId: String
 
                         if (isAuto) {
-                            val existingSyncId = repo.getSettingValue(KEY_SYNC_FILE_ID)?.takeIf { id ->
-                                id.isNotBlank() && remoteFiles.any { it.id == id }
-                            } ?: remoteFiles.firstOrNull { it.name == ROLLING_SYNC_FILENAME }?.id
+                            val existingSyncFile = repo.getSettingValue(KEY_SYNC_FILE_ID)?.takeIf { id ->
+                                id.isNotBlank()
+                            }?.let { id -> remoteFiles.firstOrNull { it.id == id } }
+                                ?: remoteFiles.firstOrNull { it.name == ROLLING_SYNC_FILENAME }
 
-                            val rollingMetaName = RushSyncMetadata.companionFilenameFor(ROLLING_SYNC_FILENAME)
+                            val existingSyncId = existingSyncFile?.id
                             val existingMetaId = repo.getSettingValue(KEY_SYNC_META_FILE_ID)?.takeIf { id ->
                                 id.isNotBlank() && companionMap.values.contains(id)
-                            } ?: companionMap[rollingMetaName]
+                            } ?: existingSyncFile?.name?.let { companionMap[RushSyncMetadata.companionFilenameFor(it)] }
 
                             if (existingSyncId == null || existingMetaId == null || syncMeta.apkgSha256 != lastSha) {
+                                val existingNames = remoteFiles
+                                    .filter { it.id != existingSyncId }
+                                    .map { it.name }
+                                    .toSet()
+                                val syncFileName = buildStandardBackupFilename(System.currentTimeMillis(), existingNames)
+                                val syncMetaName = RushSyncMetadata.companionFilenameFor(syncFileName)
+
                                 val uploadedApkg = apiClient.uploadOrUpdateFile(
                                     folderId = folderId,
                                     existingFileId = existingSyncId,
-                                    fileName = ROLLING_SYNC_FILENAME,
+                                    fileName = syncFileName,
                                     localFile = tempApkg,
                                     accessToken = token
                                 )
@@ -428,7 +448,7 @@ class GoogleDriveBackupCoordinator(
                                 val uploadedMeta = apiClient.uploadOrUpdateFile(
                                     folderId = folderId,
                                     existingFileId = existingMetaId,
-                                    fileName = rollingMetaName,
+                                    fileName = syncMetaName,
                                     localFile = tempMeta,
                                     accessToken = token,
                                     mediaType = "application/json"
