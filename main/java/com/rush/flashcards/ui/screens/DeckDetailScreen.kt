@@ -56,6 +56,7 @@ import com.rush.flashcards.ui.components.DeckCard
 import com.rush.flashcards.ui.components.DifficultyIndicatorBar
 import com.rush.flashcards.ui.components.FormattedCardText
 import com.rush.flashcards.ui.components.LocalCardImageRow
+import com.rush.flashcards.ui.components.RushIcons
 import java.io.File
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -434,6 +435,23 @@ fun DeckDetailScreen(
                         }
 
                         if (!deck.isMainDeck || modeStats.totalCards > 0) {
+                            // Step 1: Choose Study Format (Flashcards / Multiple Choice) within this deck or subdeck
+                            StudyFormatSelector(
+                                modeStats = modeStats,
+                                selectedFormat = effectiveCardFilter,
+                                onSelectFormat = { chosenFormat ->
+                                    selectedCardFilter = chosenFormat
+                                }
+                            )
+
+                            val filteredTotal = modeStats.totalCardsFor(effectiveCardFilter)
+                            val filteredDue = modeStats.dueCardsFor(effectiveCardFilter)
+                            val filteredNew = modeStats.newCardsFor(effectiveCardFilter)
+                            val filteredEasy = modeStats.easyCountFor(effectiveCardFilter)
+                            val filteredModerate = modeStats.moderateCountFor(effectiveCardFilter)
+                            val filteredDifficult = modeStats.difficultCountFor(effectiveCardFilter)
+
+                            // Step 2: Choose Study Mode (Recall / Cram) for the selected format
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -449,7 +467,7 @@ fun DeckDetailScreen(
                                         .weight(1f)
                                         .height(52.dp)
                                         .clip(RoundedCornerShape(12.dp))
-                                        .clickable(enabled = modeStats.totalCards > 0) {
+                                        .clickable(enabled = filteredTotal > 0) {
                                             selectedStudyMode = if (recallSelected) null else StudyMode.RECALL
                                         }
                                 ) {
@@ -459,7 +477,7 @@ fun DeckDetailScreen(
                                         modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp)
                                     ) {
                                         val tint = if (recallSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onPrimaryContainer
-                                        Icon(Icons.Filled.Psychology, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
+                                        Icon(RushIcons.Recall, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
                                         Spacer(Modifier.width(8.dp))
                                         Text("RECALL", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = tint)
                                     }
@@ -473,7 +491,7 @@ fun DeckDetailScreen(
                                         .weight(1f)
                                         .height(52.dp)
                                         .clip(RoundedCornerShape(12.dp))
-                                        .clickable(enabled = modeStats.totalCards > 0) {
+                                        .clickable(enabled = filteredTotal > 0) {
                                             selectedStudyMode = if (cramSelected) null else StudyMode.CRAM
                                         }
                                 ) {
@@ -483,30 +501,28 @@ fun DeckDetailScreen(
                                         modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp)
                                     ) {
                                         val tint = if (cramSelected) MaterialTheme.colorScheme.onSecondary else MaterialTheme.colorScheme.onSecondaryContainer
-                                        Icon(Icons.Filled.Bolt, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
+                                        Icon(RushIcons.Cram, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
                                         Spacer(Modifier.width(8.dp))
                                         Text("CRAM", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = tint)
                                     }
                                 }
                             }
 
-                            val filteredTotal = modeStats.totalCardsFor(effectiveCardFilter)
-                            val filteredDue = modeStats.dueCardsFor(effectiveCardFilter)
-                            val filteredNew = modeStats.newCardsFor(effectiveCardFilter)
-                            val filteredEasy = modeStats.easyCountFor(effectiveCardFilter)
-                            val filteredModerate = modeStats.moderateCountFor(effectiveCardFilter)
-                            val filteredDifficult = modeStats.difficultCountFor(effectiveCardFilter)
+                            if (filteredTotal == 0) {
+                                Text(
+                                    text = if (effectiveCardFilter == StudyCardFilter.MCQ) {
+                                        "No Multiple Choice cards in this deck yet."
+                                    } else {
+                                        "No Flashcards in this deck yet."
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
 
-                            if (selectedStudyMode == StudyMode.RECALL && modeStats.totalCards > 0) {
+                            if (selectedStudyMode == StudyMode.RECALL && filteredTotal > 0) {
                                 val scheduledLaterCount = (filteredTotal - filteredDue - filteredNew).coerceAtLeast(0)
                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    if (modeStats.hasMcq) {
-                                        StudyCardTypeSelector(
-                                            modeStats = modeStats,
-                                            selectedFilter = effectiveCardFilter,
-                                            onSelectFilter = { selectedCardFilter = it }
-                                        )
-                                    }
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                         StudyCategoryPill(label = "Due ($filteredDue)", color = CramColors.Difficult, modifier = Modifier.weight(1f))
                                         StudyCategoryPill(label = "New ($filteredNew)", color = Color(0xFF1E88E5), modifier = Modifier.weight(1f))
@@ -519,15 +535,14 @@ fun DeckDetailScreen(
                                     ) {
                                         val startLabel = when (effectiveCardFilter) {
                                             StudyCardFilter.FLASHCARDS -> "START FLASHCARDS RECALL"
-                                            StudyCardFilter.MCQ -> "START MCQ RECALL"
-                                            null -> "START RECALL"
+                                            StudyCardFilter.MCQ -> "START MULTIPLE CHOICE RECALL"
                                         }
                                         Text(startLabel, fontWeight = FontWeight.Bold)
                                     }
                                 }
                             }
 
-                            if (selectedStudyMode == StudyMode.CRAM && modeStats.totalCards > 0) {
+                            if (selectedStudyMode == StudyMode.CRAM && filteredTotal > 0) {
                                 var selectedCramDifficulties by remember(deck.id) { mutableStateOf<Set<CramDifficulty>>(emptySet()) }
                                 LaunchedEffect(effectiveCardFilter, filteredEasy, filteredModerate, filteredDifficult) {
                                     selectedCramDifficulties = selectedCramDifficulties.filter { diff ->
@@ -549,13 +564,6 @@ fun DeckDetailScreen(
                                 }
 
                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    if (modeStats.hasMcq) {
-                                        StudyCardTypeSelector(
-                                            modeStats = modeStats,
-                                            selectedFilter = effectiveCardFilter,
-                                            onSelectFilter = { selectedCardFilter = it }
-                                        )
-                                    }
                                     Text(
                                         "Select difficulty:",
                                         style = MaterialTheme.typography.labelLarge,
@@ -623,8 +631,7 @@ fun DeckDetailScreen(
                                     ) {
                                         val cramLabel = when (effectiveCardFilter) {
                                             StudyCardFilter.FLASHCARDS -> "START FLASHCARDS CRAM"
-                                            StudyCardFilter.MCQ -> "START MCQ CRAM"
-                                            null -> "START CRAMMING"
+                                            StudyCardFilter.MCQ -> "START MULTIPLE CHOICE CRAM"
                                         }
                                         Text(cramLabel, fontWeight = FontWeight.Bold)
                                     }
@@ -1644,89 +1651,115 @@ fun DeckDetailScreen(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun StudyCardTypeSelector(
+private fun StudyFormatSelector(
     modeStats: com.rush.flashcards.domain.DeckModeStats,
-    selectedFilter: StudyCardFilter?,
-    onSelectFilter: (StudyCardFilter?) -> Unit
+    selectedFormat: StudyCardFilter,
+    onSelectFormat: (StudyCardFilter) -> Unit
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(
-            "Card type:",
+            "Choose Study Format",
             style = MaterialTheme.typography.labelLarge,
             fontWeight = FontWeight.SemiBold,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
-        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-            if (modeStats.hasFlashcards && modeStats.hasMcq) {
-                SegmentedButton(
-                    selected = selectedFilter == null,
-                    onClick = { onSelectFilter(null) },
-                    shape = SegmentedButtonDefaults.itemShape(index = 0, count = 3),
-                    icon = {}
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            val flashcardsSelected = selectedFormat == StudyCardFilter.FLASHCARDS
+            val mcqSelected = selectedFormat == StudyCardFilter.MCQ
+
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = if (flashcardsSelected) {
+                    MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                } else {
+                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                },
+                border = BorderStroke(
+                    width = if (flashcardsSelected) 2.dp else 1.dp,
+                    color = if (flashcardsSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                ),
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable { onSelectFormat(StudyCardFilter.FLASHCARDS) }
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
                 ) {
-                    Text(
-                        "All (${modeStats.totalCards})",
-                        style = MaterialTheme.typography.labelMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                    val tint = if (flashcardsSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                    Icon(
+                        imageVector = RushIcons.Flashcards,
+                        contentDescription = null,
+                        tint = tint,
+                        modifier = Modifier.size(20.dp)
                     )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Flashcards",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = if (flashcardsSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "${modeStats.flashcardCount} cards",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
-                SegmentedButton(
-                    selected = selectedFilter == StudyCardFilter.FLASHCARDS,
-                    onClick = { onSelectFilter(StudyCardFilter.FLASHCARDS) },
-                    shape = SegmentedButtonDefaults.itemShape(index = 1, count = 3),
-                    icon = {}
+            }
+
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = if (mcqSelected) {
+                    MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                } else {
+                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                },
+                border = BorderStroke(
+                    width = if (mcqSelected) 2.dp else 1.dp,
+                    color = if (mcqSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                ),
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable { onSelectFormat(StudyCardFilter.MCQ) }
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
                 ) {
-                    Text(
-                        "Flashcards (${modeStats.flashcardCount})",
-                        style = MaterialTheme.typography.labelMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                    val tint = if (mcqSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                    Icon(
+                        imageVector = RushIcons.MultipleChoice,
+                        contentDescription = null,
+                        tint = tint,
+                        modifier = Modifier.size(20.dp)
                     )
-                }
-                SegmentedButton(
-                    selected = selectedFilter == StudyCardFilter.MCQ,
-                    onClick = { onSelectFilter(StudyCardFilter.MCQ) },
-                    shape = SegmentedButtonDefaults.itemShape(index = 2, count = 3),
-                    icon = {}
-                ) {
-                    Text(
-                        "MCQ (${modeStats.mcqCount})",
-                        style = MaterialTheme.typography.labelMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            } else {
-                SegmentedButton(
-                    selected = selectedFilter == StudyCardFilter.FLASHCARDS,
-                    onClick = { onSelectFilter(StudyCardFilter.FLASHCARDS) },
-                    enabled = modeStats.hasFlashcards,
-                    shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
-                    icon = {}
-                ) {
-                    Text(
-                        "Flashcards (${modeStats.flashcardCount})",
-                        style = MaterialTheme.typography.labelMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                SegmentedButton(
-                    selected = selectedFilter == StudyCardFilter.MCQ,
-                    onClick = { onSelectFilter(StudyCardFilter.MCQ) },
-                    enabled = modeStats.hasMcq,
-                    shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
-                    icon = {}
-                ) {
-                    Text(
-                        "MCQ (${modeStats.mcqCount})",
-                        style = MaterialTheme.typography.labelMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Multiple Choice",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = if (mcqSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "${modeStats.mcqCount} cards",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
         }

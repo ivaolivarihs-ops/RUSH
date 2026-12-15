@@ -519,11 +519,12 @@ object DeckOrganizer {
     fun resolveEffectiveStudyCardFilter(
         selectedFilter: StudyCardFilter?,
         modeStats: DeckModeStats
-    ): StudyCardFilter? = when {
-        modeStats.hasMcq && !modeStats.hasFlashcards -> StudyCardFilter.MCQ
-        !modeStats.hasMcq -> null
-        selectedFilter == StudyCardFilter.FLASHCARDS && !modeStats.hasFlashcards -> null
-        else -> selectedFilter
+    ): StudyCardFilter = when {
+        selectedFilter == StudyCardFilter.MCQ -> StudyCardFilter.MCQ
+        selectedFilter == StudyCardFilter.FLASHCARDS -> StudyCardFilter.FLASHCARDS
+        modeStats.hasFlashcards -> StudyCardFilter.FLASHCARDS
+        modeStats.hasMcq -> StudyCardFilter.MCQ
+        else -> StudyCardFilter.FLASHCARDS
     }
 
     fun computeDeckModeStatsFromAggregates(

@@ -4,27 +4,38 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Schedule
-import androidx.compose.material.icons.filled.Shuffle
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Cancel
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.rush.flashcards.data.local.entity.CardEntity
 import com.rush.flashcards.data.local.entity.CardImageEntity
 import com.rush.flashcards.data.local.entity.CardSide
+import com.rush.flashcards.data.local.entity.CardType
 import com.rush.flashcards.data.local.entity.ReviewRating
 import com.rush.flashcards.data.local.entity.StudyMode
+import com.rush.flashcards.domain.CardTypeDetector
 import com.rush.flashcards.domain.ClozeParser
+import com.rush.flashcards.domain.McqMetadata
 import com.rush.flashcards.domain.SchedulingOutcome
 import com.rush.flashcards.domain.StudyCardPrompt
+import com.rush.flashcards.ui.components.CramColors
 import com.rush.flashcards.ui.components.FormattedCardText
 import com.rush.flashcards.ui.components.LocalCardImageRow
 import com.rush.flashcards.ui.components.RecallColorIndicatorBox
+import com.rush.flashcards.ui.components.RushIcons
 import com.rush.flashcards.ui.components.StudyTimerBar
 import kotlinx.coroutines.delay
 import java.io.File
@@ -51,6 +62,7 @@ fun ReviewerScreen(
     var activeQueue by remember(cards) { mutableStateOf(ClozeParser.expandCardsForStudy(cards)) }
     var index by remember(cards) { mutableIntStateOf(0) }
     var showAnswer by remember(cards, activeQueue) { mutableStateOf(false) }
+    var selectedChoiceLabel by remember(cards, activeQueue, index) { mutableStateOf<String?>(null) }
 
     LaunchedEffect(activeQueue.size, index, nextDueAtMs, mode) {
         if (mode == StudyMode.RECALL && (activeQueue.isEmpty() || index >= activeQueue.size)) {
@@ -87,7 +99,7 @@ fun ReviewerScreen(
                 onClick = onFinish,
                 modifier = Modifier.align(Alignment.TopStart)
             ) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
                 Spacer(Modifier.width(4.dp))
                 Text("BACK", fontWeight = FontWeight.SemiBold)
             }
@@ -112,7 +124,7 @@ fun ReviewerScreen(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Icon(
-                            Icons.Filled.Schedule,
+                            Icons.Rounded.Schedule,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(18.dp)
@@ -172,7 +184,7 @@ fun ReviewerScreen(
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
                     ) {
                         Icon(
-                            Icons.AutoMirrored.Filled.ArrowBack,
+                            Icons.AutoMirrored.Rounded.ArrowBack,
                             contentDescription = "Back",
                             modifier = Modifier.size(20.dp)
                         )
@@ -196,10 +208,11 @@ fun ReviewerScreen(
                         onClick = {
                             val remaining = activeQueue.subList(index, activeQueue.size).shuffled()
                             activeQueue = activeQueue.subList(0, index) + remaining
+                            selectedChoiceLabel = null
                             showAnswer = false
                         }
                     ) {
-                        Icon(Icons.Filled.Shuffle, contentDescription = "Shuffle Remaining")
+                        Icon(Icons.Rounded.Shuffle, contentDescription = "Shuffle Remaining")
                     }
                 }
             }
@@ -219,12 +232,30 @@ fun ReviewerScreen(
             )
         }
 
+        val mcqMetadata = remember(card.id, card.cardType, card.typeMetadataJson, card.front, card.back, card.notes) {
+            resolveReviewerMcqMetadata(card)
+        }
+        val isMcqCard = mcqMetadata != null
+        val correctChoiceLabel = remember(card.id, mcqMetadata, card.back) {
+            if (mcqMetadata != null) {
+                resolveCorrectChoiceLabel(mcqMetadata, card.back)
+            } else {
+                null
+            }
+        }
+
         ElevatedCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
                 .padding(vertical = 12.dp)
-                .clickable { if (!showAnswer) showAnswer = true }
+                .then(
+                    if (!isMcqCard) {
+                        Modifier.clickable { if (!showAnswer) showAnswer = true }
+                    } else {
+                        Modifier
+                    }
+                )
         ) {
             Column(
                 modifier = Modifier
@@ -238,7 +269,24 @@ fun ReviewerScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     RecallColorIndicatorBox(difficulty = card.cramDifficulty)
-                    if (prompt.activeClozeIndex != null) {
+                    if (isMcqCard) {
+                        AssistChip(
+                            onClick = {},
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = RushIcons.MultipleChoice,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            label = {
+                                Text(
+                                    "Multiple Choice",
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                            }
+                        )
+                    } else if (prompt.activeClozeIndex != null) {
                         AssistChip(
                             onClick = {},
                             label = {
@@ -252,59 +300,223 @@ fun ReviewerScreen(
                     }
                 }
 
-                val questionText = if (prompt.activeClozeIndex != null) {
-                    if (showAnswer) {
-                        ClozeParser.renderRevealed(card.front, prompt.activeClozeIndex)
-                    } else {
-                        ClozeParser.renderPrompt(card.front, prompt.activeClozeIndex)
+                if (isMcqCard && mcqMetadata != null) {
+                    val stemText = mcqMetadata.question.ifBlank { card.front }
+                    FormattedCardText(
+                        text = stemText,
+                        style = MaterialTheme.typography.titleLarge
+                    )
+                    if (frontFiles.isNotEmpty()) {
+                        LocalCardImageRow(files = frontFiles)
                     }
-                } else {
-                    card.front
-                }
 
-                FormattedCardText(
-                    text = questionText,
-                    style = MaterialTheme.typography.titleLarge
-                )
-                if (frontFiles.isNotEmpty()) {
-                    LocalCardImageRow(files = frontFiles)
-                }
-                if (showAnswer) {
-                    HorizontalDivider()
-                    if (prompt.activeClozeIndex != null) {
-                        val targetAns = ClozeParser.extractTargetAnswers(card.front, prompt.activeClozeIndex)
-                        if (targetAns.isNotBlank()) {
-                            FormattedCardText(
-                                text = targetAns,
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.primary
-                            )
+                    val isAnswered = selectedChoiceLabel != null || showAnswer
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        mcqMetadata.choices.forEach { choice ->
+                            val normalizedChoiceLabel = choice.label.trim().uppercase()
+                            val isSelected = selectedChoiceLabel?.equals(normalizedChoiceLabel, ignoreCase = true) == true
+                            val isCorrectChoice = correctChoiceLabel?.equals(normalizedChoiceLabel, ignoreCase = true) == true
+
+                            val containerColor = when {
+                                !isAnswered -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                                isCorrectChoice -> CramColors.Easy.copy(alpha = 0.16f)
+                                isSelected -> CramColors.Difficult.copy(alpha = 0.16f)
+                                else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.32f)
+                            }
+                            val borderColor = when {
+                                !isAnswered -> MaterialTheme.colorScheme.outlineVariant
+                                isCorrectChoice -> CramColors.Easy
+                                isSelected -> CramColors.Difficult
+                                else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+                            }
+
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = containerColor,
+                                border = BorderStroke(
+                                    width = if (isAnswered && (isCorrectChoice || isSelected)) 2.dp else 1.dp,
+                                    color = borderColor
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable(enabled = !isAnswered) {
+                                        selectedChoiceLabel = normalizedChoiceLabel
+                                        showAnswer = true
+                                    }
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
+                                ) {
+                                    Text(
+                                        text = "${normalizedChoiceLabel}.",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = when {
+                                            isAnswered && isCorrectChoice -> CramColors.Easy
+                                            isAnswered && isSelected -> CramColors.Difficult
+                                            else -> MaterialTheme.colorScheme.primary
+                                        }
+                                    )
+                                    Box(modifier = Modifier.weight(1f)) {
+                                        FormattedCardText(
+                                            text = choice.text,
+                                            style = MaterialTheme.typography.bodyLarge
+                                        )
+                                    }
+                                    if (isAnswered && isCorrectChoice) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.CheckCircle,
+                                            contentDescription = "Correct answer",
+                                            tint = CramColors.Easy,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    } else if (isAnswered && isSelected) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Cancel,
+                                            contentDescription = "Incorrect selection",
+                                            tint = CramColors.Difficult,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
-                    if (card.back.isNotBlank() && (prompt.activeClozeIndex == null || card.back != "Cloze deletion card")) {
-                        FormattedCardText(
-                            text = card.back,
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.primary
+
+                    if (isAnswered) {
+                        HorizontalDivider()
+                        val selectedIsCorrect = selectedChoiceLabel != null &&
+                            correctChoiceLabel != null &&
+                            selectedChoiceLabel.equals(correctChoiceLabel, ignoreCase = true)
+
+                        val correctDisplayText = buildCorrectAnswerDisplay(
+                            mcq = mcqMetadata,
+                            correctChoiceLabel = correctChoiceLabel,
+                            fallbackBack = card.back
                         )
-                    }
-                    if (backFiles.isNotEmpty()) {
-                        LocalCardImageRow(files = backFiles)
-                    }
-                    if (card.notes.isNotBlank()) {
+
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = when {
+                                selectedChoiceLabel == null -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
+                                selectedIsCorrect -> CramColors.Easy.copy(alpha = 0.14f)
+                                else -> CramColors.Difficult.copy(alpha = 0.14f)
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = when {
+                                        selectedChoiceLabel == null -> "Answer Revealed"
+                                        selectedIsCorrect -> "Correct!"
+                                        else -> "Incorrect"
+                                    },
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = when {
+                                        selectedChoiceLabel == null -> MaterialTheme.colorScheme.primary
+                                        selectedIsCorrect -> CramColors.Easy
+                                        else -> CramColors.Difficult
+                                    }
+                                )
+                                if (correctDisplayText.isNotBlank()) {
+                                    FormattedCardText(
+                                        text = "Correct Answer: $correctDisplayText",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
+                        }
+
+                        val rationaleText = mcqMetadata.rationale?.takeIf { it.isNotBlank() }
+                            ?: card.notes.takeIf { it.isNotBlank() }
+                        if (!rationaleText.isNullOrBlank()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    text = "Rationale",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                FormattedCardText(
+                                    text = rationaleText,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        if (backFiles.isNotEmpty()) {
+                            LocalCardImageRow(files = backFiles)
+                        }
+                    } else {
                         Text(
-                            card.notes,
+                            text = "Select an answer choice above",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 } else {
-                    Spacer(Modifier.height(12.dp))
-                    Text(
-                        "Tap card to reveal",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    val questionText = if (prompt.activeClozeIndex != null) {
+                        if (showAnswer) {
+                            ClozeParser.renderRevealed(card.front, prompt.activeClozeIndex)
+                        } else {
+                            ClozeParser.renderPrompt(card.front, prompt.activeClozeIndex)
+                        }
+                    } else {
+                        card.front
+                    }
+
+                    FormattedCardText(
+                        text = questionText,
+                        style = MaterialTheme.typography.titleLarge
                     )
+                    if (frontFiles.isNotEmpty()) {
+                        LocalCardImageRow(files = frontFiles)
+                    }
+                    if (showAnswer) {
+                        HorizontalDivider()
+                        if (prompt.activeClozeIndex != null) {
+                            val targetAns = ClozeParser.extractTargetAnswers(card.front, prompt.activeClozeIndex)
+                            if (targetAns.isNotBlank()) {
+                                FormattedCardText(
+                                    text = targetAns,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                        if (card.back.isNotBlank() && (prompt.activeClozeIndex == null || card.back != "Cloze deletion card")) {
+                            FormattedCardText(
+                                text = card.back,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        if (backFiles.isNotEmpty()) {
+                            LocalCardImageRow(files = backFiles)
+                        }
+                        if (card.notes.isNotBlank()) {
+                            Text(
+                                card.notes,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    } else {
+                        Spacer(Modifier.height(12.dp))
+                        Text(
+                            "Tap card to reveal",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
         }
@@ -316,13 +528,13 @@ fun ReviewerScreen(
                         RatingTile(
                             label = "Again",
                             interval = previews[ReviewRating.AGAIN]?.previewLabel ?: "1m",
-                            onClick = { onRecordReview(card, ReviewRating.AGAIN, sessionId); showAnswer = false; index++ },
+                            onClick = { onRecordReview(card, ReviewRating.AGAIN, sessionId); selectedChoiceLabel = null; showAnswer = false; index++ },
                             modifier = Modifier.weight(1f)
                         )
                         RatingTile(
                             label = "Hard",
                             interval = previews[ReviewRating.HARD]?.previewLabel ?: "2m",
-                            onClick = { onRecordReview(card, ReviewRating.HARD, sessionId); showAnswer = false; index++ },
+                            onClick = { onRecordReview(card, ReviewRating.HARD, sessionId); selectedChoiceLabel = null; showAnswer = false; index++ },
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -330,13 +542,13 @@ fun ReviewerScreen(
                         RatingTile(
                             label = "Good",
                             interval = previews[ReviewRating.GOOD]?.previewLabel ?: "10m",
-                            onClick = { onRecordReview(card, ReviewRating.GOOD, sessionId); showAnswer = false; index++ },
+                            onClick = { onRecordReview(card, ReviewRating.GOOD, sessionId); selectedChoiceLabel = null; showAnswer = false; index++ },
                             modifier = Modifier.weight(1f)
                         )
                         RatingTile(
                             label = "Easy",
                             interval = previews[ReviewRating.EASY]?.previewLabel ?: "8d",
-                            onClick = { onRecordReview(card, ReviewRating.EASY, sessionId); showAnswer = false; index++ },
+                            onClick = { onRecordReview(card, ReviewRating.EASY, sessionId); selectedChoiceLabel = null; showAnswer = false; index++ },
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -362,6 +574,7 @@ fun ReviewerScreen(
                 Button(
                     onClick = {
                         onRecordCramPractice(card)
+                        selectedChoiceLabel = null
                         showAnswer = false
                         index++
                     },
@@ -401,4 +614,61 @@ private fun formatRemainingCountdown(totalSec: Long): String {
         mins > 0 -> "${mins}m ${secs}s"
         else -> "${secs}s"
     }
+}
+
+internal fun resolveReviewerMcqMetadata(card: CardEntity): McqMetadata? {
+    val effectiveType = CardTypeDetector.resolveEffectiveCardType(card)
+    if (effectiveType != CardType.MULTIPLE_CHOICE) return null
+    val parsed = CardTypeDetector.parseMcqMetadata(card.typeMetadataJson)
+        ?: CardTypeDetector.detect(
+            front = card.front,
+            back = card.back,
+            notes = card.notes,
+            existingMetadataJson = card.typeMetadataJson,
+            currentCardType = card.cardType
+        ).mcqMetadata
+    return parsed?.takeIf { it.choices.isNotEmpty() }
+}
+
+private fun resolveCorrectChoiceLabel(mcq: McqMetadata, fallbackBack: String): String? {
+    val rawCandidates = listOfNotNull(
+        mcq.correctAnswer?.trim()?.takeIf { it.isNotEmpty() },
+        fallbackBack.trim().takeIf { it.isNotEmpty() }
+    )
+    for (raw in rawCandidates) {
+        val cleaned = raw
+            .removePrefix("Correct Answer:")
+            .removePrefix("Answer:")
+            .trim()
+        val labelMatch = Regex("^([A-Ha-h])(?:[.):\\s]|$)").find(cleaned)
+        if (labelMatch != null) {
+            val candidateLabel = labelMatch.groupValues[1].uppercase()
+            if (mcq.choices.any { it.label.trim().equals(candidateLabel, ignoreCase = true) }) {
+                return candidateLabel
+            }
+        }
+        val textMatch = mcq.choices.firstOrNull {
+            it.text.trim().equals(cleaned, ignoreCase = true)
+        }
+        if (textMatch != null) {
+            return textMatch.label.trim().uppercase()
+        }
+    }
+    return null
+}
+
+private fun buildCorrectAnswerDisplay(
+    mcq: McqMetadata,
+    correctChoiceLabel: String?,
+    fallbackBack: String
+): String {
+    if (correctChoiceLabel != null) {
+        val matched = mcq.choices.firstOrNull {
+            it.label.trim().equals(correctChoiceLabel, ignoreCase = true)
+        }
+        if (matched != null) {
+            return "${matched.label.trim().uppercase()}. ${matched.text.trim()}"
+        }
+    }
+    return mcq.correctAnswer?.trim()?.takeIf { it.isNotEmpty() } ?: fallbackBack.trim()
 }

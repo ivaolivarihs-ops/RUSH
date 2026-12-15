@@ -12,9 +12,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Redo
-import androidx.compose.material.icons.automirrored.filled.Undo
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.automirrored.rounded.Redo
+import androidx.compose.material.icons.automirrored.rounded.Undo
+import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -185,17 +185,17 @@ fun RushAppShell(vm: RushViewModel) {
     }
 
     val drawerItems = listOf(
-        Triple(RushRoutes.HOME, "Home", Icons.Filled.Home),
-        Triple(RushRoutes.ALL_DECKS, "Decks", Icons.Filled.Style),
-        Triple(RushRoutes.CATEGORIES, "Categories", Icons.Filled.Folder),
-        Triple(RushRoutes.FAVORITES, "Favorites", Icons.Filled.Star),
-        Triple(RushRoutes.RECENTLY_STUDIED, "Recent Activity", Icons.Filled.History),
-        Triple(RushRoutes.HISTORY, "Stats", Icons.Filled.Insights),
-        Triple(RushRoutes.IMPORT, "Import", Icons.Filled.Download),
-        Triple(RushRoutes.CREATE, "Create", Icons.Filled.AddCircleOutline),
-        Triple(RushRoutes.EXPORT, "Export", Icons.Filled.Upload),
-        Triple(RushRoutes.TRASH, "Trash", Icons.Filled.Delete),
-        Triple(RushRoutes.SETTINGS, "Settings", Icons.Filled.Settings)
+        Triple(RushRoutes.HOME, "Home", Icons.Rounded.Home),
+        Triple(RushRoutes.ALL_DECKS, "Decks", Icons.Rounded.Style),
+        Triple(RushRoutes.CATEGORIES, "Categories", Icons.Rounded.Folder),
+        Triple(RushRoutes.FAVORITES, "Favorites", Icons.Rounded.Star),
+        Triple(RushRoutes.RECENTLY_STUDIED, "Recent Activity", Icons.Rounded.History),
+        Triple(RushRoutes.HISTORY, "Stats", Icons.Rounded.Insights),
+        Triple(RushRoutes.IMPORT, "Import", Icons.Rounded.Download),
+        Triple(RushRoutes.CREATE, "Create", Icons.Rounded.AddCircleOutline),
+        Triple(RushRoutes.EXPORT, "Export", Icons.Rounded.Upload),
+        Triple(RushRoutes.TRASH, "Trash", Icons.Rounded.Delete),
+        Triple(RushRoutes.SETTINGS, "Settings", Icons.Rounded.Settings)
     )
 
     val currentBackStack by navController.currentBackStackEntryAsState()
@@ -262,7 +262,7 @@ fun RushAppShell(vm: RushViewModel) {
                         },
                         navigationIcon = {
                             IconButton(onClick = { scope.launch { drawerState.open() } }) {
-                                Icon(Icons.Filled.Menu, contentDescription = "Menu")
+                                Icon(Icons.Rounded.Menu, contentDescription = "Menu")
                             }
                         },
                         actions = {
@@ -271,13 +271,13 @@ fun RushAppShell(vm: RushViewModel) {
                                 onClick = { showSyncStatusDialog = true }
                             )
                             IconButton(onClick = vm::undo, enabled = canUndo) {
-                                Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo")
+                                Icon(Icons.AutoMirrored.Rounded.Undo, contentDescription = "Undo")
                             }
                             IconButton(onClick = vm::redo, enabled = canRedo) {
-                                Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo")
+                                Icon(Icons.AutoMirrored.Rounded.Redo, contentDescription = "Redo")
                             }
                             IconButton(onClick = { navController.navigate(RushRoutes.SEARCH) }) {
-                                Icon(Icons.Filled.Search, contentDescription = "Search")
+                                Icon(Icons.Rounded.Search, contentDescription = "Search")
                             }
                         }
                     )
@@ -885,11 +885,11 @@ private fun SyncStatusTopBarButton(
         label = "sync_angle"
     )
     val (icon, tint) = when (syncState) {
-        SyncState.SAVED -> Icons.Filled.CloudQueue to MaterialTheme.colorScheme.onSurfaceVariant
-        SyncState.SYNCING -> Icons.Filled.Sync to MaterialTheme.colorScheme.primary
-        SyncState.SYNCED -> Icons.Filled.CloudDone to MaterialTheme.colorScheme.primary
-        SyncState.PENDING -> Icons.Filled.CloudOff to MaterialTheme.colorScheme.tertiary
-        SyncState.ERROR -> Icons.Filled.ErrorOutline to MaterialTheme.colorScheme.error
+        SyncState.SAVED -> Icons.Rounded.CloudQueue to MaterialTheme.colorScheme.onSurfaceVariant
+        SyncState.SYNCING -> Icons.Rounded.Sync to MaterialTheme.colorScheme.primary
+        SyncState.SYNCED -> Icons.Rounded.CloudDone to MaterialTheme.colorScheme.primary
+        SyncState.PENDING -> Icons.Rounded.CloudOff to MaterialTheme.colorScheme.tertiary
+        SyncState.ERROR -> Icons.Rounded.ErrorOutline to MaterialTheme.colorScheme.error
     }
     IconButton(onClick = onClick) {
         Icon(
