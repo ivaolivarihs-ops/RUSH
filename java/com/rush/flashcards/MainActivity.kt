@@ -1,0 +1,894 @@
+package com.rush.flashcards
+
+import android.accounts.AccountManager
+import android.app.Activity
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Redo
+import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.navigation.NavType
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.draw.rotate
+import com.rush.flashcards.data.drive.SyncState
+import com.rush.flashcards.data.export.ExportFormat
+import java.text.DateFormat
+import java.util.Date
+import com.rush.flashcards.data.local.entity.CardEntity
+import com.rush.flashcards.data.local.entity.CramDifficulty
+import com.rush.flashcards.data.local.entity.StudyMode
+import com.rush.flashcards.ui.RushViewModel
+import com.rush.flashcards.ui.components.InteractiveMoveBottomBar
+import com.rush.flashcards.ui.components.InteractiveMoveTopBanner
+import com.rush.flashcards.ui.components.QuickJumpDeckSheet
+import com.rush.flashcards.domain.StudyContentType
+import com.rush.flashcards.domain.StudyTypeFilter
+import com.rush.flashcards.domain.StudyTypeOption
+import com.rush.flashcards.ui.navigation.RushRoutes
+import com.rush.flashcards.ui.screens.StudyTypeSelectionScreen
+import com.rush.flashcards.ui.screens.*
+import com.rush.flashcards.ui.theme.RushTheme
+import kotlinx.coroutines.launch
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent {
+            val vm: RushViewModel = viewModel()
+            val themeMode by vm.themeMode.collectAsState()
+            val textScale by vm.textScale.collectAsState()
+            RushTheme(themeMode = themeMode, textScale = textScale) { RushAppShell(vm) }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun RushAppShell(vm: RushViewModel) {
+    val navController = rememberNavController()
+    val drawerState = rememberDrawerState(DrawerValue.Closed)
+    val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    val allDecks by vm.allDecks.collectAsState()
+    val destinationSearchIndex by vm.destinationSearchIndex.collectAsState()
+    val activeMoveSession by vm.activeMoveSession.collectAsState()
+    val blockedDeckIdsInMove by vm.blockedDeckIdsInMove.collectAsState()
+    val currentMoveValidation by vm.currentMoveValidation.collectAsState()
+    val currentMoveLocationTitle by vm.currentMoveLocationTitle.collectAsState()
+    val isExecutingMove by vm.isExecutingMove.collectAsState()
+    val totalCardCount by vm.totalCardCount.collectAsState()
+    val topLevelDecks by vm.topLevelDecks.collectAsState()
+    val favoriteDecks by vm.favoriteDecks.collectAsState()
+    val recentDecks by vm.recentlyStudied.collectAsState()
+    val categories by vm.categories.collectAsState()
+    val history by vm.recentHistory.collectAsState()
+    val analyticsDashboard by vm.analyticsDashboard.collectAsState()
+    val selectedDeckAnalytics by vm.selectedDeckAnalytics.collectAsState()
+    val recentlyAddedCards by vm.recentlyAddedCards.collectAsState()
+    val activityLogs by vm.activityLogs.collectAsState()
+    val pendingApkgImport by vm.pendingApkgImport.collectAsState()
+    val apkgImportSummary by vm.apkgImportSummary.collectAsState()
+    val quizletBulkState by vm.quizletBulkState.collectAsState()
+    val heatmapCounts by vm.heatmapCounts.collectAsState()
+    val totalReviews by vm.totalReviews.collectAsState()
+    val knownReviews by vm.knownReviews.collectAsState()
+    val deletedDecks by vm.deletedDecks.collectAsState()
+    val deletedCards by vm.deletedCards.collectAsState()
+    val deletedCategories by vm.deletedCategories.collectAsState()
+    val themeMode by vm.themeMode.collectAsState()
+    val textScale by vm.textScale.collectAsState()
+    val timerEnabled by vm.timerEnabled.collectAsState()
+    val timerDurationSec by vm.timerDurationSec.collectAsState()
+    val statusMessage by vm.statusMessage.collectAsState()
+    val searchQuery by vm.searchQuery.collectAsState()
+    val searchResults by vm.searchResults.collectAsState()
+    val isImporting by vm.isImporting.collectAsState()
+    val quizletWebViewRequest by vm.quizletWebViewRequest.collectAsState()
+    val quizletFolderWebViewRequest by vm.quizletFolderWebViewRequest.collectAsState()
+    val quizletFolderState by vm.quizletFolderState.collectAsState()
+    val bulkRawText by vm.bulkRawText.collectAsState()
+    val bulkParseResult by vm.bulkParseResult.collectAsState()
+    val canUndo by vm.canUndo.collectAsState()
+    val canRedo by vm.canRedo.collectAsState()
+    val driveStatus by vm.driveBackupStatus.collectAsState()
+
+    val googleAccountLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val accountName = result.data?.getStringExtra(AccountManager.KEY_ACCOUNT_NAME)
+            if (!accountName.isNullOrBlank()) {
+                vm.onGoogleAccountSelected(accountName)
+            }
+        }
+    }
+
+    val googleConsentLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            vm.onGoogleConsentCompleted()
+        }
+    }
+
+    LaunchedEffect(driveStatus.needsAccountSelection) {
+        if (driveStatus.needsAccountSelection) {
+            vm.consumeGoogleAccountSelectionRequest()
+            googleAccountLauncher.launch(vm.createGoogleAccountChooserIntent())
+        }
+    }
+
+    LaunchedEffect(driveStatus.pendingConsentIntent) {
+        val intent = driveStatus.pendingConsentIntent
+        if (intent != null) {
+            vm.consumeGoogleConsentIntent()
+            googleConsentLauncher.launch(intent)
+        }
+    }
+
+    var pendingExportFormat by remember { mutableStateOf(ExportFormat.CSV) }
+    var pendingExportDeckIds by remember { mutableStateOf<Set<String>?>(null) }
+    var pendingExportIncludeProgress by remember { mutableStateOf(true) }
+
+    val exportDocumentLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("*/*")
+    ) { uri ->
+        if (uri != null) {
+            vm.exportDecksToUri(pendingExportFormat, pendingExportDeckIds, uri, pendingExportIncludeProgress)
+        }
+    }
+
+    val importFileLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            vm.handlePickedImportFile(uri) {
+                navController.navigate(RushRoutes.HOME) { launchSingleTop = true }
+            }
+        }
+    }
+
+
+
+    LaunchedEffect(statusMessage) {
+        statusMessage?.let {
+            snackbarHostState.showSnackbar(it)
+            vm.clearStatusMessage()
+        }
+    }
+
+    val drawerItems = listOf(
+        Triple(RushRoutes.HOME, "Home", Icons.Filled.Home),
+        Triple(RushRoutes.ALL_DECKS, "Decks", Icons.Filled.Style),
+        Triple(RushRoutes.CATEGORIES, "Categories", Icons.Filled.Folder),
+        Triple(RushRoutes.FAVORITES, "Favorites", Icons.Filled.Star),
+        Triple(RushRoutes.RECENTLY_STUDIED, "Recent Activity", Icons.Filled.History),
+        Triple(RushRoutes.HISTORY, "Stats", Icons.Filled.Insights),
+        Triple(RushRoutes.IMPORT, "Import", Icons.Filled.Download),
+        Triple(RushRoutes.CREATE, "Create", Icons.Filled.AddCircleOutline),
+        Triple(RushRoutes.EXPORT, "Export", Icons.Filled.Upload),
+        Triple(RushRoutes.TRASH, "Trash", Icons.Filled.Delete),
+        Triple(RushRoutes.SETTINGS, "Settings", Icons.Filled.Settings)
+    )
+
+    val currentBackStack by navController.currentBackStackEntryAsState()
+    val currentRoute = currentBackStack?.destination?.route
+    val currentRouteDeckId = currentBackStack?.arguments?.getString("deckId")
+    var showSyncStatusDialog by remember { mutableStateOf(false) }
+    var showQuickJumpSheet by remember { mutableStateOf(false) }
+
+    val isMoveModeActive = activeMoveSession != null
+
+    LaunchedEffect(isMoveModeActive, currentRoute, currentRouteDeckId) {
+        if (!isMoveModeActive) {
+            showQuickJumpSheet = false
+            return@LaunchedEffect
+        }
+        val browsingDeckId = if (currentRoute == RushRoutes.DECK_DETAIL) currentRouteDeckId else null
+        vm.updateMoveBrowsingLocation(browsingDeckId)
+    }
+
+    BackHandler(enabled = isMoveModeActive && navController.previousBackStackEntry == null) {
+        vm.cancelMoveSession()
+    }
+
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        drawerContent = {
+            ModalDrawerSheet {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(16.dp)) {
+                    Image(
+                        painter = painterResource(id = R.drawable.ic_rush_logo),
+                        contentDescription = "RUSH Logo",
+                        modifier = Modifier.size(40.dp)
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Text("RUSH", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                }
+                HorizontalDivider()
+                Spacer(Modifier.height(8.dp))
+                drawerItems.forEach { (route, label, icon) ->
+                    NavigationDrawerItem(
+                        icon = { Icon(icon, contentDescription = null) },
+                        label = { Text(label) },
+                        selected = currentRoute == route,
+                        onClick = {
+                            scope.launch { drawerState.close() }
+                            navController.navigate(route) { launchSingleTop = true }
+                        },
+                        modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
+                    )
+                }
+            }
+        }
+    ) {
+        Scaffold(
+            snackbarHost = { SnackbarHost(snackbarHostState) },
+            topBar = {
+                Column {
+                    TopAppBar(
+                        title = {
+                            Text(
+                                drawerItems.firstOrNull { it.first == currentRoute }?.second
+                                    ?: if (currentRoute == RushRoutes.SEARCH) "Search" else "RUSH"
+                            )
+                        },
+                        navigationIcon = {
+                            IconButton(onClick = { scope.launch { drawerState.open() } }) {
+                                Icon(Icons.Filled.Menu, contentDescription = "Menu")
+                            }
+                        },
+                        actions = {
+                            SyncStatusTopBarButton(
+                                syncState = driveStatus.syncState,
+                                onClick = { showSyncStatusDialog = true }
+                            )
+                            IconButton(onClick = vm::undo, enabled = canUndo) {
+                                Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo")
+                            }
+                            IconButton(onClick = vm::redo, enabled = canRedo) {
+                                Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo")
+                            }
+                            IconButton(onClick = { navController.navigate(RushRoutes.SEARCH) }) {
+                                Icon(Icons.Filled.Search, contentDescription = "Search")
+                            }
+                        }
+                    )
+                    activeMoveSession?.let { session ->
+                        InteractiveMoveTopBanner(
+                            session = session,
+                            isExecutingMove = isExecutingMove,
+                            onOpenQuickJump = { showQuickJumpSheet = true },
+                            onCancel = vm::cancelMoveSession
+                        )
+                    }
+                }
+            },
+            bottomBar = {
+                activeMoveSession?.let { session ->
+                    InteractiveMoveBottomBar(
+                        session = session,
+                        currentLocationTitle = currentMoveLocationTitle,
+                        validation = currentMoveValidation,
+                        isExecutingMove = isExecutingMove,
+                        onConfirmMoveHere = { vm.confirmMoveToCurrentLocation() }
+                    )
+                }
+            }
+        ) { innerPadding ->
+            NavHost(
+                navController = navController,
+                startDestination = RushRoutes.HOME,
+                enterTransition = { fadeIn(animationSpec = tween(110)) },
+                exitTransition = { fadeOut(animationSpec = tween(110)) },
+                popEnterTransition = { fadeIn(animationSpec = tween(110)) },
+                popExitTransition = { fadeOut(animationSpec = tween(110)) },
+                modifier = Modifier.padding(innerPadding)
+            ) {
+                composable(RushRoutes.HOME) {
+                    HomeScreen(
+                        topLevelDecks = topLevelDecks,
+                        favoriteDecks = favoriteDecks,
+                        heatmapCounts = heatmapCounts,
+                        totalCardsCount = totalCardCount,
+                        onOpenDeck = { navController.navigate(RushRoutes.deckDetail(it)) },
+                        onToggleDeckFavorite = vm::toggleDeckFavorite,
+                        onRenameDeck = vm::renameDeck,
+                        onDeleteDeck = vm::deleteDeck,
+                        onNavigateFavorites = { navController.navigate(RushRoutes.FAVORITES) },
+                        onNavigateStats = { navController.navigate(RushRoutes.HISTORY) },
+                        onNavigateImport = { navController.navigate(RushRoutes.IMPORT) },
+                        onNavigateCreate = { navController.navigate(RushRoutes.CREATE) },
+                        onNavigateExport = { navController.navigate(RushRoutes.EXPORT) },
+                        onReorderDecks = vm::reorderDecks,
+                        allDecks = allDecks,
+                        onMoveDecks = vm::moveDecksToParent,
+                        isMoveModeActive = isMoveModeActive,
+                        blockedDeckIds = blockedDeckIdsInMove,
+                        onStartMoveDecks = { vm.startMoveDecks(it, initialBrowsingDeckId = null) },
+                        onDeleteDecksBatch = vm::deleteDecksBatch
+                    )
+                }
+                composable(RushRoutes.ALL_DECKS) {
+                    AllDecksScreen(
+                        decks = allDecks,
+                        categories = categories,
+                        recentlyAddedCards = recentlyAddedCards,
+                        onCreateDeck = { title, desc, catId -> vm.createDeck(title, desc, catId) },
+                        onOpenDeck = { navController.navigate(RushRoutes.deckDetail(it)) },
+                        onStudyDeck = { id ->
+                            // Main decks and regular decks share the same combined queue; both go through type selection.
+                            navController.navigate(RushRoutes.studyType(id, StudyMode.RECALL))
+                        },
+                        onToggleFavorite = vm::toggleDeckFavorite,
+                        isMoveModeActive = isMoveModeActive,
+                        blockedDeckIds = blockedDeckIdsInMove,
+                        onStartMoveDecks = { vm.startMoveDecks(it, initialBrowsingDeckId = null) },
+                        onStartMoveCards = { ids, src -> vm.startMoveCards(ids, src, initialBrowsingDeckId = null) },
+                        onMoveCardsToDeck = vm::moveCardsToDeck,
+                        onDeleteCards = vm::softDeleteCards,
+                        onDeleteDecksBatch = vm::deleteDecksBatch
+                    )
+                }
+                composable(RushRoutes.CATEGORIES) {
+                    var selectedCatId by remember { mutableStateOf<String?>(null) }
+                    LaunchedEffect(categories, selectedCatId) {
+                        if (selectedCatId != null && categories.none { it.id == selectedCatId }) {
+                            selectedCatId = null
+                        }
+                    }
+                    val catDecks by remember(selectedCatId) {
+                        selectedCatId?.let { vm.observeDecksByCategory(it) } ?: kotlinx.coroutines.flow.flowOf(emptyList())
+                    }.collectAsState(initial = emptyList())
+                    CategoriesScreen(
+                        categories = categories,
+                        selectedCategoryDecks = catDecks,
+                        selectedCategoryId = selectedCatId,
+                        onSelectCategory = { selectedCatId = it },
+                        onCreateCategory = vm::createCategory,
+                        onRenameCategory = vm::renameCategory,
+                        onDeleteCategory = vm::deleteCategory,
+                        onOpenDeck = { navController.navigate(RushRoutes.deckDetail(it)) },
+                        onStudyDeck = { navController.navigate(RushRoutes.studyType(it, StudyMode.RECALL)) },
+                        onToggleFavorite = vm::toggleDeckFavorite,
+                        isMoveModeActive = isMoveModeActive,
+                        blockedDeckIds = blockedDeckIdsInMove,
+                        onStartMoveDecks = { vm.startMoveDecks(it, initialBrowsingDeckId = null) },
+                        onDeleteDecksBatch = vm::deleteDecksBatch
+                    )
+                }
+                composable(RushRoutes.FAVORITES) {
+                    FavoritesScreen(
+                        favoriteDecks = favoriteDecks,
+                        onOpenDeck = { navController.navigate(RushRoutes.deckDetail(it)) },
+                        onToggleDeckFavorite = vm::toggleDeckFavorite,
+                        isMoveModeActive = isMoveModeActive,
+                        blockedDeckIds = blockedDeckIdsInMove,
+                        onStartMoveDecks = { vm.startMoveDecks(it, initialBrowsingDeckId = null) },
+                        onDeleteDecksBatch = vm::deleteDecksBatch
+                    )
+                }
+                composable(RushRoutes.RECENTLY_STUDIED) {
+                    RecentlyStudiedScreen(
+                        recentDecks = recentDecks,
+                        activityLogs = activityLogs,
+                        onOpenDeck = { navController.navigate(RushRoutes.deckDetail(it)) },
+                        onStudyDeck = { navController.navigate(RushRoutes.studyType(it, StudyMode.RECALL)) },
+                        onToggleFavorite = vm::toggleDeckFavorite,
+                        onClearActivity = vm::clearStudyActivity,
+                        isMoveModeActive = isMoveModeActive,
+                        blockedDeckIds = blockedDeckIdsInMove,
+                        onStartMoveDecks = { vm.startMoveDecks(it, initialBrowsingDeckId = null) }
+                    )
+                }
+                composable(RushRoutes.HISTORY) {
+                    LearningHistoryScreen(
+                        history = history,
+                        dashboard = analyticsDashboard,
+                        selectedDetail = selectedDeckAnalytics,
+                        onRequestRefreshDashboard = { vm.refreshAnalyticsDashboardIfNeeded() },
+                        onSelectDeckForDetail = vm::loadDeckDetailAnalytics,
+                        heatmapCounts = heatmapCounts,
+                        totalCardsCount = totalCardCount,
+                        totalReviews = totalReviews,
+                        knownReviews = knownReviews,
+                        onOpenDeck = { navController.navigate(RushRoutes.deckDetail(it)) }
+                    )
+                }
+                composable(RushRoutes.IMPORT) {
+                    ImportScreen(
+                        isImporting = isImporting,
+                        allDecks = allDecks,
+                        categories = categories,
+                        quizletWebViewRequest = quizletWebViewRequest,
+                        quizletFolderWebViewRequest = quizletFolderWebViewRequest,
+                        quizletFolderState = quizletFolderState,
+                        quizletBulkState = quizletBulkState,
+                        bulkRawText = bulkRawText,
+                        bulkParseResult = bulkParseResult,
+                        pendingApkgImport = pendingApkgImport,
+                        apkgImportSummary = apkgImportSummary,
+                        onConfirmApkgImport = vm::confirmApkgImport,
+                        onCancelApkgImport = vm::cancelApkgImport,
+                        onDismissApkgSummary = vm::dismissApkgSummary,
+                        onImportQuizletUrl = { url, customTitle ->
+                            vm.importQuizletUrl(url, customTitle) { deckId ->
+                                navController.navigate(RushRoutes.deckDetail(deckId))
+                            }
+                        },
+                        onQuizletWebViewExtracted = { payload, customTitle ->
+                            vm.onQuizletWebViewExtracted(payload, customTitle) { deckId ->
+                                navController.navigate(RushRoutes.deckDetail(deckId))
+                            }
+                        },
+                        onDismissQuizletWebView = vm::dismissQuizletWebView,
+                        onValidateQuizletLinks = vm::validateQuizletLinks,
+                        onToggleQuizletDraftSelected = vm::toggleQuizletDraftSelected,
+                        onRenameQuizletDraft = vm::renameQuizletDraft,
+                        onSetQuizletBulkDestination = vm::setQuizletBulkDestination,
+                        onStartQuizletBulkImport = vm::startQuizletBulkImport,
+                        onClearQuizletBulk = vm::clearQuizletBulkState,
+                        onOpenQuizletWebViewForBlockedLink = vm::openQuizletWebViewForBlockedLink,
+                        onOpenDeck = { deckId -> navController.navigate(RushRoutes.deckDetail(deckId)) },
+                        onPickAnyFile = { importFileLauncher.launch(arrayOf("*/*")) },
+                        onParseBulkText = { text, fmt, sep, fCol, bCol, nCol, header ->
+                            vm.parseBulkText(text, null, fmt, sep, fCol, bCol, nCol, header)
+                        },
+                        onConfirmBulkImport = { targetId, newTitle, catId, skipDup ->
+                            vm.confirmBulkImport(targetId, newTitle, catId, skipDup) { deckId ->
+                                navController.navigate(RushRoutes.deckDetail(deckId))
+                            }
+                        },
+                        onClearBulkPreview = vm::clearBulkPreview,
+                        onLoadQuizletFolder = vm::loadQuizletFolder,
+                        onQuizletFolderWebViewExtracted = vm::onQuizletFolderWebViewExtracted,
+                        onDismissQuizletFolderWebView = vm::dismissQuizletFolderWebView,
+                        onUpdateQuizletFolderTitle = vm::updateQuizletFolderTitle,
+                        onToggleQuizletFolderSetSelected = vm::toggleQuizletFolderSetSelected,
+                        onSelectAllQuizletFolderSets = vm::selectAllQuizletFolderSets,
+                        onStartQuizletFolderImport = vm::startQuizletFolderImport,
+                        onClearQuizletFolder = vm::clearQuizletFolderState
+                    )
+                }
+                composable(RushRoutes.CREATE) {
+                    CreateScreen(
+                        allDecks = allDecks,
+                        categories = categories,
+                        onCreateDeck = { title, desc, catId, parentId, isMain ->
+                            vm.createDeckAndOpen(title, desc, catId, parentId, isMain) { deckId ->
+                                navController.navigate(RushRoutes.deckDetail(deckId))
+                            }
+                        },
+                        onCreateCategory = vm::createCategory
+                    )
+                }
+                composable(RushRoutes.EXPORT) {
+                    ExportScreen(
+                        allDecks = topLevelDecks,
+                        onTriggerExport = { format, deckIds, fileName, includeProgress ->
+                            pendingExportFormat = format
+                            pendingExportDeckIds = deckIds
+                            pendingExportIncludeProgress = includeProgress
+                            exportDocumentLauncher.launch(fileName)
+                        }
+                    )
+                }
+                composable(RushRoutes.TRASH) {
+                    TrashScreen(
+                        deletedDecks = deletedDecks,
+                        deletedCards = deletedCards,
+                        deletedCategories = deletedCategories,
+                        onRestoreDeck = vm::restoreDeck,
+                        onRestoreCard = vm::restoreCard,
+                        onRestoreCategory = vm::restoreCategory,
+                        onPermanentDeleteDeck = vm::permanentlyDeleteDeck,
+                        onPermanentDeleteCard = vm::permanentlyDeleteCard,
+                        onPermanentDeleteCategory = vm::permanentlyDeleteCategory,
+                        onEmptyTrash = vm::emptyTrash
+                    )
+                }
+                composable(RushRoutes.SETTINGS) {
+                    SettingsScreen(
+                        themeMode = themeMode,
+                        onSetThemeMode = vm::setThemeMode,
+                        textScale = textScale,
+                        onSetTextScale = vm::setTextScale,
+                        driveStatus = driveStatus,
+                        onConnectDriveFolder = vm::connectGoogleDriveFolder,
+                        onDisconnectDriveFolder = vm::disconnectGoogleDriveFolder,
+                        onBackupNow = vm::backupToGoogleDriveNow,
+                        onRefreshDriveBackups = vm::refreshGoogleDriveBackups,
+                        onToggleAutoSync = vm::setGoogleDriveAutoSync,
+                        onRestoreDriveFile = vm::prepareGoogleDriveRestore,
+                        onMassImportDriveFiles = vm::massImportFromGoogleDrive,
+                        onConfirmRestoreConflict = vm::confirmGoogleDriveRestore,
+                        onCancelRestoreConflict = vm::cancelGoogleDriveRestore
+                    )
+                }
+                composable(RushRoutes.SEARCH) {
+                    SearchScreen(
+                        query = searchQuery,
+                        results = searchResults,
+                        onQueryChange = vm::updateSearchQuery,
+                        onOpenDeck = { navController.navigate(RushRoutes.deckDetail(it)) },
+                        onStudyDeck = { navController.navigate(RushRoutes.studyType(it, StudyMode.RECALL)) },
+                        onToggleDeckFavorite = vm::toggleDeckFavorite,
+                        isMoveModeActive = isMoveModeActive,
+                        blockedDeckIds = blockedDeckIdsInMove,
+                        onStartMoveDecks = { vm.startMoveDecks(it, initialBrowsingDeckId = null) }
+                    )
+                }
+                composable(RushRoutes.DECK_DETAIL) { entry ->
+                    val deckId = entry.arguments?.getString("deckId") ?: return@composable
+                    val deck by remember(deckId) { vm.observeDeck(deckId) }.collectAsState(initial = null)
+                    LaunchedEffect(deckId, deck?.isMainDeck) {
+                        val loadedDeck = deck
+                        if (loadedDeck != null && !loadedDeck.isMainDeck) {
+                            vm.ensureDeckCardsLoaded(deckId)
+                        }
+                    }
+                    val subdecks by remember(deckId) { vm.observeSubdecks(deckId) }.collectAsState(initial = emptyList())
+                    val deckCardsState by vm.activeDeckCards.collectAsState()
+                    val scopedCardsState = if (deckCardsState.deckId == deckId) deckCardsState else null
+                    val modeStats by remember(deckId) { vm.observeDeckModeStats(deckId) }.collectAsState(initial = com.rush.flashcards.domain.DeckModeStats())
+                    DeckDetailScreen(
+                        deck = deck,
+                        subdecks = subdecks,
+                        cards = scopedCardsState?.cards ?: emptyList(),
+                        allDecks = allDecks,
+                        modeStats = modeStats,
+                        totalCardCount = scopedCardsState?.totalCount ?: 0,
+                        isInitialLoadingCards = deck?.isMainDeck == false && (scopedCardsState?.isInitialLoading ?: true),
+                        isLoadingMoreCards = scopedCardsState?.isLoadingMore ?: false,
+                        hasMoreCards = scopedCardsState?.hasMore ?: false,
+                        onLoadMoreCards = { vm.loadMoreDeckCards(deckId) },
+                        onLoadAllCardIds = { vm.getAllCardIdsInDeck(deckId) },
+                        categories = categories,
+                        imagesByCard = scopedCardsState?.imagesByCard ?: emptyMap(),
+                        imageFileProvider = vm::getImageFile,
+                        onNavigateHome = {
+                            navController.popBackStack(RushRoutes.HOME, inclusive = false)
+                        },
+                        onStudyRecall = { navController.navigate(RushRoutes.studyType(deckId, StudyMode.RECALL)) },
+                        onStudyCram = { filters ->
+                            val filterArg = if (filters.isEmpty()) "ALL" else filters.joinToString(",") { it.name }
+                            navController.navigate(RushRoutes.studyType(deckId, StudyMode.CRAM, filterArg))
+                        },
+                        onOpenSubdeck = { subId -> navController.navigate(RushRoutes.deckDetail(subId)) },
+                        onStudySubdeck = { subId -> navController.navigate(RushRoutes.studyType(subId, StudyMode.RECALL)) },
+                        onCreateSubdeck = { subTitle, subDesc ->
+                            vm.createDeck(
+                                title = subTitle,
+                                description = subDesc,
+                                categoryId = deck?.categoryId,
+                                parentDeckId = deckId,
+                                isMainDeck = false
+                            )
+                        },
+                        onMoveSubdeck = vm::moveSubdeck,
+                        onToggleDeckFavorite = vm::toggleDeckFavorite,
+                        onAddCardWithImages = { f, b, n, fUris, bUris, cType, manual, mcq ->
+                            vm.addCardWithImages(deckId, f, b, n, fUris, bUris, cType, manual, mcq)
+                        },
+                        onAutoSaveCard = vm::updateCardContent,
+                        onAttachImageToCard = vm::attachImageToCard,
+                        onRemoveCardImage = vm::removeCardImage,
+                        onDuplicateCard = vm::duplicateCard,
+                        onDeleteCard = vm::deleteCard,
+                        onRenameDeck = vm::renameDeck,
+                        onAssignCategory = { vm.assignDeckCategory(deckId, it) },
+                        onCreateCategory = vm::createCategory,
+                        onExportDeckFormat = { fmt, suggestedName, includeProgress ->
+                            pendingExportFormat = fmt
+                            pendingExportDeckIds = setOf(deckId)
+                            pendingExportIncludeProgress = includeProgress
+                            exportDocumentLauncher.launch(suggestedName)
+                        },
+                        onDeleteDeck = { targetId, isCurrent ->
+                            vm.deleteDeck(targetId)
+                            if (isCurrent) navController.popBackStack()
+                        },
+                        onReorderSubdecks = vm::reorderDecks,
+                        onSwapCardImages = vm::swapCardImages,
+                        onBulkSwapCards = vm::swapCardsFrontAndBack,
+                        onBulkSetCardType = vm::classifyCards,
+                        onBulkSwapDeckTree = vm::swapDeckTreeFrontAndBack,
+                        onMoveDecksBatch = vm::moveDecksToParent,
+                        onDeleteDecksBatch = vm::deleteDecksBatch,
+                        onMoveCardsBatch = vm::moveCardsToDeck,
+                        isMoveModeActive = isMoveModeActive,
+                        blockedDeckIds = blockedDeckIdsInMove,
+                        onStartMoveDecks = { vm.startMoveDecks(it, initialBrowsingDeckId = deckId) },
+                        onStartMoveCards = { ids, src -> vm.startMoveCards(ids, src, initialBrowsingDeckId = deckId) },
+                        onDeleteCardsBatch = vm::deleteCardsBatch
+                    )
+                }
+                composable(RushRoutes.STUDY_TYPE) { entry ->
+                    val deckId = entry.arguments?.getString("deckId") ?: return@composable
+                    val studyMode = if (entry.arguments?.getString("mode") == StudyMode.CRAM.name) StudyMode.CRAM else StudyMode.RECALL
+                    val filterStr = entry.arguments?.getString("filter") ?: "ALL"
+                    val deck by remember(deckId) { vm.observeDeck(deckId) }.collectAsState(initial = null)
+                    val options by produceState<List<StudyTypeOption>?>(initialValue = null, key1 = deckId, key2 = filterStr) {
+                        value = vm.loadStudyTypeOptions(deckId, StudyTypeFilter.parseCramFilter(filterStr))
+                    }
+                    StudyTypeSelectionScreen(
+                        deckTitle = deck?.title ?: "",
+                        mode = studyMode,
+                        options = options,
+                        onSelect = { selected ->
+                            if (studyMode == StudyMode.CRAM) {
+                                navController.navigate(RushRoutes.reviewCram(deckId, filterStr, selected))
+                            } else {
+                                navController.navigate(RushRoutes.reviewMainDeck(deckId, selected))
+                            }
+                        },
+                        onBack = { navController.popBackStack() }
+                    )
+                }
+                composable(
+                    RushRoutes.REVIEWER,
+                    arguments = listOf(navArgument(RushRoutes.ARG_TYPE) { type = NavType.StringType; defaultValue = StudyContentType.ALL_ROUTE_ARG })
+                ) { entry ->
+                    val deckId = entry.arguments?.getString("deckId") ?: return@composable
+                    val typeFilter = StudyContentType.fromRouteArg(entry.arguments?.getString(RushRoutes.ARG_TYPE))
+                    var refreshTick by remember { mutableIntStateOf(0) }
+                    val queueResult by produceState<Pair<List<CardEntity>, Long?>?>(
+                        initialValue = null,
+                        key1 = deckId,
+                        key2 = refreshTick
+                    ) {
+                        value = vm.loadCombinedMainDeckQueueWithNextDue(deckId, typeFilter)
+                    }
+                    if (queueResult == null) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                            CircularProgressIndicator()
+                        }
+                    } else {
+                        val imagesByCard by produceState<Map<String, List<com.rush.flashcards.data.local.entity.CardImageEntity>>>(
+                            initialValue = emptyMap(),
+                            key1 = queueResult
+                        ) {
+                            value = vm.loadImagesForCards(queueResult!!.first)
+                        }
+                        ReviewerScreen(
+                            cards = queueResult!!.first,
+                            mode = StudyMode.RECALL,
+                            nextDueAtMs = queueResult!!.second,
+                            onRefreshDue = { refreshTick++ },
+                            imagesByCard = imagesByCard,
+                            imageFileProvider = vm::getImageFile,
+                            previewProvider = vm::previewIntervals,
+                            timerEnabled = timerEnabled,
+                            timerDurationSec = timerDurationSec,
+                            onToggleTimer = vm::setTimerEnabled,
+                            onSelectTimerDuration = vm::setTimerDurationSec,
+                            onRecordReview = vm::recordReview,
+                            onRecordCramPractice = { c -> vm.recordCramPractice(c.id) },
+                            onFinish = { navController.popBackStack() }
+                        )
+                    }
+                }
+                composable(
+                    RushRoutes.REVIEW_MAIN_DECK,
+                    arguments = listOf(navArgument(RushRoutes.ARG_TYPE) { type = NavType.StringType; defaultValue = StudyContentType.ALL_ROUTE_ARG })
+                ) { entry ->
+                    val mainDeckId = entry.arguments?.getString("deckId") ?: return@composable
+                    val typeFilter = StudyContentType.fromRouteArg(entry.arguments?.getString(RushRoutes.ARG_TYPE))
+                    var refreshTick by remember { mutableIntStateOf(0) }
+                    val queueResult by produceState<Pair<List<CardEntity>, Long?>?>(
+                        initialValue = null,
+                        key1 = mainDeckId,
+                        key2 = refreshTick
+                    ) {
+                        value = vm.loadCombinedMainDeckQueueWithNextDue(mainDeckId, typeFilter)
+                    }
+                    if (queueResult == null) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                            CircularProgressIndicator()
+                        }
+                    } else {
+                        val imagesByCard by produceState<Map<String, List<com.rush.flashcards.data.local.entity.CardImageEntity>>>(
+                            initialValue = emptyMap(),
+                            key1 = queueResult
+                        ) {
+                            value = vm.loadImagesForCards(queueResult!!.first)
+                        }
+                        ReviewerScreen(
+                            cards = queueResult!!.first,
+                            mode = StudyMode.RECALL,
+                            nextDueAtMs = queueResult!!.second,
+                            onRefreshDue = { refreshTick++ },
+                            imagesByCard = imagesByCard,
+                            imageFileProvider = vm::getImageFile,
+                            previewProvider = vm::previewIntervals,
+                            timerEnabled = timerEnabled,
+                            timerDurationSec = timerDurationSec,
+                            onToggleTimer = vm::setTimerEnabled,
+                            onSelectTimerDuration = vm::setTimerDurationSec,
+                            onRecordReview = vm::recordReview,
+                            onRecordCramPractice = { c -> vm.recordCramPractice(c.id) },
+                                onFinish = { navController.popBackStack() }
+                        )
+                    }
+                }
+                composable(
+                    RushRoutes.REVIEW_CRAM,
+                    arguments = listOf(navArgument(RushRoutes.ARG_TYPE) { type = NavType.StringType; defaultValue = StudyContentType.ALL_ROUTE_ARG })
+                ) { entry ->
+                    val deckId = entry.arguments?.getString("deckId") ?: return@composable
+                    val typeFilter = StudyContentType.fromRouteArg(entry.arguments?.getString(RushRoutes.ARG_TYPE))
+                    val filterStr = entry.arguments?.getString("filter") ?: "ALL"
+                    val filterSet = if (filterStr == "ALL") {
+                        emptySet()
+                    } else {
+                        filterStr.split(",")
+                            .mapNotNull { token -> runCatching { CramDifficulty.valueOf(token.trim()) }.getOrNull() }
+                            .toSet()
+                    }
+                    val queue by produceState<List<CardEntity>?>(initialValue = null, key1 = deckId, key2 = filterStr) {
+                        value = vm.loadCombinedCramQueue(deckId, filterSet, typeFilter)
+                    }
+                    if (queue == null) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                            CircularProgressIndicator()
+                        }
+                    } else {
+                        val imagesByCard by produceState<Map<String, List<com.rush.flashcards.data.local.entity.CardImageEntity>>>(
+                            initialValue = emptyMap(),
+                            key1 = queue
+                        ) {
+                            value = vm.loadImagesForCards(queue!!)
+                        }
+                        ReviewerScreen(
+                            cards = queue!!,
+                            mode = StudyMode.CRAM,
+                            imagesByCard = imagesByCard,
+                            imageFileProvider = vm::getImageFile,
+                            previewProvider = vm::previewIntervals,
+                            timerEnabled = timerEnabled,
+                            timerDurationSec = timerDurationSec,
+                            onToggleTimer = vm::setTimerEnabled,
+                            onSelectTimerDuration = vm::setTimerDurationSec,
+                            onRecordReview = vm::recordReview,
+                            onRecordCramPractice = { c -> vm.recordCramPractice(c.id) },
+                                onFinish = { navController.popBackStack() }
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (showQuickJumpSheet && activeMoveSession != null) {
+        QuickJumpDeckSheet(
+            searchIndex = destinationSearchIndex,
+            blockedDeckIds = blockedDeckIdsInMove,
+            onJumpToHome = {
+                navController.popBackStack(RushRoutes.HOME, inclusive = false)
+                if (navController.currentDestination?.route != RushRoutes.HOME) {
+                    navController.navigate(RushRoutes.HOME) { launchSingleTop = true }
+                }
+            },
+            onJumpToDeck = { targetDeckId ->
+                navController.navigate(RushRoutes.deckDetail(targetDeckId)) {
+                    launchSingleTop = true
+                }
+            },
+            onDismiss = { showQuickJumpSheet = false }
+        )
+    }
+
+    if (showSyncStatusDialog) {
+        val lastSyncText = driveStatus.lastSyncedAt?.let {
+            DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(it))
+        } ?: "Never"
+        val lastBackupText = driveStatus.lastSuccessfulBackupAt?.let {
+            DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(it))
+        } ?: "Never"
+        AlertDialog(
+            onDismissRequest = { showSyncStatusDialog = false },
+            title = { Text("Sync Status: ${driveStatus.syncState.label}") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(driveStatus.statusText, style = MaterialTheme.typography.bodyMedium)
+                    Text("Last Google Drive sync: $lastSyncText", style = MaterialTheme.typography.bodySmall)
+                    Text("Last dated backup: $lastBackupText", style = MaterialTheme.typography.bodySmall)
+                    if (!driveStatus.isConnected) {
+                        Text(
+                            "Changes are safely stored locally. Connect a Google Drive folder in Settings to enable automatic cloud sync.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    driveStatus.lastSyncError?.let { err ->
+                        Text(err, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            },
+            confirmButton = {
+                if (driveStatus.isConnected) {
+                    TextButton(
+                        onClick = {
+                            vm.backupToGoogleDriveNow()
+                            showSyncStatusDialog = false
+                        },
+                        enabled = !driveStatus.isSyncing && !driveStatus.isRestoring
+                    ) { Text("Backup Now") }
+                } else {
+                    TextButton(
+                        onClick = {
+                            showSyncStatusDialog = false
+                            navController.navigate(RushRoutes.SETTINGS) { launchSingleTop = true }
+                        }
+                    ) { Text("Settings") }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSyncStatusDialog = false }) { Text("Close") }
+            }
+        )
+    }
+}
+
+@Composable
+private fun SyncStatusTopBarButton(
+    syncState: SyncState,
+    onClick: () -> Unit
+) {
+    val infiniteTransition = rememberInfiniteTransition(label = "sync_spin")
+    val angle by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1000, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "sync_angle"
+    )
+    val (icon, tint) = when (syncState) {
+        SyncState.SAVED -> Icons.Filled.CloudQueue to MaterialTheme.colorScheme.onSurfaceVariant
+        SyncState.SYNCING -> Icons.Filled.Sync to MaterialTheme.colorScheme.primary
+        SyncState.SYNCED -> Icons.Filled.CloudDone to MaterialTheme.colorScheme.primary
+        SyncState.PENDING -> Icons.Filled.CloudOff to MaterialTheme.colorScheme.tertiary
+        SyncState.ERROR -> Icons.Filled.ErrorOutline to MaterialTheme.colorScheme.error
+    }
+    IconButton(onClick = onClick) {
+        Icon(
+            imageVector = icon,
+            contentDescription = "Sync status: ${syncState.label}",
+            tint = tint,
+            modifier = if (syncState == SyncState.SYNCING) Modifier.rotate(angle) else Modifier
+        )
+    }
+
+}
