@@ -32,7 +32,9 @@ data class ApkjPayload(
     val cards: List<CardEntity> = emptyList(),
     val cardImages: List<CardImageEntity> = emptyList(),
     val reviewHistory: List<ReviewHistoryEntity> = emptyList(),
-    val settings: List<AppSettingsEntity> = emptyList()
+    val settings: List<AppSettingsEntity> = emptyList(),
+    val diagnosticAssessments: List<DiagnosticAssessmentEntity> = emptyList(),
+    val diagnosticQuestionResults: List<DiagnosticQuestionResultEntity> = emptyList()
 )
 
 data class ApkjInspectResult(

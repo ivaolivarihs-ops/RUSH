@@ -19,8 +19,17 @@ object RushRoutes {
     const val REVIEWER = "review/{deckId}?cardType={cardType}"
     const val REVIEW_MAIN_DECK = "review_main/{deckId}?cardType={cardType}"
     const val REVIEW_CRAM = "review_cram/{deckId}/{filter}?cardType={cardType}"
+    const val DIAGNOSTIC_INTRO = "diagnostic_intro"
+    const val DIAGNOSTIC_SESSION = "diagnostic_session/{assessmentId}"
+    const val DIAGNOSTIC_RESULTS = "diagnostic_results?assessmentId={assessmentId}"
 
     fun deckDetail(deckId: String) = "deck/$deckId"
+
+    fun diagnosticSession(assessmentId: String) = "diagnostic_session/$assessmentId"
+
+    fun diagnosticResults(assessmentId: String? = null): String =
+        if (!assessmentId.isNullOrBlank()) "diagnostic_results?assessmentId=$assessmentId"
+        else "diagnostic_results"
 
     fun reviewer(deckId: String, cardFilter: StudyCardFilter? = null): String =
         if (cardFilter != null) "review/$deckId?cardType=${cardFilter.name}" else "review/$deckId"

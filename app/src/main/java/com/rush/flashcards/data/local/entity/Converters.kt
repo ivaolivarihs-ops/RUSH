@@ -19,6 +19,18 @@ enum class StudyCardFilter(val label: String) {
     MCQ("MCQ")
 }
 
+enum class DiagnosticAssessmentStatus {
+    IN_PROGRESS,
+    COMPLETED,
+    ABANDONED
+}
+
+enum class DiagnosticClassification(val label: String) {
+    DIFFICULT("Difficult"),
+    MODERATE("Moderate"),
+    NEVER_TAKEN("Never Taken")
+}
+
 class Converters {
     @TypeConverter fun fromDeckSourceType(v: DeckSourceType): String = v.name
     @TypeConverter fun toDeckSourceType(v: String): DeckSourceType =
@@ -46,4 +58,18 @@ class Converters {
     @TypeConverter
     fun toActivityType(value: String): ActivityType =
         runCatching { ActivityType.valueOf(value) }.getOrDefault(ActivityType.CARD_ADDED)
+
+    @TypeConverter
+    fun fromDiagnosticAssessmentStatus(v: DiagnosticAssessmentStatus): String = v.name
+
+    @TypeConverter
+    fun toDiagnosticAssessmentStatus(v: String): DiagnosticAssessmentStatus =
+        runCatching { DiagnosticAssessmentStatus.valueOf(v) }.getOrDefault(DiagnosticAssessmentStatus.IN_PROGRESS)
+
+    @TypeConverter
+    fun fromDiagnosticClassification(v: DiagnosticClassification): String = v.name
+
+    @TypeConverter
+    fun toDiagnosticClassification(v: String): DiagnosticClassification =
+        runCatching { DiagnosticClassification.valueOf(v) }.getOrDefault(DiagnosticClassification.MODERATE)
 }

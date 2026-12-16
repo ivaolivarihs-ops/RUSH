@@ -122,7 +122,9 @@ class ApkjBackupManager(
             cards = scopedCards,
             cardImages = fullPayload.cardImages.filter { it.cardId in scopedCardIds },
             reviewHistory = fullPayload.reviewHistory.filter { it.deckId in deckIdSet },
-            settings = emptyList()
+            settings = emptyList(),
+            diagnosticAssessments = emptyList(),
+            diagnosticQuestionResults = emptyList()
         )
     }
 

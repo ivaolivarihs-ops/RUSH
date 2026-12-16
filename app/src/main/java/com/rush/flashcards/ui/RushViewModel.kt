@@ -129,6 +129,15 @@ private data class PendingQuizletSetImport(
 
 private enum class QuizletReviewContext { SINGLE, BULK, FOLDER }
 
+data class DiagnosticActiveSessionState(
+    val assessment: DiagnosticAssessmentEntity? = null,
+    val results: List<DiagnosticQuestionResultEntity> = emptyList(),
+    val activeQuestion: DiagnosticQuestionResultEntity? = null,
+    val imagesByCard: Map<String, List<CardImageEntity>> = emptyMap(),
+    val isLoading: Boolean = false,
+    val isSubmitting: Boolean = false
+)
+
 class RushViewModel(application: Application) : AndroidViewModel(application) {
     private val repo = (application as RushApplication).repository
     private val driveCoordinator = (application as RushApplication).driveBackupCoordinator
@@ -351,6 +360,25 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     private val staleDeckIds = mutableSetOf<String>()
     private val _activeDeckCards = MutableStateFlow(DeckCardsPagingState(deckId = ""))
     val activeDeckCards: StateFlow<DeckCardsPagingState> = _activeDeckCards.asStateFlow()
+
+    // --- Smart Weekly Diagnostic Assessment State ---
+    val homeDiagnosticState: StateFlow<HomeDiagnosticState> = repo.observeHomeDiagnosticState()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), HomeDiagnosticState())
+
+    val completedDiagnostics: StateFlow<List<DiagnosticAssessmentEntity>> = repo.observeCompletedDiagnostics()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _diagnosticPoolPreview = MutableStateFlow<DiagnosticPoolPreview?>(null)
+    val diagnosticPoolPreview: StateFlow<DiagnosticPoolPreview?> = _diagnosticPoolPreview.asStateFlow()
+
+    private val _activeDiagnosticSession = MutableStateFlow(DiagnosticActiveSessionState())
+    val activeDiagnosticSession: StateFlow<DiagnosticActiveSessionState> = _activeDiagnosticSession.asStateFlow()
+
+    private val _diagnosticResultsReport = MutableStateFlow<DiagnosticResultsReport?>(null)
+    val diagnosticResultsReport: StateFlow<DiagnosticResultsReport?> = _diagnosticResultsReport.asStateFlow()
+
+    private val _isLoadingDiagnosticResults = MutableStateFlow(false)
+    val isLoadingDiagnosticResults: StateFlow<Boolean> = _isLoadingDiagnosticResults.asStateFlow()
 
     init {
         val prevMutated = repo.onDataMutated
@@ -2028,6 +2056,180 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     fun updateSchedulingSettings(updated: SchedulingSettings) { _schedulingSettings.value = updated }
     fun buildQueue(cards: List<CardEntity>): List<CardEntity> = DeckOrganizer.buildStudyQueue(cards)
     fun nextDueTimestamp(cards: List<CardEntity>): Long? = DeckOrganizer.nextDueTimestamp(cards)
+
+    // --- Smart Weekly Diagnostic Assessment Actions ---
+
+    fun refreshDiagnosticPoolPreview() {
+        viewModelScope.launch {
+            _diagnosticPoolPreview.value = repo.getDiagnosticPoolPreview()
+        }
+    }
+
+    fun startOrResumeDiagnostic(
+        onStarted: (String) -> Unit,
+        onEmpty: () -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            _activeDiagnosticSession.update { it.copy(isLoading = true, isSubmitting = false) }
+            val started = repo.startOrResumeDiagnosticAssessment()
+            if (started == null) {
+                _activeDiagnosticSession.value = DiagnosticActiveSessionState()
+                _statusMessage.value = "Add at least one Multiple Choice card to run a diagnostic."
+                onEmpty()
+                return@launch
+            }
+            val (assessment, results) = started
+            val synced = DiagnosticEngine.syncSessionClock(assessment, results, System.currentTimeMillis())
+            val images = withContext(Dispatchers.IO) {
+                repo.getImagesForCardIds(synced.updatedResults.map { it.cardId })
+            }
+            _activeDiagnosticSession.value = DiagnosticActiveSessionState(
+                assessment = synced.updatedAssessment,
+                results = synced.updatedResults,
+                activeQuestion = synced.activeQuestion,
+                imagesByCard = images,
+                isLoading = false,
+                isSubmitting = false
+            )
+            onStarted(synced.updatedAssessment.id)
+        }
+    }
+
+    fun loadDiagnosticSession(assessmentId: String, onCompleted: (String) -> Unit = {}) {
+        viewModelScope.launch {
+            _activeDiagnosticSession.update { it.copy(isLoading = true) }
+            val synced = repo.syncDiagnosticSessionClock(assessmentId, System.currentTimeMillis())
+            if (synced == null) {
+                _activeDiagnosticSession.value = DiagnosticActiveSessionState()
+                return@launch
+            }
+            val images = withContext(Dispatchers.IO) {
+                repo.getImagesForCardIds(synced.updatedResults.map { it.cardId })
+            }
+            _activeDiagnosticSession.value = DiagnosticActiveSessionState(
+                assessment = synced.updatedAssessment,
+                results = synced.updatedResults,
+                activeQuestion = synced.activeQuestion,
+                imagesByCard = images,
+                isLoading = false,
+                isSubmitting = false
+            )
+            if (synced.updatedAssessment.status == DiagnosticAssessmentStatus.COMPLETED) {
+                _diagnosticResultsReport.value = repo.loadDiagnosticResultsReport(synced.updatedAssessment.id)
+                onCompleted(synced.updatedAssessment.id)
+            }
+        }
+    }
+
+    fun syncDiagnosticSessionClock(assessmentId: String, onCompleted: (String) -> Unit = {}) {
+        viewModelScope.launch {
+            val synced = repo.syncDiagnosticSessionClock(assessmentId, System.currentTimeMillis()) ?: return@launch
+            _activeDiagnosticSession.update { state ->
+                if (state.assessment?.id == assessmentId) {
+                    state.copy(
+                        assessment = synced.updatedAssessment,
+                        results = synced.updatedResults,
+                        activeQuestion = synced.activeQuestion,
+                        isLoading = false
+                    )
+                } else state
+            }
+            if (synced.updatedAssessment.status == DiagnosticAssessmentStatus.COMPLETED) {
+                _diagnosticResultsReport.value = repo.loadDiagnosticResultsReport(synced.updatedAssessment.id)
+                onCompleted(synced.updatedAssessment.id)
+            }
+        }
+    }
+
+    fun submitDiagnosticAnswer(
+        assessmentId: String,
+        questionResultId: String,
+        selectedChoiceLabel: String,
+        onCompleted: (String) -> Unit
+    ) {
+        val curState = _activeDiagnosticSession.value
+        if (curState.isSubmitting) return
+        val currentTarget = curState.results.firstOrNull { it.id == questionResultId }
+        if (currentTarget != null && (currentTarget.selectedAnswer != null || currentTarget.isUnanswered)) {
+            return
+        }
+        _activeDiagnosticSession.update { it.copy(isSubmitting = true) }
+        viewModelScope.launch {
+            try {
+                val synced = repo.submitDiagnosticAnswer(
+                    assessmentId = assessmentId,
+                    questionResultId = questionResultId,
+                    selectedChoiceLabel = selectedChoiceLabel,
+                    nowMs = System.currentTimeMillis()
+                ) ?: return@launch
+                _activeDiagnosticSession.update { state ->
+                    state.copy(
+                        assessment = synced.updatedAssessment,
+                        results = synced.updatedResults,
+                        activeQuestion = synced.activeQuestion,
+                        isSubmitting = false
+                    )
+                }
+                if (synced.updatedAssessment.status == DiagnosticAssessmentStatus.COMPLETED) {
+                    _diagnosticResultsReport.value = repo.loadDiagnosticResultsReport(synced.updatedAssessment.id)
+                    onCompleted(synced.updatedAssessment.id)
+                }
+            } finally {
+                _activeDiagnosticSession.update { it.copy(isSubmitting = false) }
+            }
+        }
+    }
+
+    fun expireDiagnosticQuestion(
+        assessmentId: String,
+        questionResultId: String,
+        onCompleted: (String) -> Unit
+    ) {
+        val curState = _activeDiagnosticSession.value
+        if (curState.isSubmitting) return
+        _activeDiagnosticSession.update { it.copy(isSubmitting = true) }
+        viewModelScope.launch {
+            try {
+                val synced = repo.expireDiagnosticQuestion(
+                    assessmentId = assessmentId,
+                    questionResultId = questionResultId,
+                    nowMs = System.currentTimeMillis()
+                ) ?: return@launch
+                _activeDiagnosticSession.update { state ->
+                    state.copy(
+                        assessment = synced.updatedAssessment,
+                        results = synced.updatedResults,
+                        activeQuestion = synced.activeQuestion,
+                        isSubmitting = false
+                    )
+                }
+                if (synced.updatedAssessment.status == DiagnosticAssessmentStatus.COMPLETED) {
+                    _diagnosticResultsReport.value = repo.loadDiagnosticResultsReport(synced.updatedAssessment.id)
+                    onCompleted(synced.updatedAssessment.id)
+                }
+            } finally {
+                _activeDiagnosticSession.update { it.copy(isSubmitting = false) }
+            }
+        }
+    }
+
+    fun loadDiagnosticResults(assessmentId: String? = null) {
+        viewModelScope.launch {
+            _isLoadingDiagnosticResults.value = true
+            try {
+                _diagnosticResultsReport.value = repo.loadDiagnosticResultsReport(assessmentId)
+            } finally {
+                _isLoadingDiagnosticResults.value = false
+            }
+        }
+    }
+
+    fun assignCategoryFromDiagnostic(assessmentId: String, cardId: String, categoryId: String) {
+        viewModelScope.launch {
+            _diagnosticResultsReport.value = repo.assignCategoryFromDiagnostic(assessmentId, cardId, categoryId)
+            _statusMessage.value = "Category assigned to question"
+        }
+    }
 
     private fun queryDisplayName(uri: Uri): String? {
         return runCatching {

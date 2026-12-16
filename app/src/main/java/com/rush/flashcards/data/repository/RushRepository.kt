@@ -94,6 +94,7 @@ class RushRepository(
     private val historyDao = db.reviewHistoryDao()
     private val settingsDao = db.settingsDao()
     private val activityLogDao = db.activityLogDao()
+    private val diagnosticDao = db.diagnosticDao()
 
     @Volatile
     var onDataMutated: (() -> Unit)? = null
@@ -1863,7 +1864,9 @@ class RushRepository(
             cards = cardDao.getAllOnce(),
             cardImages = cardImageDao.getAllOnce(),
             reviewHistory = historyDao.getAllOnce(),
-            settings = settingsDao.getAllOnce()
+            settings = settingsDao.getAllOnce(),
+            diagnosticAssessments = diagnosticDao.getAllAssessmentsOnce(),
+            diagnosticQuestionResults = diagnosticDao.getAllQuestionResultsOnce()
         )
         return backupManager.writeArchive(payload, ExportScope.FULL, outputStream, imageStorage)
     }
@@ -1925,6 +1928,14 @@ class RushRepository(
                 settingsDao.insertIgnore(scoped.settings)
             }
 
+            if (selectedDeckIds == null && scoped.diagnosticAssessments.isNotEmpty()) {
+                mergeDiagnosticBackupInTransaction(
+                    incomingAssessments = scoped.diagnosticAssessments,
+                    incomingResults = scoped.diagnosticQuestionResults,
+                    incomingSettings = scoped.settings
+                )
+            }
+
             ApkjRestoreSummary(
                 decksAdded = newDecks.size,
                 decksSkippedDuplicate = skippedDecks,
@@ -1973,6 +1984,8 @@ class RushRepository(
         val reviewHistory = historyDao.getAllOnce()
         val settings = settingsDao.getAllOnce().filterNot { it.key.startsWith("gdrive_") }
         val activityLogs = activityLogDao.getAllOnce()
+        val diagnosticAssessments = diagnosticDao.getAllAssessmentsOnce()
+        val diagnosticQuestionResults = diagnosticDao.getAllQuestionResultsOnce()
 
         val payload = RushSyncPayload(
             categories = categories,
@@ -1981,7 +1994,9 @@ class RushRepository(
             cardImages = cardImages,
             reviewHistory = reviewHistory,
             settings = settings,
-            activityLogs = activityLogs
+            activityLogs = activityLogs,
+            diagnosticAssessments = diagnosticAssessments,
+            diagnosticQuestionResults = diagnosticQuestionResults
         )
         val payloadSha = RushSyncMetadata.computePayloadSha256(payload)
         val embeddedMeta = RushSyncMetadata(
@@ -2119,6 +2134,15 @@ class RushRepository(
                 if (payload.activityLogs.isNotEmpty()) {
                     payload.activityLogs.chunked(500).forEach { activityLogDao.upsertAll(it) }
                 }
+                diagnosticDao.deleteAllQuestionResults()
+                diagnosticDao.deleteAllAssessments()
+                if (payload.diagnosticAssessments.isNotEmpty()) {
+                    payload.diagnosticAssessments.chunked(500).forEach { diagnosticDao.upsertAssessments(it) }
+                }
+                if (payload.diagnosticQuestionResults.isNotEmpty()) {
+                    payload.diagnosticQuestionResults.chunked(500).forEach { diagnosticDao.upsertQuestionResults(it) }
+                }
+                reconcileDiagnosticLastCompletedAtSetting(userSettings)
 
                 ApkjRestoreSummary(
                     decksAdded = payload.decks.size,
@@ -2133,7 +2157,7 @@ class RushRepository(
                 val existingCards = cardDao.getAllOnce().associateBy { it.id }
                 val existingHistoryIds = historyDao.getAllOnce().map { it.id }.toSet()
 
-                val newCats = payload.categories.filter { it.id !in existingCats }
+                val newCats = payload.categories.filter { it.id !in existingCatIds(existingCats) }
                 categoryDao.insertIgnore(payload.categories)
 
                 val decksToInsert = payload.decks.filter { it.id !in existingDecks }
@@ -2163,6 +2187,11 @@ class RushRepository(
                 if (payload.activityLogs.isNotEmpty()) {
                     payload.activityLogs.chunked(500).forEach { activityLogDao.insertIgnore(it) }
                 }
+                mergeDiagnosticBackupInTransaction(
+                    incomingAssessments = payload.diagnosticAssessments,
+                    incomingResults = payload.diagnosticQuestionResults,
+                    incomingSettings = userSettings
+                )
 
                 ApkjRestoreSummary(
                     decksAdded = decksToInsert.size,
@@ -2176,6 +2205,8 @@ class RushRepository(
         return summary
     }
 
+    private fun existingCatIds(ids: Set<String>): Set<String> = ids
+
     suspend fun exportAllToApkjFile(targetFile: File): ApkjManifest {
         val tempFile = File(targetFile.parentFile ?: cacheDir, "${targetFile.name}.tmp")
         val payload = ApkjPayload(
@@ -2184,7 +2215,9 @@ class RushRepository(
             cards = cardDao.getAllOnce(),
             cardImages = cardImageDao.getAllOnce(),
             reviewHistory = historyDao.getAllOnce(),
-            settings = settingsDao.getAllOnce().filterNot { it.key.startsWith("gdrive_") }
+            settings = settingsDao.getAllOnce().filterNot { it.key.startsWith("gdrive_") },
+            diagnosticAssessments = diagnosticDao.getAllAssessmentsOnce(),
+            diagnosticQuestionResults = diagnosticDao.getAllQuestionResultsOnce()
         )
         val manifest = FileOutputStream(tempFile).use { fos ->
             backupManager.writeArchive(payload, ExportScope.FULL, fos, imageStorage)
@@ -2321,8 +2354,63 @@ class RushRepository(
                 newHistory.chunked(500).forEach { historyDao.insertIgnore(it) }
 
                 if (userSettings.isNotEmpty()) {
+                    settingsDao.upsertAll(userSettings)
+                }
+                diagnosticDao.deleteAllQuestionResults()
+                diagnosticDao.deleteAllAssessments()
+                if (payload.diagnosticAssessments.isNotEmpty()) {
+                    payload.diagnosticAssessments.chunked(500).forEach { diagnosticDao.upsertAssessments(it) }
+                }
+                if (payload.diagnosticQuestionResults.isNotEmpty()) {
+                    payload.diagnosticQuestionResults.chunked(500).forEach { diagnosticDao.upsertQuestionResults(it) }
+                }
+                reconcileDiagnosticLastCompletedAtSetting(userSettings)
+
+                ApkjRestoreSummary(
+                    decksAdded = payload.decks.size,
+                    decksSkippedDuplicate = 0,
+                    cardsAdded = payload.cards.size,
+                    historyEntriesRestored = payload.reviewHistory.size,
+                    categoriesAdded = payload.categories.size
+                )
+            } else {
+                val existingCats = categoryDao.getAllOnce().map { it.id }.toSet()
+                val existingDecks = deckDao.getAllOnce().associateBy { it.id }
+                val existingCards = cardDao.getAllOnce().associateBy { it.id }
+                val existingHistoryIds = historyDao.getAllOnce().map { it.id }.toSet()
+
+                val newCats = payload.categories.filter { it.id !in existingCats }
+                categoryDao.insertIgnore(payload.categories)
+
+                val decksToInsert = payload.decks.filter { it.id !in existingDecks }
+                val decksToUpdate = payload.decks.filter { incoming ->
+                    val cur = existingDecks[incoming.id]
+                    cur != null && incoming.updatedAt > cur.updatedAt
+                }
+                if (decksToInsert.isNotEmpty()) deckDao.insertIgnore(decksToInsert)
+                if (decksToUpdate.isNotEmpty()) deckDao.upsertAll(decksToUpdate)
+
+                val cardsToInsert = payload.cards.filter { it.id !in existingCards }
+                val cardsToUpdate = payload.cards.filter { incoming ->
+                    val cur = existingCards[incoming.id]
+                    cur != null && incoming.updatedAt > cur.updatedAt
+                }
+                cardsToInsert.chunked(500).forEach { cardDao.insertIgnore(it) }
+                cardsToUpdate.chunked(500).forEach { cardDao.upsertAll(it) }
+
+                payload.cardImages.chunked(500).forEach { cardImageDao.insertIgnore(it) }
+
+                val newHistory = payload.reviewHistory.filter { it.id !in existingHistoryIds }
+                newHistory.chunked(500).forEach { historyDao.insertIgnore(it) }
+
+                if (userSettings.isNotEmpty()) {
                     settingsDao.insertIgnore(userSettings)
                 }
+                mergeDiagnosticBackupInTransaction(
+                    incomingAssessments = payload.diagnosticAssessments,
+                    incomingResults = payload.diagnosticQuestionResults,
+                    incomingSettings = userSettings
+                )
 
                 ApkjRestoreSummary(
                     decksAdded = decksToInsert.size,
@@ -2332,6 +2420,363 @@ class RushRepository(
                     categoriesAdded = newCats.size
                 )
             }
+        }
+    }
+
+    // --- Smart Weekly Diagnostic Assessment ---
+
+    fun observeHomeDiagnosticState(): Flow<HomeDiagnosticState> = combine(
+        diagnosticDao.observeCompletedAssessments(),
+        diagnosticDao.observeInProgressAssessment(),
+        settingsDao.observeAll(),
+        cardDao.observeStatProjections()
+    ) { completed, inProgress, settings, projections ->
+        val inProgressResults = if (inProgress != null) {
+            diagnosticDao.getQuestionResultsForAssessmentOnce(inProgress.id)
+        } else {
+            emptyList()
+        }
+        val persistedLastCompletedAt = settings
+            .firstOrNull { it.key == DiagnosticEngine.SETTINGS_LAST_COMPLETED_KEY }
+            ?.value
+            ?.toLongOrNull()
+        val nowMs = System.currentTimeMillis()
+        val eligibleMcqApprox = projections.count {
+            it.cardType == CardType.MULTIPLE_CHOICE && it.cramDifficulty != CramDifficulty.EASY
+        }
+        DiagnosticEngine.buildHomeDiagnosticState(
+            completedAssessments = completed,
+            inProgressAssessment = inProgress,
+            inProgressResults = inProgressResults,
+            persistedLastCompletedAt = persistedLastCompletedAt,
+            eligibleMcqCount = eligibleMcqApprox,
+            nowMs = nowMs
+        )
+    }.flowOn(Dispatchers.IO)
+
+    fun observeCompletedDiagnostics(): Flow<List<DiagnosticAssessmentEntity>> =
+        diagnosticDao.observeCompletedAssessments()
+
+    fun observeInProgressDiagnostic(): Flow<DiagnosticAssessmentEntity?> =
+        diagnosticDao.observeInProgressAssessment()
+
+    fun observeDiagnosticQuestionResults(assessmentId: String): Flow<List<DiagnosticQuestionResultEntity>> =
+        diagnosticDao.observeQuestionResultsForAssessment(assessmentId)
+
+    suspend fun getDiagnosticPoolPreview(): DiagnosticPoolPreview = withContext(Dispatchers.Default) {
+        val cards = cardDao.getAllOnce()
+        val decks = deckDao.getAllOnce()
+        val categories = categoryDao.getAllOnce()
+        val pastAssessments = diagnosticDao.getCompletedAssessmentsOnce()
+        val pastResults = diagnosticDao.getCompletedQuestionResultsOnce()
+        DiagnosticEngine.buildPoolPreview(
+            cards = cards,
+            decks = decks,
+            categories = categories,
+            pastCompletedAssessments = pastAssessments,
+            pastCompletedResults = pastResults
+        )
+    }
+
+    suspend fun startOrResumeDiagnosticAssessment(
+        nowMs: Long = System.currentTimeMillis()
+    ): Pair<DiagnosticAssessmentEntity, List<DiagnosticQuestionResultEntity>>? = withContext(Dispatchers.IO) {
+        val existing = diagnosticDao.getInProgressAssessmentOnce()
+        if (existing != null) {
+            val existingResults = diagnosticDao.getQuestionResultsForAssessmentOnce(existing.id)
+            if (existingResults.isNotEmpty()) {
+                val synced = DiagnosticEngine.syncSessionClock(existing, existingResults, nowMs)
+                db.withTransaction {
+                    diagnosticDao.upsertAssessment(synced.updatedAssessment)
+                    diagnosticDao.upsertQuestionResults(synced.updatedResults)
+                    if (synced.newlyCompleted) {
+                        persistDiagnosticCompletedTimestamp(synced.updatedAssessment.completedAt ?: nowMs)
+                    }
+                }
+                if (!synced.newlyCompleted) {
+                    return@withContext synced.updatedAssessment to synced.updatedResults
+                }
+            } else {
+                diagnosticDao.upsertAssessment(
+                    existing.copy(status = DiagnosticAssessmentStatus.ABANDONED, updatedAt = nowMs)
+                )
+            }
+        }
+
+        val cards = cardDao.getAllOnce()
+        val decks = deckDao.getAllOnce()
+        val categories = categoryDao.getAllOnce()
+        val pastAssessments = diagnosticDao.getCompletedAssessmentsOnce()
+        val pastResults = diagnosticDao.getCompletedQuestionResultsOnce()
+
+        val (candidates, _) = DiagnosticEngine.buildEligibleCandidates(
+            cards = cards,
+            decks = decks,
+            categories = categories,
+            pastCompletedAssessments = pastAssessments,
+            pastCompletedResults = pastResults
+        )
+        val selected = DiagnosticEngine.selectDiagnosticQuestions(
+            candidates = candidates,
+            pastCompletedAssessments = pastAssessments,
+            pastCompletedResults = pastResults,
+            targetTotal = DiagnosticEngine.TARGET_TOTAL_QUESTIONS
+        )
+        if (selected.isEmpty()) return@withContext null
+
+        val assessmentId = UUID.randomUUID().toString()
+        val (assessment, results) = DiagnosticEngine.createAssessmentAndResults(
+            assessmentId = assessmentId,
+            selected = selected,
+            nowMs = nowMs
+        ) { UUID.randomUUID().toString() }
+
+        db.withTransaction {
+            diagnosticDao.upsertAssessment(assessment)
+            diagnosticDao.upsertQuestionResults(results)
+        }
+        assessment to results
+    }
+
+    suspend fun syncDiagnosticSessionClock(
+        assessmentId: String,
+        nowMs: Long = System.currentTimeMillis()
+    ): DiagnosticClockSyncResult? = withContext(Dispatchers.IO) {
+        val assessment = diagnosticDao.getAssessmentById(assessmentId) ?: return@withContext null
+        val results = diagnosticDao.getQuestionResultsForAssessmentOnce(assessmentId)
+        val synced = DiagnosticEngine.syncSessionClock(assessment, results, nowMs)
+        if (synced.updatedAssessment != assessment || synced.updatedResults != results) {
+            db.withTransaction {
+                diagnosticDao.upsertAssessment(synced.updatedAssessment)
+                diagnosticDao.upsertQuestionResults(synced.updatedResults)
+                if (synced.newlyCompleted) {
+                    persistDiagnosticCompletedTimestamp(synced.updatedAssessment.completedAt ?: nowMs)
+                }
+            }
+            if (synced.newlyCompleted) {
+                notifyMutated()
+            }
+        }
+        synced
+    }
+
+    suspend fun submitDiagnosticAnswer(
+        assessmentId: String,
+        questionResultId: String,
+        selectedChoiceLabel: String,
+        nowMs: Long = System.currentTimeMillis()
+    ): DiagnosticClockSyncResult? = withContext(Dispatchers.IO) {
+        var didComplete = false
+        val syncResult = db.withTransaction {
+            val assessment = diagnosticDao.getAssessmentById(assessmentId) ?: return@withTransaction null
+            val results = diagnosticDao.getQuestionResultsForAssessmentOnce(assessmentId)
+            val preSynced = DiagnosticEngine.syncSessionClock(assessment, results, nowMs)
+            val currentList = preSynced.updatedResults.toMutableList()
+            val targetIdx = currentList.indexOfFirst { it.id == questionResultId }
+            if (targetIdx >= 0) {
+                val target = currentList[targetIdx]
+                // Duplicate submission and expired-question late-input guard
+                if (target.selectedAnswer == null && !target.isUnanswered) {
+                    val deadline = target.questionDeadlineAt
+                    if (deadline == null || nowMs < deadline) {
+                        val choices = DiagnosticEngine.decodeChoices(target.choicesJsonSnapshot)
+                        val correct = DiagnosticEngine.isChoiceCorrect(
+                            selectedLabel = selectedChoiceLabel,
+                            correctAnswerSnapshot = target.correctAnswerSnapshot,
+                            choices = choices
+                        )
+                        val startedAt = target.questionStartedAt ?: nowMs
+                        val elapsed = (nowMs - startedAt).coerceIn(0L, DiagnosticEngine.QUESTION_DURATION_MS)
+                        currentList[targetIdx] = target.copy(
+                            selectedAnswer = selectedChoiceLabel.trim().uppercase(),
+                            isCorrect = correct,
+                            isUnanswered = false,
+                            responseTimeMs = elapsed,
+                            answeredAt = nowMs
+                        )
+                    } else {
+                        val startedAt = target.questionStartedAt ?: (deadline - DiagnosticEngine.QUESTION_DURATION_MS)
+                        currentList[targetIdx] = target.copy(
+                            selectedAnswer = null,
+                            isCorrect = false,
+                            isUnanswered = true,
+                            responseTimeMs = (deadline - startedAt).coerceIn(0L, DiagnosticEngine.QUESTION_DURATION_MS),
+                            answeredAt = deadline
+                        )
+                    }
+                }
+            }
+
+            val postSync = DiagnosticEngine.syncSessionClock(
+                preSynced.updatedAssessment,
+                currentList,
+                nowMs
+            )
+            diagnosticDao.upsertAssessment(postSync.updatedAssessment)
+            diagnosticDao.upsertQuestionResults(postSync.updatedResults)
+            if (postSync.newlyCompleted ||
+                (postSync.updatedAssessment.status == DiagnosticAssessmentStatus.COMPLETED && preSynced.updatedAssessment.status != DiagnosticAssessmentStatus.COMPLETED)
+            ) {
+                persistDiagnosticCompletedTimestamp(postSync.updatedAssessment.completedAt ?: nowMs)
+                didComplete = true
+            }
+            postSync
+        }
+        if (didComplete) {
+            notifyMutated()
+        }
+        syncResult
+    }
+
+    suspend fun expireDiagnosticQuestion(
+        assessmentId: String,
+        questionResultId: String,
+        nowMs: Long = System.currentTimeMillis()
+    ): DiagnosticClockSyncResult? = withContext(Dispatchers.IO) {
+        var didComplete = false
+        val syncResult = db.withTransaction {
+            val assessment = diagnosticDao.getAssessmentById(assessmentId) ?: return@withTransaction null
+            val results = diagnosticDao.getQuestionResultsForAssessmentOnce(assessmentId).toMutableList()
+            val targetIdx = results.indexOfFirst { it.id == questionResultId }
+            if (targetIdx >= 0) {
+                val target = results[targetIdx]
+                if (target.selectedAnswer == null && !target.isUnanswered) {
+                    val effectiveDeadline = target.questionDeadlineAt ?: nowMs
+                    val startedAt = target.questionStartedAt ?: (effectiveDeadline - DiagnosticEngine.QUESTION_DURATION_MS)
+                    results[targetIdx] = target.copy(
+                        selectedAnswer = null,
+                        isCorrect = false,
+                        isUnanswered = true,
+                        responseTimeMs = (effectiveDeadline - startedAt).coerceIn(0L, DiagnosticEngine.QUESTION_DURATION_MS),
+                        answeredAt = effectiveDeadline
+                    )
+                }
+            }
+            val postSync = DiagnosticEngine.syncSessionClock(assessment, results, nowMs)
+            diagnosticDao.upsertAssessment(postSync.updatedAssessment)
+            diagnosticDao.upsertQuestionResults(postSync.updatedResults)
+            if (postSync.newlyCompleted) {
+                persistDiagnosticCompletedTimestamp(postSync.updatedAssessment.completedAt ?: nowMs)
+                didComplete = true
+            }
+            postSync
+        }
+        if (didComplete) {
+            notifyMutated()
+        }
+        syncResult
+    }
+
+    suspend fun loadDiagnosticResultsReport(assessmentId: String? = null): DiagnosticResultsReport? = withContext(Dispatchers.Default) {
+        val completed = diagnosticDao.getCompletedAssessmentsOnce()
+        val targetAssessment = if (!assessmentId.isNullOrBlank()) {
+            diagnosticDao.getAssessmentById(assessmentId)
+        } else {
+            completed.firstOrNull()
+        } ?: return@withContext null
+
+        val targetResults = diagnosticDao.getQuestionResultsForAssessmentOnce(targetAssessment.id)
+        val allCompletedResults = diagnosticDao.getCompletedQuestionResultsOnce()
+        DiagnosticEngine.buildResultsReport(
+            assessment = targetAssessment,
+            results = targetResults,
+            allCompletedAssessments = completed,
+            allCompletedResults = allCompletedResults
+        )
+    }
+
+    suspend fun assignCategoryFromDiagnostic(
+        assessmentId: String,
+        cardId: String,
+        categoryId: String
+    ): DiagnosticResultsReport? = withContext(Dispatchers.IO) {
+        val category = categoryDao.getById(categoryId) ?: return@withContext loadDiagnosticResultsReport(assessmentId)
+        val now = System.currentTimeMillis()
+        db.withTransaction {
+            cardDao.setCategory(cardId, category.id, now)
+            diagnosticDao.updateQuestionResultCategoryForCard(
+                assessmentId = assessmentId,
+                cardId = cardId,
+                categoryId = category.id,
+                categoryName = category.name
+            )
+            val assessment = diagnosticDao.getAssessmentById(assessmentId)
+            val results = diagnosticDao.getQuestionResultsForAssessmentOnce(assessmentId)
+            if (assessment != null && assessment.status == DiagnosticAssessmentStatus.COMPLETED) {
+                val recomputed = DiagnosticEngine.computeFinalizedAssessment(
+                    assessment = assessment,
+                    results = results,
+                    completedAt = assessment.completedAt ?: now
+                ).copy(updatedAt = now)
+                diagnosticDao.upsertAssessment(recomputed)
+            }
+        }
+        notifyMutated()
+        loadDiagnosticResultsReport(assessmentId)
+    }
+
+    suspend fun abandonInProgressDiagnostic(assessmentId: String) = withContext(Dispatchers.IO) {
+        val existing = diagnosticDao.getAssessmentById(assessmentId) ?: return@withContext
+        if (existing.status == DiagnosticAssessmentStatus.IN_PROGRESS) {
+            diagnosticDao.upsertAssessment(
+                existing.copy(
+                    status = DiagnosticAssessmentStatus.ABANDONED,
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
+            notifyMutated()
+        }
+    }
+
+    private suspend fun persistDiagnosticCompletedTimestamp(completedAt: Long) {
+        val existing = settingsDao.getValue(DiagnosticEngine.SETTINGS_LAST_COMPLETED_KEY)?.toLongOrNull() ?: 0L
+        if (completedAt >= existing) {
+            settingsDao.set(AppSettingsEntity(DiagnosticEngine.SETTINGS_LAST_COMPLETED_KEY, completedAt.toString()))
+        }
+    }
+
+    private suspend fun mergeDiagnosticBackupInTransaction(
+        incomingAssessments: List<DiagnosticAssessmentEntity>,
+        incomingResults: List<DiagnosticQuestionResultEntity>,
+        incomingSettings: List<AppSettingsEntity>
+    ) {
+        if (incomingAssessments.isNotEmpty()) {
+            val existingById = diagnosticDao.getAllAssessmentsOnce().associateBy { it.id }
+            val toInsert = incomingAssessments.filter { it.id !in existingById }
+            val toUpdate = incomingAssessments.filter { incoming ->
+                val cur = existingById[incoming.id]
+                cur != null && incoming.updatedAt > cur.updatedAt
+            }
+            if (toInsert.isNotEmpty()) toInsert.chunked(500).forEach { diagnosticDao.insertIgnoreAssessments(it) }
+            if (toUpdate.isNotEmpty()) toUpdate.chunked(500).forEach { diagnosticDao.upsertAssessments(it) }
+        }
+        if (incomingResults.isNotEmpty()) {
+            val validAssessmentIds = diagnosticDao.getAllAssessmentsOnce().map { it.id }.toSet()
+            val existingResultsById = diagnosticDao.getAllQuestionResultsOnce().associateBy { it.id }
+            val scopedIncoming = incomingResults.filter { it.assessmentId in validAssessmentIds }
+            val toInsert = scopedIncoming.filter { it.id !in existingResultsById }
+            val toUpdate = scopedIncoming.filter { incoming ->
+                val cur = existingResultsById[incoming.id] ?: return@filter false
+                val localResolved = cur.selectedAnswer != null || cur.isUnanswered
+                val incomingResolved = incoming.selectedAnswer != null || incoming.isUnanswered
+                (!localResolved && incomingResolved) ||
+                    ((incoming.answeredAt ?: 0L) > (cur.answeredAt ?: 0L))
+            }
+            if (toInsert.isNotEmpty()) toInsert.chunked(500).forEach { diagnosticDao.insertIgnoreQuestionResults(it) }
+            if (toUpdate.isNotEmpty()) toUpdate.chunked(500).forEach { diagnosticDao.upsertQuestionResults(it) }
+        }
+        reconcileDiagnosticLastCompletedAtSetting(incomingSettings)
+    }
+
+    private suspend fun reconcileDiagnosticLastCompletedAtSetting(incomingSettings: List<AppSettingsEntity>) {
+        val localCompleted = diagnosticDao.getLatestCompletedAtOnce() ?: 0L
+        val localSetting = settingsDao.getValue(DiagnosticEngine.SETTINGS_LAST_COMPLETED_KEY)?.toLongOrNull() ?: 0L
+        val incomingSetting = incomingSettings
+            .firstOrNull { it.key == DiagnosticEngine.SETTINGS_LAST_COMPLETED_KEY }
+            ?.value?.toLongOrNull() ?: 0L
+        val newest = maxOf(localCompleted, localSetting, incomingSetting)
+        if (newest > 0L) {
+            settingsDao.set(AppSettingsEntity(DiagnosticEngine.SETTINGS_LAST_COMPLETED_KEY, newest.toString()))
         }
     }
 }

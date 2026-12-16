@@ -12,6 +12,26 @@ Use the following structure when recording future updates:
 
 ---
 
+## [2026-12-16] — Smart Weekly Diagnostic Assessment, Isolated 60s Timer, Offline Category Classifier & Home Red Due Border
+- **Summary:** Implemented the end-to-end Smart Weekly Diagnostic Assessment reusing existing Multiple Choice flashcards (`CardTypeDetector.resolveEffectiveCardType`). Added Room v10 tables (`diagnostic_assessments`, `diagnostic_question_results`) + `MIGRATION_9_10`, `DiagnosticEngine` (45% Difficult / 30% Moderate / 25% Never Taken adaptive mix with dynamic shortfall redistribution, Easy exclusion, <20 handling, pool rotation, `OfflineCategoryClassifier` keyword matcher without duplicate categories, `MIN_CATEGORY_SAMPLE = 3` category performance scoring separated from uncategorized misses, week-over-week trends, recurring mistakes, and deck recommendations), an isolated timestamp-persisted 60s countdown timer (`01:00` -> `00:01`) that marks expired questions Unanswered on resume without altering `StudyTimerBar`/RECALL/CRAM, the `HomeScreen` `Smart Weekly Diagnostic Assessment` card directly beneath `StudyHeatmap` with an outer-only red due border cleared solely upon completion, three diagnostic Compose screens (`DiagnosticIntroScreen`, `DiagnosticAssessmentScreen`, `DiagnosticResultsScreen` with one-tap uncategorized assignment and Open Deck review links), `.apkj` + Google Drive sync support (`RushSyncMetadata`, `ApkjFormat`), and JVM unit tests (`DiagnosticEngineTest`).
+- **Affected Files:**
+  - `app/src/main/java/com/rush/flashcards/data/local/RushDatabase.kt` (v10, `MIGRATION_9_10`)
+  - `app/src/main/java/com/rush/flashcards/data/local/entity/{Converters.kt,DiagnosticEntity.kt}`
+  - `app/src/main/java/com/rush/flashcards/data/local/dao/{CardDao.kt,DiagnosticDao.kt}`
+  - `app/src/main/java/com/rush/flashcards/data/backup/{ApkjFormat.kt,ApkjBackupManager.kt}`
+  - `app/src/main/java/com/rush/flashcards/data/drive/RushSyncMetadata.kt`
+  - `app/src/main/java/com/rush/flashcards/data/repository/RushRepository.kt`
+  - `app/src/main/java/com/rush/flashcards/domain/DiagnosticEngine.kt`
+  - `app/src/main/java/com/rush/flashcards/ui/{RushViewModel.kt,navigation/RushRoutes.kt}`
+  - `app/src/main/java/com/rush/flashcards/ui/screens/{HomeScreen.kt,DiagnosticIntroScreen.kt,DiagnosticAssessmentScreen.kt,DiagnosticResultsScreen.kt}`
+  - `app/src/main/java/com/rush/flashcards/MainActivity.kt`
+  - `app/src/test/java/com/rush/flashcards/DiagnosticEngineTest.kt`
+  - `ARCHITECTURE.md`, `FEATURE_STATUS.md`, `CHANGELOG.md`
+- **Database / Migration Impact:** Bumped `RushDatabase` `version = 9` -> `10` with `MIGRATION_9_10` (ensures `categories.parentCategoryId` if missing, adds `diagnostic_assessments` and `diagnostic_question_results` with indexes and `CASCADE` on `assessmentId`).
+- **Verification:** Static Kotlin syntax, import/signature checks, and JSZip bundle verification completed; **no Android Gradle build (`assembleDebug`) or JUnit test execution (`testDebugUnitTest`) was run** in this environment.
+
+---
+
 ## [2026-12-16] — Zero-Flash Saved Theme Startup, Updated Exterior/Soft Apricot Icons, Adaptive Launcher Sizing & Dark Theme White Typography
 - **Summary:** Eliminated the brief Soft Apricot flash on cold start by adding synchronous SharedPreferences persistence (`RushThemePreferences`) alongside Room `app_settings`, gating `MainActivity`'s first Compose render via `RushViewModel.isThemeReady`, and setting the window background & status bar contrast in `MainActivity.onCreate` before `setContent` using the cached theme. Replaced the old foreground icon (`media_a582fc72...`) completely across all launcher and adaptive resources: `ic_rush_icon_soft_apricot.png` now uses the specified Soft Apricot artwork (`step_341_media_6.webp`), and exterior launcher assets (`mipmap-{mdpi..xxxhdpi}/{ic_launcher,ic_launcher_round,ic_launcher_foreground}.png` + seamless warm-apricot `ic_launcher_background.xml`) now use `media_4ad7c7f61e0ae8e9c19ef41af5adea4b.png` filling the launcher aperture cleanly with no white borders. Also preserved full dark-theme white typography contrast, `RushGlassSubSurface` styling across Statistics/DeckDetail/Reviewer/Settings/Import, and an empty overwrite stub at `ui/components/MoveListItems.kt` alongside `ui/move/MoveListItems.kt`.
 - **Affected Files:**

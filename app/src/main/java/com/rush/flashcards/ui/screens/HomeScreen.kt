@@ -27,9 +27,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import com.rush.flashcards.data.local.dao.DeckWithStats
 import com.rush.flashcards.data.local.entity.DeckEntity
 import com.rush.flashcards.domain.DeckOrganizer
+import com.rush.flashcards.domain.HomeDiagnosticState
 import com.rush.flashcards.ui.components.MainDeckGridTile
 import com.rush.flashcards.ui.components.RushModernCard
 import com.rush.flashcards.ui.components.StudyHeatmap
@@ -58,7 +62,9 @@ fun HomeScreen(
     blockedDeckIds: Set<String> = emptySet(),
     onStartMoveDecks: ((Set<String>) -> Unit)? = null,
     onOpenMoveDecksPicker: ((Set<String>) -> Unit)? = null,
-    onDeleteDecksBatch: (List<String>) -> Unit = {}
+    onDeleteDecksBatch: (List<String>) -> Unit = {},
+    diagnosticState: HomeDiagnosticState = HomeDiagnosticState(),
+    onOpenDiagnostic: () -> Unit = {}
 ) {
     var editingDeck by remember { mutableStateOf<DeckWithStats?>(null) }
     var deletingDeck by remember { mutableStateOf<DeckWithStats?>(null) }
@@ -129,6 +135,13 @@ fun HomeScreen(
                 dailyCounts = heatmapCounts,
                 totalCardsInCollection = totalCardsCount,
                 onTitleClick = onNavigateStats
+            )
+        }
+
+        item {
+            SmartWeeklyDiagnosticCard(
+                state = diagnosticState,
+                onClick = onOpenDiagnostic
             )
         }
 
@@ -568,3 +581,107 @@ fun HomeScreen(
 }
 
 private data class DestinationDeckOption(val id: String, val path: String, val lowerPath: String)
+
+private val DiagnosticDueBorderRed = Color(0xFFE53935)
+
+@Composable
+private fun SmartWeeklyDiagnosticCard(
+    state: HomeDiagnosticState,
+    onClick: () -> Unit
+) {
+    val cardShape = RoundedCornerShape(18.dp)
+    val dueGlowModifier = if (state.highlightRedBorder) {
+        Modifier
+            .fillMaxWidth()
+            .shadow(
+                elevation = 8.dp,
+                shape = cardShape,
+                ambientColor = DiagnosticDueBorderRed,
+                spotColor = DiagnosticDueBorderRed
+            )
+            .border(
+                width = 1.75.dp,
+                color = DiagnosticDueBorderRed,
+                shape = cardShape
+            )
+    } else {
+        Modifier.fillMaxWidth()
+    }
+
+    RushModernCard(
+        shape = cardShape,
+        modifier = dueGlowModifier
+            .clip(cardShape)
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp)
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Assessment,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text(
+                        text = "Smart Weekly Diagnostic Assessment",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+                Text(
+                    text = "Discover your weak areas and track your learning progress.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp)
+                ) {
+                    Text(
+                        text = state.statusBadgeText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = state.actionLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

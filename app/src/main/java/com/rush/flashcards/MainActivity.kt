@@ -159,6 +159,12 @@ fun RushAppShell(vm: RushViewModel) {
     val canUndo by vm.canUndo.collectAsState()
     val canRedo by vm.canRedo.collectAsState()
     val driveStatus by vm.driveBackupStatus.collectAsState()
+    val homeDiagnosticState by vm.homeDiagnosticState.collectAsState()
+    val completedDiagnostics by vm.completedDiagnostics.collectAsState()
+    val diagnosticPoolPreview by vm.diagnosticPoolPreview.collectAsState()
+    val activeDiagnosticSession by vm.activeDiagnosticSession.collectAsState()
+    val diagnosticResultsReport by vm.diagnosticResultsReport.collectAsState()
+    val isLoadingDiagnosticResults by vm.isLoadingDiagnosticResults.collectAsState()
 
     val googleAccountLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -330,7 +336,13 @@ fun RushAppShell(vm: RushViewModel) {
                         ),
                         title = {
                             val titleText = drawerItems.firstOrNull { it.first == currentRoute }?.second
-                                ?: if (currentRoute == RushRoutes.SEARCH) "Search" else "RUSH"
+                                ?: when (currentRoute) {
+                                    RushRoutes.SEARCH -> "Search"
+                                    RushRoutes.DIAGNOSTIC_INTRO,
+                                    RushRoutes.DIAGNOSTIC_SESSION -> "Weekly Diagnostic"
+                                    RushRoutes.DIAGNOSTIC_RESULTS -> "Diagnostic Results"
+                                    else -> "RUSH"
+                                }
                             if (currentRoute == RushRoutes.HOME) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -416,7 +428,20 @@ fun RushAppShell(vm: RushViewModel) {
                         isMoveModeActive = isMoveModeActive,
                         blockedDeckIds = blockedDeckIdsInMove,
                         onStartMoveDecks = { vm.startMoveDecks(it, initialBrowsingDeckId = null) },
-                        onDeleteDecksBatch = vm::deleteDecksBatch
+                        onDeleteDecksBatch = vm::deleteDecksBatch,
+                        diagnosticState = homeDiagnosticState,
+                        onOpenDiagnostic = {
+                            if (!homeDiagnosticState.isDue &&
+                                !homeDiagnosticState.hasInProgressSession &&
+                                homeDiagnosticState.latestCompletedAssessmentId != null
+                            ) {
+                                navController.navigate(
+                                    RushRoutes.diagnosticResults(homeDiagnosticState.latestCompletedAssessmentId)
+                                ) { launchSingleTop = true }
+                            } else {
+                                navController.navigate(RushRoutes.DIAGNOSTIC_INTRO) { launchSingleTop = true }
+                            }
+                        }
                     )
                 }
                 composable(RushRoutes.ALL_DECKS) {
@@ -882,6 +907,96 @@ fun RushAppShell(vm: RushViewModel) {
                                 onFinish = { navController.popBackStack() }
                         )
                     }
+                }
+                composable(RushRoutes.DIAGNOSTIC_INTRO) {
+                    DiagnosticIntroScreen(
+                        homeState = homeDiagnosticState,
+                        poolPreview = diagnosticPoolPreview,
+                        completedHistory = completedDiagnostics,
+                        isStarting = activeDiagnosticSession.isLoading,
+                        onRefreshPreview = vm::refreshDiagnosticPoolPreview,
+                        onStartOrResume = {
+                            vm.startOrResumeDiagnostic(
+                                onStarted = { assessmentId ->
+                                    navController.navigate(RushRoutes.diagnosticSession(assessmentId)) {
+                                        launchSingleTop = true
+                                    }
+                                }
+                            )
+                        },
+                        onOpenResults = { assessmentId ->
+                            navController.navigate(RushRoutes.diagnosticResults(assessmentId)) {
+                                launchSingleTop = true
+                            }
+                        },
+                        onNavigateBack = { navController.popBackStack() }
+                    )
+                }
+                composable(
+                    route = RushRoutes.DIAGNOSTIC_SESSION,
+                    arguments = listOf(
+                        navArgument("assessmentId") { type = NavType.StringType }
+                    )
+                ) { entry ->
+                    val assessmentId = entry.arguments?.getString("assessmentId") ?: return@composable
+                    val navigateToResults: (String) -> Unit = { completedId ->
+                        navController.navigate(RushRoutes.diagnosticResults(completedId)) {
+                            popUpTo(RushRoutes.DIAGNOSTIC_SESSION) { inclusive = true }
+                            launchSingleTop = true
+                        }
+                    }
+                    DiagnosticAssessmentScreen(
+                        assessmentId = assessmentId,
+                        sessionState = activeDiagnosticSession,
+                        imageFileProvider = vm::getImageFile,
+                        onLoadSession = { id ->
+                            vm.loadDiagnosticSession(id, onCompleted = navigateToResults)
+                        },
+                        onSyncClock = { id ->
+                            vm.syncDiagnosticSessionClock(id, onCompleted = navigateToResults)
+                        },
+                        onSubmitAnswer = { id, qId, choice ->
+                            vm.submitDiagnosticAnswer(id, qId, choice, onCompleted = navigateToResults)
+                        },
+                        onExpireQuestion = { id, qId ->
+                            vm.expireDiagnosticQuestion(id, qId, onCompleted = navigateToResults)
+                        },
+                        onAssessmentCompleted = navigateToResults,
+                        onExitSession = { navController.popBackStack() }
+                    )
+                }
+                composable(
+                    route = RushRoutes.DIAGNOSTIC_RESULTS,
+                    arguments = listOf(
+                        navArgument("assessmentId") {
+                            type = NavType.StringType
+                            nullable = true
+                            defaultValue = null
+                        }
+                    )
+                ) { entry ->
+                    val assessmentId = entry.arguments?.getString("assessmentId")
+                    DiagnosticResultsScreen(
+                        initialAssessmentId = assessmentId,
+                        report = diagnosticResultsReport,
+                        isLoading = isLoadingDiagnosticResults,
+                        categories = categories,
+                        onLoadReport = vm::loadDiagnosticResults,
+                        onAssignCategory = vm::assignCategoryFromDiagnostic,
+                        onOpenDeck = { deckId ->
+                            navController.navigate(RushRoutes.deckDetail(deckId)) {
+                                launchSingleTop = true
+                            }
+                        },
+                        onRetakeOrOpenIntro = {
+                            navController.navigate(RushRoutes.DIAGNOSTIC_INTRO) {
+                                launchSingleTop = true
+                            }
+                        },
+                        onNavigateHome = {
+                            navController.popBackStack(RushRoutes.HOME, inclusive = false)
+                        }
+                    )
                 }
             }
         }
