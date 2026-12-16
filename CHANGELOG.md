@@ -12,6 +12,25 @@ Use the following structure when recording future updates:
 
 ---
 
+## [2026-12-16] — Adaptive Launcher Icon Sizing, Dark Theme White Typography & Glossy Glass Sub-Surfaces
+- **Summary:** Fixed external launcher icon sizing and masking across all 7 themes by generating properly scaled 108dp adaptive foreground/background assets (`mipmap-anydpi-v26/*`, `drawable/ic_adaptive_launcher_*`, `drawable/ic_adaptive_bg_*`, `drawable-nodpi/ic_adaptive_fg_*`) plus updated `mipmap-{mdpi..xxxhdpi}` assets while keeping crisp squircle `ic_rush_icon_*.png` drawables inside the app. Fixed unreadable black text/icons in all 4 dark themes (`Deep Burgundy / Rose`, `Muted Violet / Dark Purple`, `Dark Amethyst`, `Dark Glassy Gloss`) by enforcing `Color.White` / bright white-tinted surface variants in `Theme.kt`, propagating `LocalContentColor` inside `RushAmbientBackdrop`, `RushModernCard`, and `RushGlassSubSurface`, setting explicit `contentColor` on transparent `Scaffold`s/dialogs/move sheets, and adding explicit `FilterChipDefaults`/`AssistChipDefaults`/`ButtonDefaults` and semantic pill colors across `DeckDetailScreen`, `ReviewerScreen`, `CardEditorDialog`, `QuizletWebViewDialog`, `ImportScreen`, `SettingsScreen`, `StudyTimerBar`, `DifficultyIndicatorBar`, `CreateScreen`, `ExportScreen`, `InteractiveMoveBar`, `LightweightDestinationPicker`, and `MoveListItems`. Added `RushGlassSubSurface` vertical glass gradients, top-edge sheen, and subtle borders across Statistics/Heatmap/History cards (`LearningHistoryScreen`, `StudyHeatmap`), DeckDetail flashcard/selector tiles, Settings selector/Drive containers, Import preview rows, and Reviewer MCQ tiles while keeping all Statistics math/Sections 1–4 untouched.
+- **Affected Files:**
+  - `app/src/main/AndroidManifest.xml`
+  - `app/src/main/java/com/rush/flashcards/ui/theme/{Theme.kt}`
+  - `app/src/main/java/com/rush/flashcards/ui/components/{RushSurface.kt,CardEditorDialog.kt,DeckCard.kt,DifficultyIndicatorBar.kt,InteractiveMoveBar.kt,LightweightDestinationPicker.kt,QuizletWebViewDialog.kt,StudyHeatmap.kt,StudyTimerBar.kt}`
+  - `app/src/main/java/com/rush/flashcards/ui/move/MoveListItems.kt`
+  - `app/src/main/java/com/rush/flashcards/ui/screens/{DeckDetailScreen.kt,LearningHistoryScreen.kt,ReviewerScreen.kt,ImportScreen.kt,SettingsScreen.kt,CreateScreen.kt,ExportScreen.kt}`
+  - `app/src/main/res/mipmap-anydpi-v26/{ic_launcher.xml,ic_launcher_round.xml}`
+  - `app/src/main/res/mipmap-{mdpi,hdpi,xhdpi,xxhdpi,xxxhdpi}/{ic_launcher,ic_launcher_round,ic_launcher_foreground}.png`
+  - `app/src/main/res/drawable/{ic_adaptive_launcher_*.xml,ic_adaptive_bg_*.xml}`
+  - `app/src/main/res/drawable-nodpi/ic_adaptive_fg_*.png`
+  - `app/src/test/java/com/rush/flashcards/ThemeTest.kt`
+  - `ARCHITECTURE.md`, `FEATURE_STATUS.md`, `CHANGELOG.md`
+- **Database / Migration Impact:** None (`RushDatabase` remains at `version = 9`).
+- **Verification:** Static Kotlin bracket/import checks, XML parsing on manifest and adaptive icon resources, `identify` PNG verification, and JSZip archive tests completed; **no Android Gradle build or JUnit test execution was run** in this environment.
+
+---
+
 ## [2026-12-15] — Themes, Per-Theme Bespoke Icons, Dynamic Launcher Switching, Collapsible Panel, and Dark Glassy White Hierarchy
 - **Summary:** Replaced the legacy violet launcher icons with the light Soft Apricot icon as default (`ic_rush_icon_soft_apricot.png` + `mipmap-*`), added all 7 custom theme-matched rounded squircle icons (`ic_rush_icon_{soft_apricot,light_glossy_pink,platinum_slate,deep_burgundy,muted_violet,dark_amethyst,dark_glassy_gloss}.png`), updated `RushIconStyle` and `RushBrandIcon` across the Theme Gallery, live preview card, navigation drawer, and Home bar, added `<activity-alias>` launcher switching in `AndroidManifest.xml` + `RushLauncherIconManager` wired into `RushViewModel.setThemeMode`, added 4 new themes including a monochrome smoked-glass `Dark Glassy Gloss` theme with bright/soft/muted white typography & icon hierarchy (zero blue/violet tint), made `SettingsScreen` Theme Customization smoothly collapsible via a `Hide` / `Show Themes` button, and modernized cards, transparent screen `Scaffold`s, backdrops, and rounded shapes using `RushAmbientBackdrop` and `RushModernCard`.
 - **Affected Files:**

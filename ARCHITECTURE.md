@@ -33,10 +33,10 @@ app/
     │   │       ├── RushViewModel.kt          # Central AndroidViewModel exposing StateFlows, Undo/Redo & UI actions
     │   │       ├── navigation/RushRoutes.kt  # Route constants & argument builders (including ?cardType= filter)
     │   │       ├── screens/                  # 14 Compose screens (Home, DeckDetail, Reviewer with MCQ UI, Import, etc.)
-    │   │       ├── components/               # CardEditorDialog, DeckCard, RushSurface (RushBrandIcon/RushAmbientBackdrop/RushModernCard), RushIcons, InteractiveMoveBar, etc.
+    │   │       ├── components/               # CardEditorDialog, DeckCard, RushSurface (RushBrandIcon/RushAmbientBackdrop/RushModernCard/RushGlassSubSurface), RushIcons, InteractiveMoveBar, etc.
     │   │       ├── move/                     # Legacy/unwired Long-ID move UI components
     │   │       └── theme/                    # Color.kt, Theme.kt (7 themes + RushIconStyle + RushThemeTokens), RushLauncherIconManager.kt (dynamic activity-alias switching)
-    │   └── res/                      # Light Soft Apricot mipmaps + 7 bespoke theme icons (ic_rush_icon_*.png), ic_launcher_background.xml, themes.xml, file_paths.xml
+    │   └── res/                      # Full-bleed adaptive & legacy mipmaps, <adaptive-icon> XMLs (ic_adaptive_launcher_*, ic_adaptive_bg_*, drawable-nodpi/ic_adaptive_fg_*), 7 in-app icons (ic_rush_icon_*.png), themes.xml, file_paths.xml
     └── test/java/com/rush/flashcards/ # 22 JVM unit test files in source tree (incl. ThemeTest)
 ```
 *Note:* Root directories `main/`, `test/`, `RUSH/`, `RUSH-Android/`, `RUSH-Flashcards/`, `rush_manual_move_feature/`, `rush_move_mode_system/`, root `AnalyticsEngine.kt`, `rush_move_mode.patch`, and `.zip` archives are historical snapshots/artifacts not included in Gradle compilation. *(Note: Implementation details below reflect static code inspection; build/test execution was not run in this environment.)*
@@ -77,7 +77,7 @@ Database file: `rush_flashcards.db`. Type converters in `Converters.kt` map enum
   - `categories` (`CategoriesScreen`): Category CRUD and filtered deck browsing.
   - `favorites` (`FavoritesScreen`): Starred decks and favorite cards search.
   - `recently_studied` (`RecentlyStudiedScreen`): Recent study sessions & activity log feed.
-  - `history` (`LearningHistoryScreen`): `StudyHeatmap`, collection learning progress, review recommendations, categorical learning progress, Study Improvement & Performance (with battery-health grid cards for `Needs More Attention` and `Performing Well`), `Least Reviewed` major decks/subdecks (study coverage), `Most Repeated` major decks/subdecks (study frequency), and review history management.
+  - `history` (`LearningHistoryScreen`): `StudyHeatmap`, collection learning progress, review recommendations, categorical learning progress, Study Improvement & Performance (with battery-health grid cards for `Needs More Attention` and `Performing Well`), `Least Reviewed` major decks/subdecks (study coverage), `Most Repeated` major decks/subdecks (study frequency), and review history management, styled with `RushModernCard` and `RushGlassSubSurface` rounded containers.
   - `import` (`ImportScreen`): `.apkg`/`.apkj` file picker, Quizlet single/bulk/folder importer (`QuizletWebViewDialog`), and bulk text/CSV parser.
   - `create` (`CreateScreen`): New deck/subdeck creation flow.
   - `export` (`ExportScreen`): Multi-deck export to `.apkg`, `.apkj`, CSV, TSV, or TXT.

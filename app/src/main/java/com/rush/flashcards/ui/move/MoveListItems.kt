@@ -42,6 +42,7 @@ fun SelectableDeckRow(
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = containerColor,
+        contentColor = MaterialTheme.colorScheme.onSurface,
         border = BorderStroke(if (isSelected) 1.5.dp else 1.dp, borderColor),
         modifier = modifier
             .fillMaxWidth()
@@ -79,6 +80,7 @@ fun SelectableDeckRow(
                     text = title,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -124,6 +126,7 @@ fun SelectableCardRow(
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = containerColor,
+        contentColor = MaterialTheme.colorScheme.onSurface,
         border = BorderStroke(if (isSelected) 1.5.dp else 1.dp, borderColor),
         modifier = modifier
             .fillMaxWidth()
@@ -154,6 +157,7 @@ fun SelectableCardRow(
             Text(
                 text = frontPreview,
                 style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
