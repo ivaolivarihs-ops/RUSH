@@ -12,10 +12,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.graphics.Color
 import com.rush.flashcards.data.local.entity.CardEntity
 import com.rush.flashcards.data.local.entity.CategoryEntity
 import com.rush.flashcards.data.local.entity.DeckEntity
 import com.rush.flashcards.ui.components.RushModernCard
+import com.rush.flashcards.ui.theme.LocalRushThemeTokens
 
 @Composable
 fun TrashScreen(
@@ -33,10 +35,14 @@ fun TrashScreen(
     var showDeleteAllDialog by remember { mutableStateOf(false) }
     val hasItems = deletedDecks.isNotEmpty() || deletedCards.isNotEmpty() || deletedCategories.isNotEmpty()
 
+    val tokens = LocalRushThemeTokens.current
+
     Column(modifier = Modifier.fillMaxSize()) {
         if (hasItems) {
             Surface(
                 tonalElevation = 2.dp,
+                color = if (tokens.isGlossy && tokens.isDark) Color(0x1EFFFFFF) else MaterialTheme.colorScheme.surfaceContainer,
+                contentColor = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
@@ -50,7 +56,8 @@ fun TrashScreen(
                     Text(
                         text = "$totalCount item(s) in Trash",
                         style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface
                     )
                     Button(
                         onClick = { showDeleteAllDialog = true },
@@ -78,7 +85,7 @@ fun TrashScreen(
             modifier = Modifier.weight(1f).fillMaxWidth()
         ) {
             if (!hasItems) {
-                item { Text("Trash is empty.", style = MaterialTheme.typography.bodyMedium) }
+                item { Text("Trash is empty.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onBackground) }
             }
             items(deletedDecks, key = { "td_${it.id}" }) { deck ->
                 RushModernCard(modifier = Modifier.fillMaxWidth()) {
@@ -88,7 +95,7 @@ fun TrashScreen(
                         modifier = Modifier.padding(12.dp)
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(deck.title, fontWeight = FontWeight.Medium)
+                            Text(deck.title, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface)
                             Text("Deck", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         TextButton(onClick = { onRestoreDeck(deck.id) }) { Text("Restore") }
@@ -107,7 +114,7 @@ fun TrashScreen(
                         modifier = Modifier.padding(12.dp)
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(card.front, maxLines = 1, fontWeight = FontWeight.Medium)
+                            Text(card.front, maxLines = 1, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface)
                             Text("Flashcard", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         TextButton(onClick = { onRestoreCard(card.id) }) { Text("Restore") }
@@ -126,7 +133,7 @@ fun TrashScreen(
                         modifier = Modifier.padding(12.dp)
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(cat.name, fontWeight = FontWeight.Medium)
+                            Text(cat.name, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface)
                             Text("Category", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         TextButton(onClick = { onRestoreCategory(cat.id) }) { Text("Restore") }

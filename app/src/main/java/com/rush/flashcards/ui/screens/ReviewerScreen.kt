@@ -38,6 +38,7 @@ import com.rush.flashcards.ui.components.RecallColorIndicatorBox
 import com.rush.flashcards.ui.components.RushIcons
 import com.rush.flashcards.ui.components.RushModernCard
 import com.rush.flashcards.ui.components.StudyTimerBar
+import com.rush.flashcards.ui.theme.LocalRushThemeTokens
 import kotlinx.coroutines.delay
 import java.io.File
 import java.util.UUID
@@ -116,7 +117,8 @@ fun ReviewerScreen(
                         else -> "Session Complete!"
                     },
                     style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onBackground
                 )
                 Spacer(Modifier.height(6.dp))
                 if (mode == StudyMode.RECALL && nextDueAtMs != null) {
@@ -170,6 +172,7 @@ fun ReviewerScreen(
     val frontFiles = cardImgs.filter { it.side == CardSide.FRONT }.mapNotNull { imageFileProvider(it.fileName) }
     val backFiles = cardImgs.filter { it.side == CardSide.BACK }.mapNotNull { imageFileProvider(it.fileName) }
 
+    val tokens = LocalRushThemeTokens.current
     Column(
         verticalArrangement = Arrangement.SpaceBetween,
         modifier = Modifier.fillMaxSize().padding(16.dp)
@@ -203,9 +206,16 @@ fun ReviewerScreen(
                                 if (mode == StudyMode.RECALL) "RECALL" else "CRAM",
                                 fontWeight = FontWeight.Bold
                             )
-                        }
+                        },
+                        colors = AssistChipDefaults.assistChipColors(
+                            labelColor = MaterialTheme.colorScheme.onBackground
+                        )
                     )
-                    Text("${index + 1} / ${activeQueue.size}", style = MaterialTheme.typography.labelLarge)
+                    Text(
+                        "${index + 1} / ${activeQueue.size}",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
                 }
 
                 if (mode == StudyMode.CRAM && activeQueue.size - index > 1) {
@@ -217,7 +227,11 @@ fun ReviewerScreen(
                             showAnswer = false
                         }
                     ) {
-                        Icon(Icons.Rounded.Shuffle, contentDescription = "Shuffle Remaining")
+                        Icon(
+                            Icons.Rounded.Shuffle,
+                            contentDescription = "Shuffle Remaining",
+                            tint = MaterialTheme.colorScheme.onBackground
+                        )
                     }
                 }
             }
@@ -233,6 +247,7 @@ fun ReviewerScreen(
 
             LinearProgressIndicator(
                 progress = { (index + 1).toFloat() / activeQueue.size.toFloat() },
+                trackColor = if (tokens.isGlossy && tokens.isDark) Color.White.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant,
                 modifier = Modifier.fillMaxWidth()
             )
         }
@@ -290,7 +305,11 @@ fun ReviewerScreen(
                                     "Multiple Choice",
                                     style = MaterialTheme.typography.labelSmall
                                 )
-                            }
+                            },
+                            colors = AssistChipDefaults.assistChipColors(
+                                labelColor = MaterialTheme.colorScheme.onSurface,
+                                leadingIconContentColor = MaterialTheme.colorScheme.primary
+                            )
                         )
                     } else if (prompt.activeClozeIndex != null) {
                         AssistChip(
@@ -301,7 +320,10 @@ fun ReviewerScreen(
                                         if (prompt.totalClozeCount > 1) " (${prompt.totalClozeCount})" else "",
                                     style = MaterialTheme.typography.labelSmall
                                 )
-                            }
+                            },
+                            colors = AssistChipDefaults.assistChipColors(
+                                labelColor = MaterialTheme.colorScheme.onSurface
+                            )
                         )
                     }
                 }
@@ -310,12 +332,15 @@ fun ReviewerScreen(
                     val stemText = mcqMetadata.question.ifBlank { card.front }
                     FormattedCardText(
                         text = stemText,
-                        style = MaterialTheme.typography.titleLarge
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onSurface
                     )
                     if (frontFiles.isNotEmpty()) {
                         LocalCardImageRow(files = frontFiles)
                     }
 
+                    val easyInk = if (tokens.isDark) Color(0xFF66E2A0) else CramColors.Easy
+                    val diffInk = if (tokens.isDark) Color(0xFFFF8589) else CramColors.Difficult
                     val isAnswered = selectedChoiceLabel != null || showAnswer
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         mcqMetadata.choices.forEach { choice ->
@@ -324,21 +349,24 @@ fun ReviewerScreen(
                             val isCorrectChoice = correctChoiceLabel?.equals(normalizedChoiceLabel, ignoreCase = true) == true
 
                             val containerColor = when {
+                                !isAnswered && tokens.isGlossy && tokens.isDark -> Color(0x1CFFFFFF)
                                 !isAnswered -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-                                isCorrectChoice -> CramColors.Easy.copy(alpha = 0.16f)
-                                isSelected -> CramColors.Difficult.copy(alpha = 0.16f)
+                                isCorrectChoice -> CramColors.Easy.copy(alpha = if (tokens.isDark) 0.24f else 0.16f)
+                                isSelected -> CramColors.Difficult.copy(alpha = if (tokens.isDark) 0.24f else 0.16f)
+                                tokens.isGlossy && tokens.isDark -> Color(0x12FFFFFF)
                                 else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.32f)
                             }
                             val borderColor = when {
-                                !isAnswered -> MaterialTheme.colorScheme.outlineVariant
-                                isCorrectChoice -> CramColors.Easy
-                                isSelected -> CramColors.Difficult
+                                !isAnswered -> if (tokens.isGlossy) tokens.borderTop.copy(alpha = 0.65f) else MaterialTheme.colorScheme.outlineVariant
+                                isCorrectChoice -> easyInk
+                                isSelected -> diffInk
                                 else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
                             }
 
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
                                 color = containerColor,
+                                contentColor = MaterialTheme.colorScheme.onSurface,
                                 border = BorderStroke(
                                     width = if (isAnswered && (isCorrectChoice || isSelected)) 2.dp else 1.dp,
                                     color = borderColor
@@ -361,29 +389,30 @@ fun ReviewerScreen(
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.Bold,
                                         color = when {
-                                            isAnswered && isCorrectChoice -> CramColors.Easy
-                                            isAnswered && isSelected -> CramColors.Difficult
+                                            isAnswered && isCorrectChoice -> easyInk
+                                            isAnswered && isSelected -> diffInk
                                             else -> MaterialTheme.colorScheme.primary
                                         }
                                     )
                                     Box(modifier = Modifier.weight(1f)) {
                                         FormattedCardText(
                                             text = choice.text,
-                                            style = MaterialTheme.typography.bodyLarge
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            color = MaterialTheme.colorScheme.onSurface
                                         )
                                     }
                                     if (isAnswered && isCorrectChoice) {
                                         Icon(
                                             imageVector = Icons.Rounded.CheckCircle,
                                             contentDescription = "Correct answer",
-                                            tint = CramColors.Easy,
+                                            tint = easyInk,
                                             modifier = Modifier.size(22.dp)
                                         )
                                     } else if (isAnswered && isSelected) {
                                         Icon(
                                             imageVector = Icons.Rounded.Cancel,
                                             contentDescription = "Incorrect selection",
-                                            tint = CramColors.Difficult,
+                                            tint = diffInk,
                                             modifier = Modifier.size(22.dp)
                                         )
                                     }
@@ -407,10 +436,20 @@ fun ReviewerScreen(
                         Surface(
                             shape = RoundedCornerShape(10.dp),
                             color = when {
+                                selectedChoiceLabel == null && tokens.isGlossy && tokens.isDark -> Color(0x20FFFFFF)
                                 selectedChoiceLabel == null -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
-                                selectedIsCorrect -> CramColors.Easy.copy(alpha = 0.14f)
-                                else -> CramColors.Difficult.copy(alpha = 0.14f)
+                                selectedIsCorrect -> CramColors.Easy.copy(alpha = if (tokens.isDark) 0.24f else 0.14f)
+                                else -> CramColors.Difficult.copy(alpha = if (tokens.isDark) 0.24f else 0.14f)
                             },
+                            contentColor = MaterialTheme.colorScheme.onSurface,
+                            border = BorderStroke(
+                                1.dp,
+                                when {
+                                    selectedChoiceLabel == null -> MaterialTheme.colorScheme.outlineVariant
+                                    selectedIsCorrect -> easyInk.copy(alpha = 0.7f)
+                                    else -> diffInk.copy(alpha = 0.7f)
+                                }
+                            ),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(
@@ -427,8 +466,8 @@ fun ReviewerScreen(
                                     fontWeight = FontWeight.Bold,
                                     color = when {
                                         selectedChoiceLabel == null -> MaterialTheme.colorScheme.primary
-                                        selectedIsCorrect -> CramColors.Easy
-                                        else -> CramColors.Difficult
+                                        selectedIsCorrect -> easyInk
+                                        else -> diffInk
                                     }
                                 )
                                 if (correctDisplayText.isNotBlank()) {
@@ -481,7 +520,8 @@ fun ReviewerScreen(
 
                     FormattedCardText(
                         text = questionText,
-                        style = MaterialTheme.typography.titleLarge
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onSurface
                     )
                     if (frontFiles.isNotEmpty()) {
                         LocalCardImageRow(files = frontFiles)
@@ -574,6 +614,7 @@ fun ReviewerScreen(
                     OutlinedButton(
                         onClick = { showAnswer = true },
                         shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onBackground),
                         modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp)
                     ) {
                         Text("Show Answer")
@@ -606,6 +647,10 @@ private fun RatingTile(
     FilledTonalButton(
         onClick = onClick,
         shape = RoundedCornerShape(14.dp),
+        colors = ButtonDefaults.filledTonalButtonColors(
+            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+            contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+        ),
         modifier = modifier
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {

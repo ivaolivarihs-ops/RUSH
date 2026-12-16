@@ -43,13 +43,24 @@ fun CreateScreen(
             .padding(16.dp)
     ) {
         RushModernCard(modifier = Modifier.fillMaxWidth()) {
+            val chipColors = FilterChipDefaults.filterChipColors(
+                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                labelColor = MaterialTheme.colorScheme.onSurface
+            )
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("New Deck", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(
+                    "New Deck",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(
                         selected = isMainDeck,
                         onClick = { isMainDeck = true; selectedParentId = null },
-                        label = { Text("Main Deck") }
+                        label = { Text("Main Deck") },
+                        colors = chipColors
                     )
                     FilterChip(
                         selected = !isMainDeck && selectedParentId != null,
@@ -58,12 +69,14 @@ fun CreateScreen(
                             if (selectedParentId == null) selectedParentId = mainDecks.firstOrNull()?.deck?.id
                         },
                         enabled = mainDecks.isNotEmpty(),
-                        label = { Text("Subdeck") }
+                        label = { Text("Subdeck") },
+                        colors = chipColors
                     )
                     FilterChip(
                         selected = !isMainDeck && selectedParentId == null,
                         onClick = { isMainDeck = false; selectedParentId = null },
-                        label = { Text("Standard") }
+                        label = { Text("Standard") },
+                        colors = chipColors
                     )
                 }
 
@@ -82,13 +95,15 @@ fun CreateScreen(
                         FilterChip(
                             selected = selectedParentId == null,
                             onClick = { selectedParentId = null },
-                            label = { Text("No Parent") }
+                            label = { Text("No Parent") },
+                            colors = chipColors
                         )
                         mainDecks.forEach { m ->
                             FilterChip(
                                 selected = selectedParentId == m.deck.id,
                                 onClick = { selectedParentId = m.deck.id },
-                                label = { Text(DeckOrganizer.buildDeckPathLabel(m.deck.id, allDeckEntities)) }
+                                label = { Text(DeckOrganizer.buildDeckPathLabel(m.deck.id, allDeckEntities)) },
+                                colors = chipColors
                             )
                         }
                     }
@@ -117,19 +132,25 @@ fun CreateScreen(
                     FilterChip(
                         selected = selectedCatId == null,
                         onClick = { selectedCatId = null },
-                        label = { Text("No Category") }
+                        label = { Text("No Category") },
+                        colors = chipColors
                     )
                     categories.forEach { cat ->
                         FilterChip(
                             selected = selectedCatId == cat.id,
                             onClick = { selectedCatId = cat.id },
-                            label = { Text(cat.name) }
+                            label = { Text(cat.name) },
+                            colors = chipColors
                         )
                     }
                     AssistChip(
                         onClick = { showNewCatDialog = true },
                         leadingIcon = { Icon(Icons.Filled.CreateNewFolder, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                        label = { Text("Category") }
+                        label = { Text("Category") },
+                        colors = AssistChipDefaults.assistChipColors(
+                            labelColor = MaterialTheme.colorScheme.onSurface,
+                            leadingIconContentColor = MaterialTheme.colorScheme.primary
+                        )
                     )
                 }
 

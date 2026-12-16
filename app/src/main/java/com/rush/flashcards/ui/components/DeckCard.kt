@@ -1,5 +1,6 @@
 package com.rush.flashcards.ui.components
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
@@ -17,11 +18,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.rush.flashcards.data.local.dao.DeckWithStats
 import com.rush.flashcards.domain.DeckOrganizer
+import com.rush.flashcards.ui.theme.LocalRushThemeTokens
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -42,6 +45,12 @@ fun DeckCard(
     val progress = DeckOrganizer.completionPercent(item.totalCards, item.knownCards)
     var menuExpanded by remember { mutableStateOf(false) }
     val cardShape = RoundedCornerShape(18.dp)
+    val tokens = LocalRushThemeTokens.current
+    val trackColor = if (tokens.isGlossy && tokens.isDark) {
+        Color.White.copy(alpha = 0.14f)
+    } else {
+        MaterialTheme.colorScheme.surfaceVariant
+    }
 
     RushModernCard(
         shape = cardShape,
@@ -82,7 +91,7 @@ fun DeckCard(
                 CircularProgressIndicator(
                     progress = { progress / 100f },
                     strokeWidth = 4.dp,
-                    trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                    trackColor = trackColor,
                     modifier = Modifier.fillMaxSize()
                 )
                 Text(
@@ -120,6 +129,7 @@ fun DeckCard(
                         text = item.deck.title,
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -131,13 +141,14 @@ fun DeckCard(
                 ) {
                     if (item.deck.isMainDeck || item.subdeckCount > 0) {
                         Surface(
-                            color = MaterialTheme.colorScheme.secondaryContainer,
-                            shape = RoundedCornerShape(6.dp)
+                            color = if (tokens.isGlossy && tokens.isDark) Color(0x26FFFFFF) else MaterialTheme.colorScheme.secondaryContainer,
+                            shape = RoundedCornerShape(6.dp),
+                            border = if (tokens.isGlossy) BorderStroke(0.75.dp, tokens.borderTop.copy(alpha = 0.55f)) else null
                         ) {
                             Text(
                                 text = "${item.subdeckCount} Subdeck${if (item.subdeckCount == 1) "" else "s"}",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                color = if (tokens.isGlossy && tokens.isDark) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSecondaryContainer,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                             )
                         }
@@ -170,7 +181,11 @@ fun DeckCard(
                 if (!isMoveBlocked && (onEditDeck != null || onDeleteDeck != null || onMoveDeck != null)) {
                     Box {
                         IconButton(onClick = { menuExpanded = true }) {
-                            Icon(Icons.Filled.MoreVert, contentDescription = "Deck Options")
+                            Icon(
+                                Icons.Filled.MoreVert,
+                                contentDescription = "Deck Options",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                         DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
                             onEditDeck?.let {
@@ -218,6 +233,12 @@ fun MainDeckGridTile(
     val progress = DeckOrganizer.completionPercent(item.totalCards, item.knownCards)
     var menuExpanded by remember { mutableStateOf(false) }
     val tileShape = RoundedCornerShape(18.dp)
+    val tokens = LocalRushThemeTokens.current
+    val trackColor = if (tokens.isGlossy && tokens.isDark) {
+        Color.White.copy(alpha = 0.14f)
+    } else {
+        MaterialTheme.colorScheme.surfaceVariant
+    }
 
     RushModernCard(
         shape = tileShape,
@@ -266,13 +287,14 @@ fun MainDeckGridTile(
                         )
                     } else if (item.deck.isMainDeck || item.subdeckCount > 0) {
                         Surface(
-                            color = MaterialTheme.colorScheme.secondaryContainer,
-                            shape = RoundedCornerShape(6.dp)
+                            color = if (tokens.isGlossy && tokens.isDark) Color(0x26FFFFFF) else MaterialTheme.colorScheme.secondaryContainer,
+                            shape = RoundedCornerShape(6.dp),
+                            border = if (tokens.isGlossy) BorderStroke(0.75.dp, tokens.borderTop.copy(alpha = 0.55f)) else null
                         ) {
                             Text(
                                 text = "${item.subdeckCount} Subdeck${if (item.subdeckCount == 1) "" else "s"}",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                color = if (tokens.isGlossy && tokens.isDark) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSecondaryContainer,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                             )
                         }
@@ -305,7 +327,12 @@ fun MainDeckGridTile(
                                 onClick = { menuExpanded = true },
                                 modifier = Modifier.size(28.dp)
                             ) {
-                                Icon(Icons.Filled.MoreVert, contentDescription = "Deck Options", modifier = Modifier.size(18.dp))
+                                Icon(
+                                    Icons.Filled.MoreVert,
+                                    contentDescription = "Deck Options",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
                             }
                             DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
                                 onEditDeck?.let {
@@ -347,6 +374,7 @@ fun MainDeckGridTile(
                         text = item.deck.title,
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -366,7 +394,7 @@ fun MainDeckGridTile(
                     CircularProgressIndicator(
                         progress = { progress / 100f },
                         strokeWidth = 3.5.dp,
-                        trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                        trackColor = trackColor,
                         modifier = Modifier.fillMaxSize()
                     )
                     Text(

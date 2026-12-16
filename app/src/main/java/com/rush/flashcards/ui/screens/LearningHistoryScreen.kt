@@ -40,7 +40,10 @@ import com.rush.flashcards.domain.DeckDetailAnalytics
 import com.rush.flashcards.domain.FsrsScheduler
 import com.rush.flashcards.domain.StudyAnalyticsDashboard
 import com.rush.flashcards.ui.components.CramColors
+import com.rush.flashcards.ui.components.RushGlassSubSurface
+import com.rush.flashcards.ui.components.RushModernCard
 import com.rush.flashcards.ui.components.StudyHeatmap
+import com.rush.flashcards.ui.theme.LocalRushThemeTokens
 import java.text.SimpleDateFormat
 import java.time.LocalDate
 import java.util.*
@@ -94,7 +97,7 @@ fun LearningHistoryScreen(
         // Collection-wide Learned Progress Overview
         item {
             val ov = dashboard.collectionOverview
-            ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+            RushModernCard(shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -103,7 +106,12 @@ fun LearningHistoryScreen(
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = CramColors.Easy)
-                            Text("Learning Progress", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Text(
+                                "Learning Progress",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
                         }
                         Text(
                             "${ov.overallLearningPercent}%",
@@ -158,11 +166,16 @@ fun LearningHistoryScreen(
 
         // Personalized Review Recommendations with Dual Concentric Circular Progress Rings
         item {
-            ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+            RushModernCard(shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(Icons.Filled.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        Text("Recommended to Review", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text(
+                            "Recommended to Review",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
                     }
                     if (dashboard.recommendations.isEmpty()) {
                         Text(
@@ -172,9 +185,8 @@ fun LearningHistoryScreen(
                         )
                     } else {
                         dashboard.recommendations.forEach { rec ->
-                            Surface(
-                                tonalElevation = 1.dp,
-                                shape = RoundedCornerShape(10.dp),
+                            RushGlassSubSurface(
+                                shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Row(
@@ -192,6 +204,7 @@ fun LearningHistoryScreen(
                                             rec.pathLabel,
                                             style = MaterialTheme.typography.bodyMedium,
                                             fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurface,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
@@ -223,11 +236,16 @@ fun LearningHistoryScreen(
 
         // Categorical Learning Progress
         item {
-            ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+            RushModernCard(shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(Icons.Filled.Category, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        Text("Categorical Learning Progress", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text(
+                            "Categorical Learning Progress",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
                     }
                     if (dashboard.categoryProgress.isEmpty()) {
                         Text(
@@ -237,12 +255,11 @@ fun LearningHistoryScreen(
                         )
                     } else {
                         dashboard.categoryProgress.forEach { cat ->
-                            Surface(
-                                tonalElevation = 1.dp,
-                                shape = RoundedCornerShape(10.dp),
+                            RushGlassSubSurface(
+                                shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
+                                    .clip(RoundedCornerShape(12.dp))
                                     .clickable { selectedCategoryProgress = cat }
                             ) {
                                 Column(
@@ -258,6 +275,7 @@ fun LearningHistoryScreen(
                                             text = cat.categoryName,
                                             style = MaterialTheme.typography.bodyMedium,
                                             fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSurface,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f)
@@ -291,11 +309,16 @@ fun LearningHistoryScreen(
         // Study Improvement & Performance
         item {
             val trend = dashboard.performanceTrend
-            ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+            RushModernCard(shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(Icons.Filled.Insights, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        Text("Study Improvement & Performance", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text(
+                            "Study Improvement & Performance",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
                     }
 
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -327,7 +350,12 @@ fun LearningHistoryScreen(
                         )
                     }
 
-                    Text("Last 14 Days (Recalled vs Again)", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "Last 14 Days (Recalled vs Again)",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
                     DailyTrendBarChart(trends = dashboard.dailyTrends)
 
                     if (dashboard.attentionDecks.isNotEmpty() || dashboard.strongDecks.isNotEmpty() || dashboard.insufficientDataDecks.isNotEmpty()) {
@@ -448,13 +476,23 @@ fun LearningHistoryScreen(
         if (showRawLog) {
             val formatter = SimpleDateFormat("MMM d, yyyy HH:mm", Locale.getDefault())
             items(history.take(30), key = { it.history.id }) { item ->
-                Card(modifier = Modifier.fillMaxWidth()) {
+                RushModernCard(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(12.dp)) {
                         Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                            Text(item.deckTitle, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                item.deckTitle,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
                             Text(item.history.rating.name, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                         }
-                        Text(item.cardFront, style = MaterialTheme.typography.bodyMedium, maxLines = 2)
+                        Text(
+                            item.cardFront,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 2
+                        )
                         Text(
                             "${FsrsScheduler.formatInterval(item.history.previousIntervalDays)} → ${FsrsScheduler.formatInterval(item.history.newIntervalDays)} • ${formatter.format(Date(item.history.reviewedAt))}",
                             style = MaterialTheme.typography.labelSmall,
@@ -564,7 +602,12 @@ private fun DualConcentricProgressRing(
     difficultPercent: Int,
     modifier: Modifier = Modifier
 ) {
-    val trackColor = MaterialTheme.colorScheme.surfaceVariant
+    val tokens = LocalRushThemeTokens.current
+    val trackColor = if (tokens.isGlossy && tokens.isDark) {
+        Color.White.copy(alpha = 0.14f)
+    } else {
+        MaterialTheme.colorScheme.surfaceVariant
+    }
     val outerSweep = (learnedPercent.coerceIn(0, 100) / 100f) * 360f
     val innerSweep = (difficultPercent.coerceIn(0, 100) / 100f) * 360f
 
@@ -639,7 +682,12 @@ private fun SegmentedCategoryProgressBar(
     difficultPercent: Int,
     needsReviewPercent: Int
 ) {
-    val track = MaterialTheme.colorScheme.surfaceVariant
+    val tokens = LocalRushThemeTokens.current
+    val track = if (tokens.isGlossy && tokens.isDark) {
+        Color.White.copy(alpha = 0.14f)
+    } else {
+        MaterialTheme.colorScheme.surfaceVariant
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -682,12 +730,11 @@ private fun StatMetricBox(
     valueColor: Color = MaterialTheme.colorScheme.primary,
     modifier: Modifier = Modifier
 ) {
-    Surface(
-        tonalElevation = 2.dp,
-        shape = RoundedCornerShape(10.dp),
+    RushGlassSubSurface(
+        shape = RoundedCornerShape(12.dp),
         modifier = modifier
     ) {
-        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Column(modifier = Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = valueColor)
             Text(sub, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -698,6 +745,12 @@ private fun StatMetricBox(
 @Composable
 private fun DailyTrendBarChart(trends: List<DailyReviewTrend>) {
     val maxDay = (trends.maxOfOrNull { it.totalCount } ?: 1).coerceAtLeast(1)
+    val tokens = LocalRushThemeTokens.current
+    val emptyBarColor = if (tokens.isGlossy && tokens.isDark) {
+        Color.White.copy(alpha = 0.14f)
+    } else {
+        MaterialTheme.colorScheme.surfaceVariant
+    }
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -718,7 +771,7 @@ private fun DailyTrendBarChart(trends: List<DailyReviewTrend>) {
                                 .fillMaxWidth()
                                 .height(4.dp)
                                 .clip(RoundedCornerShape(2.dp))
-                                .background(MaterialTheme.colorScheme.surfaceVariant)
+                                .background(emptyBarColor)
                         )
                     } else {
                         Column(
@@ -778,7 +831,7 @@ private fun BatteryHealthSectionCard(
     var expanded by remember(items.size) { mutableStateOf(false) }
     val visibleItems = if (expanded || items.size <= 8) items else items.take(8)
 
-    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+    RushModernCard(shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -786,7 +839,12 @@ private fun BatteryHealthSectionCard(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text(
+                        title,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
                     Text(subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 if (items.size > 8) {
@@ -866,18 +924,21 @@ private fun BatteryHealthDeckCard(
 ) {
     val clampedPercent = percent.coerceIn(0, 100)
     val shape = RoundedCornerShape(14.dp)
-    Surface(
+    val tokens = LocalRushThemeTokens.current
+    val trackColor = if (tokens.isGlossy && tokens.isDark) {
+        Color.White.copy(alpha = 0.14f)
+    } else {
+        MaterialTheme.colorScheme.surfaceVariant
+    }
+    RushGlassSubSurface(
         shape = shape,
-        tonalElevation = 2.dp,
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
         modifier = modifier
             .clip(shape)
             .clickable(onClick = onClick)
     ) {
         Column(
             verticalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -888,6 +949,7 @@ private fun BatteryHealthDeckCard(
                     text = title,
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
@@ -905,7 +967,7 @@ private fun BatteryHealthDeckCard(
                     .fillMaxWidth()
                     .height(8.dp)
                     .clip(RoundedCornerShape(4.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .background(trackColor)
             ) {
                 if (clampedPercent > 0) {
                     Box(

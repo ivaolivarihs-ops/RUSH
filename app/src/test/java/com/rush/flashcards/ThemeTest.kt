@@ -86,4 +86,47 @@ class ThemeTest {
             assertTrue(scheme.primary != Color.Unspecified)
         }
     }
+
+    @Test
+    fun darkThemesEnforceWhiteReadableTypographyAndNeutralGlassyGloss() {
+        fun perceptualBrightness(c: Color): Float =
+            0.2126f * c.red + 0.7152f * c.green + 0.0722f * c.blue
+
+        RushAppTheme.entries.filter { it.isDark }.forEach { theme ->
+            val scheme = colorSchemeFor(theme)
+            assertEquals("${theme.key} onBackground must be white", Color.White, scheme.onBackground)
+            assertEquals("${theme.key} onSurface must be white", Color.White, scheme.onSurface)
+            assertTrue(
+                "${theme.key} onSurfaceVariant must remain bright and readable",
+                perceptualBrightness(scheme.onSurfaceVariant) > 0.45f && scheme.onSurfaceVariant.alpha >= 0.7f
+            )
+            assertTrue(
+                "${theme.key} onSecondaryContainer must remain readable",
+                perceptualBrightness(scheme.onSecondaryContainer) > 0.7f
+            )
+        }
+
+        // Verify Dark Glassy Gloss contains zero violet/purple accents across palette & tokens
+        val glassScheme = colorSchemeFor(RushAppTheme.DARK_GLASSY_GLOSS)
+        val glassTokens = tokensFor(RushAppTheme.DARK_GLASSY_GLOSS)
+        val glassColors = listOf(
+            glassScheme.primary,
+            glassScheme.secondary,
+            glassScheme.tertiary,
+            glassScheme.background,
+            glassScheme.surface,
+            glassScheme.surfaceVariant,
+            glassTokens.surfaceTop,
+            glassTokens.surfaceBottom,
+            glassTokens.topBarContainer,
+            glassTokens.drawerContainer
+        ) + glassTokens.backdropGradient
+        glassColors.forEach { c ->
+            val saturationSpread = maxOf(c.red, c.green, c.blue) - minOf(c.red, c.green, c.blue)
+            assertTrue(
+                "Dark Glassy Gloss surface/accent should remain neutral smoked charcoal/white without violet tint: $c",
+                saturationSpread <= 0.12f
+            )
+        }
+    }
 }

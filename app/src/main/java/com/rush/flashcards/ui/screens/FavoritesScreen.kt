@@ -53,7 +53,8 @@ fun FavoritesScreen(
                 Text(
                     "No favorite decks yet",
                     style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onBackground
                 )
                 Text(
                     "Tap the star on any Main Deck or Subdeck to pin it here.",
@@ -68,6 +69,7 @@ fun FavoritesScreen(
                 Surface(
                     tonalElevation = 3.dp,
                     color = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -114,7 +116,8 @@ fun FavoritesScreen(
                     Text(
                         "Favorite Decks (${favoriteDecks.size})",
                         style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onBackground
                     )
                 }
                 items(gridRows.size) { rowIdx ->

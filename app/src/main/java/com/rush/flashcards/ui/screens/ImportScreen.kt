@@ -24,7 +24,9 @@ import com.rush.flashcards.data.repository.ApkgImportSummary
 import com.rush.flashcards.ui.QuizletBatchItemStatus
 import com.rush.flashcards.ui.QuizletBulkImportState
 import com.rush.flashcards.ui.QuizletFolderImportState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import com.rush.flashcards.ui.components.QuizletWebViewDialog
+import com.rush.flashcards.ui.components.RushGlassSubSurface
 import com.rush.flashcards.ui.components.RushModernCard
 
 private enum class ImportTab(val label: String) {
@@ -107,6 +109,19 @@ fun ImportScreen(
         allDecks.filter { it.deck.isMainDeck || it.deck.parentDeckId == null }
     }
 
+    val tabChipColors = FilterChipDefaults.filterChipColors(
+        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+        selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+        labelColor = MaterialTheme.colorScheme.onBackground,
+        iconColor = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+    val subChipColors = FilterChipDefaults.filterChipColors(
+        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+        labelColor = MaterialTheme.colorScheme.onSurface
+    )
+
     Column(
         verticalArrangement = Arrangement.spacedBy(12.dp),
         modifier = Modifier
@@ -122,19 +137,22 @@ fun ImportScreen(
                 selected = selectedTab == ImportTab.QUIZLET,
                 onClick = { selectedTab = ImportTab.QUIZLET },
                 leadingIcon = { Icon(Icons.Filled.Link, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                label = { Text("Quizlet") }
+                label = { Text("Quizlet") },
+                colors = tabChipColors
             )
             FilterChip(
                 selected = selectedTab == ImportTab.FILE,
                 onClick = { selectedTab = ImportTab.FILE },
                 leadingIcon = { Icon(Icons.Filled.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                label = { Text("File") }
+                label = { Text("File") },
+                colors = tabChipColors
             )
             FilterChip(
                 selected = selectedTab == ImportTab.TEXT,
                 onClick = { selectedTab = ImportTab.TEXT },
                 leadingIcon = { Icon(Icons.Filled.TextFields, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                label = { Text("Text") }
+                label = { Text("Text") },
+                colors = tabChipColors
             )
         }
 
@@ -150,22 +168,25 @@ fun ImportScreen(
                             FilterChip(
                                 selected = quizletMode == QuizletMode.SINGLE,
                                 onClick = { quizletMode = QuizletMode.SINGLE },
-                                label = { Text("Single Link") }
+                                label = { Text("Single Link") },
+                                colors = subChipColors
                             )
                             FilterChip(
                                 selected = quizletMode == QuizletMode.FOLDER,
                                 onClick = { quizletMode = QuizletMode.FOLDER },
-                                label = { Text("Quizlet Folder") }
+                                label = { Text("Quizlet Folder") },
+                                colors = subChipColors
                             )
                             FilterChip(
                                 selected = quizletMode == QuizletMode.BULK,
                                 onClick = { quizletMode = QuizletMode.BULK },
-                                label = { Text("Multiple Links") }
+                                label = { Text("Multiple Links") },
+                                colors = subChipColors
                             )
                         }
 
                         if (quizletMode == QuizletMode.SINGLE) {
-                            Text("Quizlet Link", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Text("Quizlet Link", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
                             OutlinedTextField(
                                 value = quizletUrl,
                                 onValueChange = { quizletUrl = it },
@@ -297,9 +318,8 @@ fun ImportScreen(
                             }
                             HorizontalDivider()
                             quizletFolderState.sets.forEach { item ->
-                                Surface(
-                                    tonalElevation = 1.dp,
-                                    shape = MaterialTheme.shapes.small,
+                                RushGlassSubSurface(
+                                    shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Row(
@@ -314,7 +334,12 @@ fun ImportScreen(
                                             }
                                         )
                                         Column(modifier = Modifier.weight(1f)) {
-                                            Text(item.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                            Text(
+                                                item.title,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
                                             val meta = buildString {
                                                 append("Set #${item.setId}")
                                                 item.cardCount?.let { append(" • $it cards") }
@@ -435,13 +460,15 @@ fun ImportScreen(
                                 FilterChip(
                                     selected = quizletBulkState.destinationMainDeckId == null,
                                     onClick = { onSetQuizletBulkDestination(null) },
-                                    label = { Text("Top-Level (Separate Decks)") }
+                                    label = { Text("Top-Level (Separate Decks)") },
+                                    colors = subChipColors
                                 )
                                 majorDecks.forEach { d ->
                                     FilterChip(
                                         selected = quizletBulkState.destinationMainDeckId == d.deck.id,
                                         onClick = { onSetQuizletBulkDestination(d.deck.id) },
-                                        label = { Text(d.deck.title) }
+                                        label = { Text(d.deck.title) },
+                                        colors = subChipColors
                                     )
                                 }
                             }
@@ -449,9 +476,8 @@ fun ImportScreen(
                             HorizontalDivider()
 
                             quizletBulkState.drafts.forEach { draft ->
-                                Surface(
-                                    tonalElevation = 1.dp,
-                                    shape = MaterialTheme.shapes.small,
+                                RushGlassSubSurface(
+                                    shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Column(
@@ -693,7 +719,8 @@ fun ImportScreen(
                                     sepOverride = opt
                                     onParseBulkText(pastedText, formatOverride, opt, frontCol, backCol, null, hasHeader)
                                 },
-                                label = { Text(opt.label) }
+                                label = { Text(opt.label) },
+                                colors = subChipColors
                             )
                         }
                     }
@@ -706,7 +733,7 @@ fun ImportScreen(
                                 onParseBulkText(pastedText, formatOverride, sepOverride, frontCol, backCol, null, it)
                             }
                         )
-                        Text("First row is header", style = MaterialTheme.typography.bodySmall)
+                        Text("First row is header", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
                     }
 
                     if (bulkParseResult.columnCount >= 2) {
@@ -741,13 +768,15 @@ fun ImportScreen(
                         FilterChip(
                             selected = targetDeckId == null,
                             onClick = { targetDeckId = null },
-                            label = { Text("+ New Deck") }
+                            label = { Text("+ New Deck") },
+                            colors = subChipColors
                         )
                         allDecks.forEach { d ->
                             FilterChip(
                                 selected = targetDeckId == d.deck.id,
                                 onClick = { targetDeckId = d.deck.id },
-                                label = { Text(d.deck.title) }
+                                label = { Text(d.deck.title) },
+                                colors = subChipColors
                             )
                         }
                     }
@@ -768,13 +797,15 @@ fun ImportScreen(
                                 FilterChip(
                                     selected = selectedCatId == null,
                                     onClick = { selectedCatId = null },
-                                    label = { Text("No Category") }
+                                    label = { Text("No Category") },
+                                    colors = subChipColors
                                 )
                                 categories.forEach { c ->
                                     FilterChip(
                                         selected = selectedCatId == c.id,
                                         onClick = { selectedCatId = c.id },
-                                        label = { Text(c.name) }
+                                        label = { Text(c.name) },
+                                        colors = subChipColors
                                     )
                                 }
                             }
@@ -808,7 +839,7 @@ fun ImportScreen(
 
                     bulkParseResult.previewCards.filter { it.isDuplicate }.forEach { row ->
                         val match = row.duplicateMatch
-                        ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                        RushModernCard(modifier = Modifier.fillMaxWidth()) {
                             Column(
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                                 modifier = Modifier.padding(10.dp)
@@ -889,7 +920,7 @@ fun ImportScreen(
                                     color = MaterialTheme.colorScheme.tertiary
                                 )
                                 preview.duplicates.forEach { duplicate ->
-                                    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                                    RushModernCard(modifier = Modifier.fillMaxWidth()) {
                                         Column(
                                             verticalArrangement = Arrangement.spacedBy(6.dp),
                                             modifier = Modifier.padding(10.dp)
@@ -1015,7 +1046,7 @@ fun ImportScreen(
                 ) {
                     Text("Each card matched at least 80% on both question and answer. Choose which flagged cards to keep.")
                     importDuplicateReview.forEach { duplicate ->
-                        ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                        RushModernCard(modifier = Modifier.fillMaxWidth()) {
                             Column(
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                                 modifier = Modifier.padding(10.dp)

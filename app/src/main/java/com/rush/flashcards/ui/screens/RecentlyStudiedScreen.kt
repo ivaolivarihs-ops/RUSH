@@ -19,6 +19,7 @@ import com.rush.flashcards.data.local.dao.DeckWithStats
 import com.rush.flashcards.data.local.entity.ActivityLogEntity
 import com.rush.flashcards.data.local.entity.ActivityType
 import com.rush.flashcards.ui.components.DeckCard
+import com.rush.flashcards.ui.components.RushGlassSubSurface
 import com.rush.flashcards.ui.components.RushModernCard
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -54,10 +55,14 @@ fun RecentlyStudiedScreen(
                     Text(
                         "Recent Activity",
                         style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onBackground
                     )
                 }
-                OutlinedButton(onClick = { showConfirmClear = true }) {
+                OutlinedButton(
+                    onClick = { showConfirmClear = true },
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onBackground)
+                ) {
                     Icon(Icons.Filled.CleaningServices, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("Clear Activity")
@@ -95,7 +100,8 @@ fun RecentlyStudiedScreen(
                         Text(
                             "Recently Studied Decks (${recentDecks.size})",
                             style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onBackground
                         )
                     }
                     items(recentDecks, key = { "rd_${it.deck.id}" }) { item ->
@@ -173,16 +179,16 @@ private fun ActivityLogCard(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier.padding(12.dp)
         ) {
-            Surface(
-                color = MaterialTheme.colorScheme.primaryContainer,
-                shape = RoundedCornerShape(8.dp),
+            RushGlassSubSurface(
+                shape = RoundedCornerShape(10.dp),
+                highlighted = true,
                 modifier = Modifier.size(36.dp)
             ) {
-                Box(contentAlignment = Alignment.Center) {
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
                     Icon(
                         imageVector = icon,
                         contentDescription = typeLabel,
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(20.dp)
                     )
                 }
@@ -213,6 +219,7 @@ private fun ActivityLogCard(
                     text = log.itemName,
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )

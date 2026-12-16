@@ -1,5 +1,6 @@
 package com.rush.flashcards.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -25,6 +26,7 @@ import com.rush.flashcards.data.local.entity.CategoryEntity
 import com.rush.flashcards.domain.DeckOrganizer
 import com.rush.flashcards.ui.components.DeckCard
 import com.rush.flashcards.ui.components.RushModernCard
+import com.rush.flashcards.ui.theme.LocalRushThemeTokens
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -99,8 +101,19 @@ fun AllDecksScreen(
     }
     val dateFormatter = remember { SimpleDateFormat("MMM d, yyyy • h:mm a", Locale.getDefault()) }
 
+    val tokens = LocalRushThemeTokens.current
+    val chipColors = FilterChipDefaults.filterChipColors(
+        containerColor = if (tokens.isGlossy && tokens.isDark) Color(0x18FFFFFF) else Color.Transparent,
+        labelColor = MaterialTheme.colorScheme.onBackground,
+        iconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+        selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimaryContainer
+    )
+
     Scaffold(
         containerColor = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onBackground,
         floatingActionButton = {
             if (activeTab == AllDecksTab.DECKS && !isMoveModeActive) {
                 FloatingActionButton(onClick = { showCreateDialog = true }) {
@@ -120,12 +133,14 @@ fun AllDecksScreen(
                 FilterChip(
                     selected = activeTab == AllDecksTab.DECKS,
                     onClick = { activeTab = AllDecksTab.DECKS },
+                    colors = chipColors,
                     leadingIcon = { Icon(Icons.Filled.Style, contentDescription = null, modifier = Modifier.size(18.dp)) },
                     label = { Text("Decks (${decks.size})") }
                 )
                 FilterChip(
                     selected = activeTab == AllDecksTab.RECENTLY_ADDED,
                     onClick = { activeTab = AllDecksTab.RECENTLY_ADDED },
+                    colors = chipColors,
                     leadingIcon = { Icon(Icons.Filled.NewReleases, contentDescription = null, modifier = Modifier.size(18.dp)) },
                     label = { Text("Recently Added (${recentlyAddedCards.size})") }
                 )
@@ -137,6 +152,7 @@ fun AllDecksScreen(
                     Surface(
                         tonalElevation = 3.dp,
                         color = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
@@ -184,6 +200,7 @@ fun AllDecksScreen(
                         FilterChip(
                             selected = sortMode == mode,
                             onClick = { sortMode = mode },
+                            colors = chipColors,
                             label = {
                                 Text(
                                     when (mode) {
@@ -249,7 +266,7 @@ fun AllDecksScreen(
                                 modifier = Modifier.size(48.dp),
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            Text("No flashcards yet", style = MaterialTheme.typography.titleMedium)
+                            Text("No flashcards yet", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onBackground)
                             Text(
                                 "Newly created or imported flashcards will appear here grouped by Main Deck and Subdeck.",
                                 style = MaterialTheme.typography.bodySmall,
@@ -304,6 +321,7 @@ fun AllDecksScreen(
                                             subTitle,
                                             style = MaterialTheme.typography.titleMedium,
                                             fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSurface,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
@@ -327,6 +345,9 @@ fun AllDecksScreen(
                     val currentDeckId = openedRecentDeckId!!
                     Surface(
                         tonalElevation = 2.dp,
+                        color = if (tokens.isGlossy && tokens.isDark) Color(0x1EFFFFFF) else MaterialTheme.colorScheme.surfaceContainer,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        border = if (tokens.isGlossy) BorderStroke(1.dp, tokens.borderTop.copy(alpha = 0.55f)) else null,
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp, vertical = 4.dp),
@@ -458,6 +479,7 @@ fun AllDecksScreen(
                                             card.front,
                                             style = MaterialTheme.typography.bodyLarge,
                                             fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurface,
                                             maxLines = 2,
                                             overflow = TextOverflow.Ellipsis
                                         )

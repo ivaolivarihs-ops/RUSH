@@ -35,6 +35,7 @@ fun InteractiveMoveTopBanner(
 ) {
     Surface(
         color = MaterialTheme.colorScheme.secondaryContainer,
+        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
         tonalElevation = 4.dp,
         modifier = modifier.fillMaxWidth()
     ) {
@@ -103,6 +104,7 @@ fun InteractiveMoveBottomBar(
 ) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        contentColor = MaterialTheme.colorScheme.onSurface,
         tonalElevation = 8.dp,
         shadowElevation = 8.dp,
         modifier = modifier.fillMaxWidth()
@@ -134,6 +136,7 @@ fun InteractiveMoveBottomBar(
                         text = "Destination: $currentLocationTitle",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -210,6 +213,8 @@ fun QuickJumpDeckSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ) {
         Column(
@@ -222,7 +227,8 @@ fun QuickJumpDeckSheet(
             Text(
                 text = "Jump to Deck",
                 style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface
             )
             OutlinedTextField(
                 value = queryText,
@@ -258,7 +264,12 @@ fun QuickJumpDeckSheet(
                             .padding(vertical = 10.dp, horizontal = 4.dp)
                     ) {
                         Icon(Icons.Filled.Home, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        Text("Home (Top-Level)", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        Text(
+                            "Home (Top-Level)",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
                     }
                 }
                 items(results, key = { it.id }) { entry ->
@@ -281,6 +292,7 @@ fun QuickJumpDeckSheet(
                         Text(
                             text = entry.title,
                             style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)

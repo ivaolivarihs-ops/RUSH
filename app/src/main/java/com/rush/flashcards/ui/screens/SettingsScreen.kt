@@ -23,8 +23,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import com.rush.flashcards.ui.components.RushBrandIcon
+import com.rush.flashcards.ui.components.RushGlassSubSurface
 import com.rush.flashcards.ui.components.RushModernCard
 import com.rush.flashcards.ui.components.previewTokensFor
+import com.rush.flashcards.ui.theme.LocalRushThemeTokens
 import com.rush.flashcards.ui.theme.RushAppTheme
 import com.rush.flashcards.ui.theme.colorSchemeFor
 import androidx.compose.material.icons.Icons
@@ -110,7 +112,8 @@ fun SettingsScreen(
                             Text(
                                 "Theme Customization",
                                 style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
                                 "Active: ${activeTheme.displayName}",
@@ -160,24 +163,11 @@ fun SettingsScreen(
                                 val isPreviewing = previewTheme == theme
                                 val isApplied = activeTheme == theme
                                 val itemShape = RoundedCornerShape(16.dp)
-                                Surface(
+                                RushGlassSubSurface(
+                                    highlighted = isPreviewing,
                                     shape = itemShape,
-                                    color = if (isPreviewing) {
-                                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.24f)
-                                    } else {
-                                        MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.78f)
-                                    },
-                                    border = BorderStroke(
-                                        width = if (isPreviewing) 2.dp else 1.dp,
-                                        color = if (isPreviewing) {
-                                            MaterialTheme.colorScheme.primary
-                                        } else {
-                                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
-                                        }
-                                    ),
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clip(itemShape)
                                         .clickable { previewThemeKey = theme.key }
                                 ) {
                                     Row(
@@ -206,7 +196,8 @@ fun SettingsScreen(
                                                     Text(
                                                         theme.displayName,
                                                         style = MaterialTheme.typography.titleSmall,
-                                                        fontWeight = FontWeight.Bold
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = MaterialTheme.colorScheme.onSurface
                                                     )
                                                     if (theme.isGlossy) {
                                                         Surface(
@@ -275,7 +266,8 @@ fun SettingsScreen(
                         Text(
                             "Preview: ${previewTheme.displayName}",
                             style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                         ThemeVisualPreviewCard(theme = previewTheme)
 
@@ -309,7 +301,12 @@ fun SettingsScreen(
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(Icons.Filled.FormatSize, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                         Column {
-                            Text("Text Size", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Text(
+                                "Text Size",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
                             Text(
                                 "Scale text across flashcards, decks, and menus (${(textScale * 100).roundToInt()}%)",
                                 style = MaterialTheme.typography.bodySmall,
@@ -349,6 +346,11 @@ fun SettingsScreen(
                             selected = selected,
                             onClick = { onSetTextScale(value) },
                             label = { Text(label, maxLines = 1) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                labelColor = MaterialTheme.colorScheme.onSurface
+                            ),
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -372,7 +374,8 @@ fun SettingsScreen(
                         Text(
                             "Google Drive Backup & Sync",
                             style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
                             text = driveStatus.statusText,
@@ -429,7 +432,10 @@ fun SettingsScreen(
                     }
 
                     if (driveStatus.isConnected) {
-                        OutlinedButton(onClick = onDisconnectDriveFolder) {
+                        OutlinedButton(
+                            onClick = onDisconnectDriveFolder,
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)
+                        ) {
                             Text("Disconnect")
                         }
                     }
@@ -451,9 +457,8 @@ fun SettingsScreen(
                 }
 
                 if (driveStatus.needsApiConsoleSetup) {
-                    Surface(
-                        tonalElevation = 2.dp,
-                        shape = MaterialTheme.shapes.small,
+                    RushGlassSubSurface(
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
@@ -463,19 +468,22 @@ fun SettingsScreen(
                             Text(
                                 "One-Time Google Cloud Setup",
                                 style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
                                 "1. Open Google Cloud Console → Enable 'Google Drive API'.\n" +
                                     "2. Configure OAuth Consent Screen (External → add your email as Test User).\n" +
                                     "3. Create Credentials → OAuth Client ID → Android.\n" +
                                     "4. Enter this Package Name and SHA-1:",
-                                style = MaterialTheme.typography.bodySmall
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Text(
                                 "Package: ${driveStatus.appPackageName}",
                                 style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
                             )
                             if (!driveStatus.appSha1.isNullOrBlank()) {
                                 Row(
@@ -486,6 +494,7 @@ fun SettingsScreen(
                                     Text(
                                         "SHA-1: ${driveStatus.appSha1}",
                                         style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
                                         modifier = Modifier.weight(1f)
                                     )
                                     TextButton(
@@ -508,7 +517,8 @@ fun SettingsScreen(
                         Text(
                             "Connected Folder: ${driveStatus.folderName ?: driveStatus.folderId}",
                             style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                         if (!driveStatus.accountName.isNullOrBlank()) {
                             Text(
@@ -539,7 +549,12 @@ fun SettingsScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Auto-sync changes", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            Text(
+                                "Auto-sync changes",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
                             Text(
                                 "Updates rolling sync file automatically when online (never creates dated snapshots)",
                                 style = MaterialTheme.typography.labelSmall,
@@ -551,8 +566,6 @@ fun SettingsScreen(
                             onCheckedChange = onToggleAutoSync
                         )
                     }
-
-
 
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         Button(
@@ -566,7 +579,8 @@ fun SettingsScreen(
                         }
                         OutlinedButton(
                             onClick = onRefreshDriveBackups,
-                            enabled = !driveStatus.isSyncing && !driveStatus.isRestoring
+                            enabled = !driveStatus.isSyncing && !driveStatus.isRestoring,
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)
                         ) {
                             Icon(Icons.Filled.Refresh, contentDescription = "Refresh", modifier = Modifier.size(18.dp))
                         }
@@ -577,7 +591,8 @@ fun SettingsScreen(
                     Text(
                         "Available Backups in Folder (${driveStatus.availableBackups.size})",
                         style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
                     )
 
                     if (driveStatus.availableBackups.isEmpty()) {
@@ -608,7 +623,8 @@ fun SettingsScreen(
                                         val targets = if (selectedFiles.isNotEmpty()) selectedFiles else driveStatus.availableBackups
                                         onMassImportDriveFiles(targets)
                                     },
-                                    enabled = !driveStatus.isRestoring && !driveStatus.isSyncing && driveStatus.availableBackups.isNotEmpty()
+                                    enabled = !driveStatus.isRestoring && !driveStatus.isSyncing && driveStatus.availableBackups.isNotEmpty(),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)
                                 ) {
                                     Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(6.dp))
@@ -623,9 +639,9 @@ fun SettingsScreen(
                             }
                             driveStatus.availableBackups.forEach { file ->
                                 val isChecked = file.id in selectedIds
-                                Surface(
-                                    tonalElevation = 1.dp,
-                                    shape = MaterialTheme.shapes.small,
+                                RushGlassSubSurface(
+                                    highlighted = isChecked,
+                                    shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Row(
@@ -641,7 +657,12 @@ fun SettingsScreen(
                                             enabled = !driveStatus.isRestoring && !driveStatus.isSyncing
                                         )
                                         Column(modifier = Modifier.weight(1f)) {
-                                            Text(file.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                            Text(
+                                                file.name,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.Medium,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
                                             val kind = if (file.name.endsWith(" RUSH.apkg") || file.name.startsWith("RUSH_Backup_")) {
                                                 "Dated snapshot"
                                             } else if (file.name == "rush_sync_latest.apkg") {
@@ -897,11 +918,17 @@ private fun GuidesSectionCard() {
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Icon(Icons.Filled.HelpOutline, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                    Text("Guides & Tips", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text(
+                        "Guides & Tips",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
                 }
                 Icon(
                     if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
-                    contentDescription = if (expanded) "Collapse" else "Expand"
+                    contentDescription = if (expanded) "Collapse" else "Expand",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
 
@@ -931,7 +958,12 @@ private fun GuidesSectionCard() {
 @Composable
 private fun GuideItem(title: String, body: String) {
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(title, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+        Text(
+            title,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface
+        )
         Text(body, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }

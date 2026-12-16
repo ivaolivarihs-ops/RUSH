@@ -268,7 +268,9 @@ fun RushAppShell(vm: RushViewModel) {
                                 alpha = if (themeTokens.isGlossy) 0.72f else 0.90f
                             ),
                             selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                            selectedTextColor = MaterialTheme.colorScheme.onPrimaryContainer
+                            selectedTextColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            unselectedTextColor = MaterialTheme.colorScheme.onSurface
                         ),
                         onClick = {
                             scope.launch { drawerState.close() }
@@ -282,6 +284,7 @@ fun RushAppShell(vm: RushViewModel) {
     ) {
         Scaffold(
             containerColor = Color.Transparent,
+            contentColor = MaterialTheme.colorScheme.onBackground,
             snackbarHost = { SnackbarHost(snackbarHostState) },
             topBar = {
                 Column {

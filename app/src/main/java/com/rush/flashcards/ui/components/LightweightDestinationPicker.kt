@@ -90,6 +90,8 @@ fun LightweightDestinationPickerSheet(
 
     ModalBottomSheet(
         onDismissRequest = { if (!isExecutingMove) onDismiss() },
+        containerColor = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ) {
         Column(
@@ -106,7 +108,8 @@ fun LightweightDestinationPickerSheet(
             Text(
                 text = headerTitle,
                 style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface
             )
 
             IsolatedDestinationSearchInput(
@@ -129,12 +132,17 @@ fun LightweightDestinationPickerSheet(
                     IconButton(
                         onClick = { currentParentId = currentFolder?.parentDeckId }
                     ) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Back",
+                            tint = MaterialTheme.colorScheme.onSurface
+                        )
                     }
                     Text(
                         text = currentFolder?.title.orEmpty(),
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
@@ -323,6 +331,7 @@ private fun NameOnlyDestinationRow(
         Text(
             text = name,
             style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier
@@ -339,7 +348,8 @@ private fun NameOnlyDestinationRow(
             IconButton(onClick = onOpenNested) {
                 Icon(
                     Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                    contentDescription = "Open subdecks"
+                    contentDescription = "Open subdecks",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }

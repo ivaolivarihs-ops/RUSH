@@ -317,6 +317,8 @@ fun CardEditorDialog(
         Surface(
             modifier = Modifier.fillMaxSize().padding(12.dp),
             shape = MaterialTheme.shapes.large,
+            color = MaterialTheme.colorScheme.background,
+            contentColor = MaterialTheme.colorScheme.onBackground,
             tonalElevation = 4.dp
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
@@ -329,7 +331,8 @@ fun CardEditorDialog(
                         Text(
                             if (existingCard == null) "New Card" else "Edit Card",
                             style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onBackground
                         )
                         if (saveStatus.isNotBlank()) {
                             Text(
@@ -344,10 +347,21 @@ fun CardEditorDialog(
                             selected = showPreview,
                             onClick = { showPreview = !showPreview },
                             leadingIcon = { Icon(Icons.Filled.Visibility, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                            label = { Text("Preview") }
+                            label = { Text("Preview") },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                labelColor = MaterialTheme.colorScheme.onBackground,
+                                iconColor = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         )
                         IconButton(onClick = onDismiss) {
-                            Icon(Icons.Filled.Close, contentDescription = "Close")
+                            Icon(
+                                Icons.Filled.Close,
+                                contentDescription = "Close",
+                                tint = MaterialTheme.colorScheme.onBackground
+                            )
                         }
                     }
                 }
@@ -373,13 +387,19 @@ fun CardEditorDialog(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
                         ) {
+                            val typeChipColors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                labelColor = MaterialTheme.colorScheme.onBackground
+                            )
                             FilterChip(
                                 selected = !isManualOverride,
                                 onClick = {
                                     isManualOverride = false
                                     selectedCardType = null
                                 },
-                                label = { Text("Auto") }
+                                label = { Text("Auto") },
+                                colors = typeChipColors
                             )
                             CardType.entries.forEach { type ->
                                 FilterChip(
@@ -391,7 +411,8 @@ fun CardEditorDialog(
                                             mcqQuestion = front
                                         }
                                     },
-                                    label = { Text(type.label) }
+                                    label = { Text(type.label) },
+                                    colors = typeChipColors
                                 )
                             }
                         }
@@ -403,6 +424,9 @@ fun CardEditorDialog(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
                     ) {
+                        val toolChipColors = AssistChipDefaults.assistChipColors(
+                            labelColor = MaterialTheme.colorScheme.onBackground
+                        )
                         if (hasFrontSelection) {
                             FilledTonalButton(
                                 onClick = { applyHighlightToCloze() },
@@ -411,12 +435,12 @@ fun CardEditorDialog(
                                 Text("Cloze (c${ClozeParser.nextClozeIndex(front)})")
                             }
                         } else {
-                            AssistChip(onClick = { applyHighlightToCloze() }, label = { Text("+ Cloze") })
+                            AssistChip(onClick = { applyHighlightToCloze() }, label = { Text("+ Cloze") }, colors = toolChipColors)
                         }
-                        AssistChip(onClick = { applyFormatting("**") }, label = { Text("B", fontWeight = FontWeight.Bold) })
-                        AssistChip(onClick = { applyFormatting("*") }, label = { Text("I") })
-                        AssistChip(onClick = { applyFormatting("__") }, label = { Text("U") })
-                        AssistChip(onClick = { applyFormatting("`") }, label = { Text("Code") })
+                        AssistChip(onClick = { applyFormatting("**") }, label = { Text("B", fontWeight = FontWeight.Bold) }, colors = toolChipColors)
+                        AssistChip(onClick = { applyFormatting("*") }, label = { Text("I") }, colors = toolChipColors)
+                        AssistChip(onClick = { applyFormatting("__") }, label = { Text("U") }, colors = toolChipColors)
+                        AssistChip(onClick = { applyFormatting("`") }, label = { Text("Code") }, colors = toolChipColors)
                         AssistChip(
                             onClick = {
                                 if (activeField == CardSide.FRONT) {
@@ -427,13 +451,14 @@ fun CardEditorDialog(
                                     backValue = TextFieldValue(t, TextRange(t.length))
                                 }
                             },
-                            label = { Text("• List") }
+                            label = { Text("• List") },
+                            colors = toolChipColors
                         )
                     }
 
                     if (showPreview) {
                         val clozeIndices = remember(front) { ClozeParser.extractClozeIndices(front) }
-                        ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                        RushModernCard(modifier = Modifier.fillMaxWidth()) {
                             Column(
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier.padding(12.dp)
@@ -450,7 +475,11 @@ fun CardEditorDialog(
                                     front.ifBlank { "(Question empty)" }
                                 }
                                 Text("Question", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                FormattedCardText(text = previewFront, style = MaterialTheme.typography.titleMedium)
+                                FormattedCardText(
+                                    text = previewFront,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
                                 HorizontalDivider()
                                 Text("Answer", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 if (clozeIndices.isNotEmpty()) {
@@ -461,7 +490,11 @@ fun CardEditorDialog(
                                     )
                                 }
                                 if (back.isNotBlank()) {
-                                    FormattedCardText(text = back, style = MaterialTheme.typography.bodyMedium)
+                                    FormattedCardText(
+                                        text = back,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
                                 }
                             }
                         }
@@ -507,13 +540,20 @@ fun CardEditorDialog(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            OutlinedButton(onClick = { frontImagePicker.launch("image/*") }) {
+                            OutlinedButton(
+                                onClick = { frontImagePicker.launch("image/*") },
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onBackground)
+                            ) {
                                 Icon(Icons.Filled.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
                                 Text("Image")
                             }
                             if (existingCard == null && pendingFrontUris.isNotEmpty()) {
-                                Text("${pendingFrontUris.size} attached", style = MaterialTheme.typography.labelMedium)
+                                Text(
+                                    "${pendingFrontUris.size} attached",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                         }
                         IconButton(
@@ -555,9 +595,14 @@ fun CardEditorDialog(
                                         modifier = Modifier.size(64.dp)
                                     )
                                 }
-                                Text("Question image", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                                Text(
+                                    "Question image",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                    modifier = Modifier.weight(1f)
+                                )
                                 IconButton(onClick = { onRemoveExistingImage(img) }) {
-                                    Icon(Icons.Filled.Delete, contentDescription = "Remove")
+                                    Icon(Icons.Filled.Delete, contentDescription = "Remove", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
                         }
@@ -576,13 +621,20 @@ fun CardEditorDialog(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        OutlinedButton(onClick = { backImagePicker.launch("image/*") }) {
+                        OutlinedButton(
+                            onClick = { backImagePicker.launch("image/*") },
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onBackground)
+                        ) {
                             Icon(Icons.Filled.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
                             Text("Image")
                         }
                         if (existingCard == null && pendingBackUris.isNotEmpty()) {
-                            Text("${pendingBackUris.size} attached", style = MaterialTheme.typography.labelMedium)
+                            Text(
+                                "${pendingBackUris.size} attached",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
 
@@ -603,16 +655,21 @@ fun CardEditorDialog(
                                         modifier = Modifier.size(64.dp)
                                     )
                                 }
-                                Text("Answer image", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                                Text(
+                                    "Answer image",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                    modifier = Modifier.weight(1f)
+                                )
                                 IconButton(onClick = { onRemoveExistingImage(img) }) {
-                                    Icon(Icons.Filled.Delete, contentDescription = "Remove")
+                                    Icon(Icons.Filled.Delete, contentDescription = "Remove", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
                         }
                     }
 
                     if (effectiveCardType == CardType.MULTIPLE_CHOICE) {
-                        ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                        RushModernCard(modifier = Modifier.fillMaxWidth()) {
                             Column(
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier.padding(12.dp)
@@ -699,7 +756,11 @@ fun CardEditorDialog(
                     if (existingCard != null && allDecks.size > 1) {
                         Box {
                             val selectedTitle = allDecks.firstOrNull { it.deck.id == selectedDeckId }?.deck?.title ?: "Current Deck"
-                            OutlinedButton(onClick = { showDeckDropdown = true }, modifier = Modifier.fillMaxWidth()) {
+                            OutlinedButton(
+                                onClick = { showDeckDropdown = true },
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onBackground),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
                                 Text("Deck: $selectedTitle")
                             }
                             DropdownMenu(expanded = showDeckDropdown, onDismissRequest = { showDeckDropdown = false }) {
@@ -716,7 +777,11 @@ fun CardEditorDialog(
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(checked = resetScheduling, onCheckedChange = { resetScheduling = it })
-                            Text("Reset scheduling progress on save", style = MaterialTheme.typography.bodySmall)
+                            Text(
+                                "Reset scheduling progress on save",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onBackground
+                            )
                         }
                     }
                 }
@@ -728,7 +793,10 @@ fun CardEditorDialog(
                     modifier = Modifier.fillMaxWidth().padding(12.dp)
                 ) {
                     if (existingCard == null) {
-                        OutlinedButton(onClick = onDismiss) { Text("Cancel") }
+                        OutlinedButton(
+                            onClick = onDismiss,
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onBackground)
+                        ) { Text("Cancel") }
                         Button(
                             onClick = {
                                 onSaveNew(

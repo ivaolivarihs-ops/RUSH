@@ -82,23 +82,28 @@ fun StudyTimerBar(
                     MaterialTheme.colorScheme.onErrorContainer
                 } else {
                     MaterialTheme.colorScheme.onSecondaryContainer
-                }
+                },
+                selectedLeadingIconColor = if (remainingSec == 0) {
+                    MaterialTheme.colorScheme.onErrorContainer
+                } else {
+                    MaterialTheme.colorScheme.onSecondaryContainer
+                },
+                labelColor = MaterialTheme.colorScheme.onBackground,
+                iconColor = MaterialTheme.colorScheme.onSurfaceVariant
             )
         )
 
         Box {
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant)
-                    .clickable { showDurationMenu = true }
-                    .padding(horizontal = 8.dp, vertical = 6.dp)
+            RushGlassSubSurface(
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier.clickable { showDurationMenu = true }
             ) {
                 Text(
                     "${durationSec}s",
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
                 )
             }
             DropdownMenu(expanded = showDurationMenu, onDismissRequest = { showDurationMenu = false }) {

@@ -74,6 +74,7 @@ fun CategoriesScreen(
 
     Scaffold(
         containerColor = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onBackground,
         floatingActionButton = {
             if (!isMoveModeActive) {
                 FloatingActionButton(onClick = { showCreate = true }) {
@@ -87,6 +88,7 @@ fun CategoriesScreen(
                 Surface(
                     tonalElevation = 3.dp,
                     color = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -143,11 +145,16 @@ fun CategoriesScreen(
                             Text(
                                 activeCat?.name ?: "Category",
                                 style = MaterialTheme.typography.titleLarge,
+                                color = MaterialTheme.colorScheme.onBackground,
                                 modifier = Modifier.weight(1f)
                             )
                             if (activeCat != null && !isMoveModeActive) {
                                 IconButton(onClick = { renameTarget = activeCat }) {
-                                    Icon(Icons.Filled.Edit, contentDescription = "Rename Category")
+                                    Icon(
+                                        Icons.Filled.Edit,
+                                        contentDescription = "Rename Category",
+                                        tint = MaterialTheme.colorScheme.onBackground
+                                    )
                                 }
                                 IconButton(onClick = { deleteTarget = activeCat }) {
                                     Icon(
@@ -214,11 +221,20 @@ fun CategoriesScreen(
                             ) {
                                 Icon(Icons.Filled.Folder, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                                 Spacer(Modifier.width(12.dp))
-                                Text(cat.name, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                                Text(
+                                    cat.name,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f)
+                                )
                                 if (!isMoveModeActive) {
                                     Box {
                                         IconButton(onClick = { menuCategoryId = cat.id }) {
-                                            Icon(Icons.Filled.MoreVert, contentDescription = "Category Options")
+                                            Icon(
+                                                Icons.Filled.MoreVert,
+                                                contentDescription = "Category Options",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
                                         }
                                         DropdownMenu(
                                             expanded = menuCategoryId == cat.id,

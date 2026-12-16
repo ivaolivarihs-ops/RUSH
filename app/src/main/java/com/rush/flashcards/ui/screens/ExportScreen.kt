@@ -29,6 +29,12 @@ fun ExportScreen(
     var selectedDeckIds by remember(allDecks) { mutableStateOf(allDecks.map { it.deck.id }.toSet()) }
     var pendingApkgExport by remember { mutableStateOf<Pair<Set<String>?, String>?>(null) }
 
+    val chipColors = FilterChipDefaults.filterChipColors(
+        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+        labelColor = MaterialTheme.colorScheme.onSurface
+    )
+
     Column(
         verticalArrangement = Arrangement.spacedBy(16.dp),
         modifier = Modifier
@@ -38,7 +44,12 @@ fun ExportScreen(
     ) {
         RushModernCard(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Format", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(
+                    "Format",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
@@ -47,7 +58,8 @@ fun ExportScreen(
                         FilterChip(
                             selected = selectedFormat == fmt,
                             onClick = { selectedFormat = fmt },
-                            label = { Text(fmt.label) }
+                            label = { Text(fmt.label) },
+                            colors = chipColors
                         )
                     }
                 }
@@ -67,24 +79,35 @@ fun ExportScreen(
 
         RushModernCard(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Scope", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(
+                    "Scope",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(
                         selected = exportAll,
                         onClick = { exportAll = true },
-                        label = { Text("All (${allDecks.size})") }
+                        label = { Text("All (${allDecks.size})") },
+                        colors = chipColors
                     )
                     FilterChip(
                         selected = !exportAll,
                         onClick = { exportAll = false },
-                        label = { Text("Select Decks") }
+                        label = { Text("Select Decks") },
+                        colors = chipColors
                     )
                 }
 
                 if (!exportAll) {
                     HorizontalDivider()
                     if (allDecks.isEmpty()) {
-                        Text("No decks available.", style = MaterialTheme.typography.bodySmall)
+                        Text(
+                            "No decks available.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     } else {
                         allDecks.forEach { item ->
                             Row(
@@ -101,7 +124,11 @@ fun ExportScreen(
                                         }
                                     }
                                 )
-                                Text("${item.deck.title} (${item.totalCards})", style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    "${item.deck.title} (${item.totalCards})",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
                             }
                         }
                     }

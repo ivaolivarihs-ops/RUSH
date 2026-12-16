@@ -14,8 +14,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
@@ -101,9 +104,14 @@ fun RushAmbientBackdrop(
                         radius = size.width * 0.85f
                     )
                 }
-            },
-        content = content
-    )
+            }
+    ) {
+        CompositionLocalProvider(
+            LocalContentColor provides MaterialTheme.colorScheme.onBackground
+        ) {
+            content()
+        }
+    }
 }
 
 /**
@@ -118,6 +126,11 @@ fun RushModernCard(
     content: @Composable ColumnScope.() -> Unit
 ) {
     val tokens = tokensOverride ?: LocalRushThemeTokens.current
+    val resolvedContentColor = if (tokensOverride != null) {
+        if (tokensOverride.isDark) Color.White else MaterialTheme.colorScheme.onSurface
+    } else {
+        MaterialTheme.colorScheme.onSurface
+    }
     if (tokens.isGlossy) {
         Box(
             modifier = modifier
@@ -130,14 +143,13 @@ fun RushModernCard(
                 .drawWithContent {
                     drawContent()
                     drawRect(
-                        brush = Brush.linearGradient(
+                        brush = Brush.verticalGradient(
                             colors = listOf(
                                 tokens.sheenColor,
-                                Color.Transparent,
                                 Color.Transparent
                             ),
-                            start = Offset.Zero,
-                            end = Offset(size.width * 0.7f, size.height * 0.55f)
+                            startY = 0f,
+                            endY = size.height * 0.45f
                         )
                     )
                 }
@@ -149,13 +161,16 @@ fun RushModernCard(
                     shape = shape
                 )
         ) {
-            Column(modifier = Modifier.fillMaxWidth(), content = content)
+            CompositionLocalProvider(LocalContentColor provides resolvedContentColor) {
+                Column(modifier = Modifier.fillMaxWidth(), content = content)
+            }
         }
     } else {
         ElevatedCard(
             shape = shape,
             colors = CardDefaults.elevatedCardColors(
-                containerColor = MaterialTheme.colorScheme.surface
+                containerColor = MaterialTheme.colorScheme.surface,
+                contentColor = resolvedContentColor
             ),
             elevation = CardDefaults.elevatedCardElevation(defaultElevation = 2.dp),
             modifier = modifier.border(
@@ -163,7 +178,93 @@ fun RushModernCard(
                 shape = shape
             )
         ) {
-            content()
+            CompositionLocalProvider(LocalContentColor provides resolvedContentColor) {
+                content()
+            }
+        }
+    }
+}
+
+/**
+ * Nested rounded surface for inner metric boxes, battery-health tiles, recommendation rows,
+ * and option cards so every inner container inherits glass highlights and legible typography.
+ */
+@Composable
+fun RushGlassSubSurface(
+    modifier: Modifier = Modifier,
+    shape: Shape = RoundedCornerShape(14.dp),
+    highlighted: Boolean = false,
+    content: @Composable BoxScope.() -> Unit
+) {
+    val tokens = LocalRushThemeTokens.current
+    if (tokens.isGlossy) {
+        val topFill = if (tokens.isDark) {
+            if (highlighted) Color(0x40FFFFFF) else Color(0x21FFFFFF)
+        } else {
+            if (highlighted) Color(0xF5FFFFFF) else Color(0xC8FFFFFF)
+        }
+        val bottomFill = if (tokens.isDark) {
+            if (highlighted) Color(0x1EFFFFFF) else Color(0x0DFFFFFF)
+        } else {
+            if (highlighted) Color(0xE0FFDCE6) else Color(0x9EFFE9E2)
+        }
+        val borderTop = if (highlighted) {
+            if (tokens.isDark) Color(0xB8FFFFFF) else MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
+        } else {
+            tokens.borderTop.copy(alpha = if (tokens.isDark) 0.55f else 0.90f)
+        }
+        val borderBottom = if (highlighted) {
+            if (tokens.isDark) Color(0x52FFFFFF) else MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+        } else {
+            tokens.borderBottom.copy(alpha = if (tokens.isDark) 0.35f else 0.75f)
+        }
+        Box(
+            modifier = modifier
+                .clip(shape)
+                .background(brush = Brush.verticalGradient(colors = listOf(topFill, bottomFill)))
+                .drawWithContent {
+                    drawContent()
+                    drawRect(
+                        brush = Brush.verticalGradient(
+                            colors = listOf(
+                                Color.White.copy(alpha = if (tokens.isDark) 0.07f else 0.35f),
+                                Color.Transparent
+                            ),
+                            startY = 0f,
+                            endY = size.height * 0.42f
+                        )
+                    )
+                }
+                .border(
+                    width = if (highlighted) 1.5.dp else 1.dp,
+                    brush = Brush.verticalGradient(colors = listOf(borderTop, borderBottom)),
+                    shape = shape
+                )
+        ) {
+            CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
+                content()
+            }
+        }
+    } else {
+        Surface(
+            shape = shape,
+            color = if (highlighted) {
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+            } else {
+                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+            },
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            border = BorderStroke(
+                width = if (highlighted) 1.5.dp else 0.75.dp,
+                color = if (highlighted) {
+                    MaterialTheme.colorScheme.primary.copy(alpha = 0.8f)
+                } else {
+                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+                }
+            ),
+            modifier = modifier
+        ) {
+            Box(content = content)
         }
     }
 }
@@ -179,6 +280,16 @@ fun Modifier.rushGlassSurface(
                 colors = listOf(tokens.surfaceTop, tokens.surfaceBottom)
             )
         )
+        .drawWithContent {
+            drawContent()
+            drawRect(
+                brush = Brush.verticalGradient(
+                    colors = listOf(tokens.sheenColor, Color.Transparent),
+                    startY = 0f,
+                    endY = size.height * 0.45f
+                )
+            )
+        }
         .border(
             width = 1.dp,
             brush = Brush.verticalGradient(

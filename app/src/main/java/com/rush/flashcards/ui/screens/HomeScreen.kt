@@ -1,5 +1,6 @@
 package com.rush.flashcards.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.horizontalScroll
@@ -19,6 +20,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
@@ -31,6 +33,7 @@ import com.rush.flashcards.domain.DeckOrganizer
 import com.rush.flashcards.ui.components.MainDeckGridTile
 import com.rush.flashcards.ui.components.RushModernCard
 import com.rush.flashcards.ui.components.StudyHeatmap
+import com.rush.flashcards.ui.theme.LocalRushThemeTokens
 import java.time.LocalDate
 
 @Composable
@@ -73,11 +76,14 @@ fun HomeScreen(
     var dragOffsetY by remember { mutableFloatStateOf(0f) }
     val gridRows = remember(localOrderedDecks) { localOrderedDecks.chunked(2) }
 
+    val themeTokens = LocalRushThemeTokens.current
+
     Column(modifier = Modifier.fillMaxSize()) {
         if (isDeckSelectionMode) {
             Surface(
                 tonalElevation = 3.dp,
                 color = MaterialTheme.colorScheme.secondaryContainer,
+                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
@@ -137,7 +143,12 @@ fun HomeScreen(
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Icon(Icons.Filled.Star, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
-                                Text("Favorites", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                Text(
+                                    "Favorites",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
                             }
                             TextButton(onClick = onNavigateFavorites) {
                                 Text("View All")
@@ -151,6 +162,15 @@ fun HomeScreen(
                             favoriteDecks.forEach { fav ->
                                 ElevatedSuggestionChip(
                                     onClick = { onOpenDeck(fav.deck.id) },
+                                    colors = SuggestionChipDefaults.elevatedSuggestionChipColors(
+                                        containerColor = if (themeTokens.isGlossy && themeTokens.isDark) {
+                                            Color(0x28FFFFFF)
+                                        } else {
+                                            MaterialTheme.colorScheme.surfaceContainerHigh
+                                        },
+                                        labelColor = MaterialTheme.colorScheme.onSurface,
+                                        iconContentColor = MaterialTheme.colorScheme.primary
+                                    ),
                                     icon = {
                                         Icon(
                                             if (fav.deck.isMainDeck) Icons.Filled.Folder else Icons.Filled.Star,
@@ -194,6 +214,10 @@ fun HomeScreen(
                 OutlinedButton(
                     onClick = onNavigateExport,
                     shape = actionShape,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = MaterialTheme.colorScheme.onBackground
+                    ),
                     modifier = Modifier.weight(1f).heightIn(min = 44.dp)
                 ) {
                     Icon(Icons.Filled.Upload, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -209,7 +233,12 @@ fun HomeScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text("Decks", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(
+                    "Decks",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onBackground
+                )
             }
         }
 
@@ -217,7 +246,12 @@ fun HomeScreen(
             item {
                 RushModernCard(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(20.dp)) {
-                        Text("No decks yet", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text(
+                            "No decks yet",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
                     }
                 }
             }

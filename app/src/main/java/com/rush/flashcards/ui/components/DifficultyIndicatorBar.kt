@@ -20,6 +20,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.rush.flashcards.data.local.entity.CramDifficulty
+import com.rush.flashcards.ui.theme.LocalRushThemeTokens
 
 object CramColors {
     val Unclassified = Color.White
@@ -139,13 +140,20 @@ private fun DifficultyPill(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val tokens = LocalRushThemeTokens.current
     val bgColor = when {
         selected -> baseColor
-        unassigned -> baseColor.copy(alpha = 0.14f)
-        else -> baseColor.copy(alpha = 0.22f)
+        unassigned -> baseColor.copy(alpha = if (tokens.isDark) 0.18f else 0.14f)
+        else -> baseColor.copy(alpha = if (tokens.isDark) 0.28f else 0.22f)
     }
     val textColor = when {
         selected -> Color.White
+        tokens.isDark -> when (baseColor) {
+            CramColors.Easy -> Color(0xFF7BE8AD)
+            CramColors.Moderate -> Color(0xFFF7D56D)
+            CramColors.Difficult -> Color(0xFFFF9094)
+            else -> Color.White.copy(alpha = 0.92f)
+        }
         else -> baseColor.copy(alpha = 0.92f)
     }
     val shape = RoundedCornerShape(6.dp)
