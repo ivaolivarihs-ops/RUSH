@@ -2315,47 +2315,6 @@ class RushRepository(
                 if (userSettings.isNotEmpty()) {
                     settingsDao.upsertAll(userSettings)
                 }
-
-                ApkjRestoreSummary(
-                    decksAdded = payload.decks.size,
-                    decksSkippedDuplicate = 0,
-                    cardsAdded = payload.cards.size,
-                    historyEntriesRestored = payload.reviewHistory.size,
-                    categoriesAdded = payload.categories.size
-                )
-            } else {
-                val existingCats = categoryDao.getAllOnce().map { it.id }.toSet()
-                val existingDecks = deckDao.getAllOnce().associateBy { it.id }
-                val existingCards = cardDao.getAllOnce().associateBy { it.id }
-                val existingHistoryIds = historyDao.getAllOnce().map { it.id }.toSet()
-
-                val newCats = payload.categories.filter { it.id !in existingCats }
-                categoryDao.insertIgnore(payload.categories)
-
-                val decksToInsert = payload.decks.filter { it.id !in existingDecks }
-                val decksToUpdate = payload.decks.filter { incoming ->
-                    val cur = existingDecks[incoming.id]
-                    cur != null && incoming.updatedAt > cur.updatedAt
-                }
-                if (decksToInsert.isNotEmpty()) deckDao.insertIgnore(decksToInsert)
-                if (decksToUpdate.isNotEmpty()) deckDao.upsertAll(decksToUpdate)
-
-                val cardsToInsert = payload.cards.filter { it.id !in existingCards }
-                val cardsToUpdate = payload.cards.filter { incoming ->
-                    val cur = existingCards[incoming.id]
-                    cur != null && incoming.updatedAt > cur.updatedAt
-                }
-                cardsToInsert.chunked(500).forEach { cardDao.insertIgnore(it) }
-                cardsToUpdate.chunked(500).forEach { cardDao.upsertAll(it) }
-
-                payload.cardImages.chunked(500).forEach { cardImageDao.insertIgnore(it) }
-
-                val newHistory = payload.reviewHistory.filter { it.id !in existingHistoryIds }
-                newHistory.chunked(500).forEach { historyDao.insertIgnore(it) }
-
-                if (userSettings.isNotEmpty()) {
-                    settingsDao.upsertAll(userSettings)
-                }
                 diagnosticDao.deleteAllQuestionResults()
                 diagnosticDao.deleteAllAssessments()
                 if (payload.diagnosticAssessments.isNotEmpty()) {
