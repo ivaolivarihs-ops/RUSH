@@ -22,6 +22,7 @@ import com.rush.flashcards.data.repository.GlobalSearchResults
 import com.rush.flashcards.domain.*
 import com.rush.flashcards.ui.theme.RushAppTheme
 import com.rush.flashcards.ui.theme.RushLauncherIconManager
+import com.rush.flashcards.ui.theme.RushThemePreferences
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
@@ -308,14 +309,24 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val deletedCategories: StateFlow<List<CategoryEntity>> = repo.observeDeletedCategories()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-    val themeMode: StateFlow<String> = repo.observeSettings()
-        .map { list -> list.firstOrNull { it.key == "theme_mode" }?.value ?: "system" }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "system")
-    val textScale: StateFlow<Float> = repo.observeSettings()
-        .map { list ->
-            list.firstOrNull { it.key == "text_scale" }?.value?.toFloatOrNull()?.coerceIn(0.85f, 1.35f) ?: 1.0f
-        }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 1.0f)
+    private val initialSavedThemeMode: String? = RushThemePreferences.getSavedThemeMode(application)
+    private val initialSavedTextScale: Float = RushThemePreferences.getSavedTextScale(application)
+
+    private val _themeMode = MutableStateFlow(initialSavedThemeMode ?: "system")
+    val themeMode: StateFlow<String> = _themeMode.asStateFlow()
+
+    private val _textScale = MutableStateFlow(initialSavedTextScale)
+    val textScale: StateFlow<Float> = _textScale.asStateFlow()
+
+    private val _isThemeReady = MutableStateFlow(initialSavedThemeMode != null)
+    val isThemeReady: StateFlow<Boolean> = _isThemeReady.asStateFlow()
+
+    @Volatile
+    private var pendingThemeWrites = 0
+
+    @Volatile
+    private var pendingScaleWrites = 0
+
     val timerEnabled: StateFlow<Boolean> = repo.observeSettings()
         .map { list -> list.firstOrNull { it.key == "timer_enabled" }?.value == "true" }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
@@ -353,6 +364,31 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
                 refreshActiveDeckCards(activeId)
             }
             prevMutated?.invoke()
+        }
+        viewModelScope.launch {
+            repo.observeSettings().collect { list ->
+                val dbTheme = list.firstOrNull { it.key == "theme_mode" }?.value?.takeIf { it.isNotBlank() }
+                if (pendingThemeWrites == 0) {
+                    val cachedTheme = RushThemePreferences.getSavedThemeMode(getApplication())
+                    if (cachedTheme == null && dbTheme != null) {
+                        _themeMode.value = dbTheme
+                        RushThemePreferences.saveThemeMode(getApplication(), dbTheme)
+                    } else if (cachedTheme != null && dbTheme != null && dbTheme != _themeMode.value) {
+                        _themeMode.value = dbTheme
+                        RushThemePreferences.saveThemeMode(getApplication(), dbTheme)
+                    }
+                }
+
+                val dbScale = list.firstOrNull { it.key == "text_scale" }?.value?.toFloatOrNull()?.coerceIn(0.85f, 1.35f)
+                if (pendingScaleWrites == 0 && dbScale != null && dbScale != _textScale.value) {
+                    _textScale.value = dbScale
+                    RushThemePreferences.saveTextScale(getApplication(), dbScale)
+                }
+
+                if (!_isThemeReady.value) {
+                    _isThemeReady.value = true
+                }
+            }
         }
         viewModelScope.launch {
             driveCoordinator.events.collect { msg ->
@@ -1951,15 +1987,42 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setThemeMode(mode: String) {
+        val app = getApplication<Application>()
+        _themeMode.value = mode
+        _isThemeReady.value = true
+        RushThemePreferences.saveThemeMode(app, mode)
+        pendingThemeWrites += 1
         viewModelScope.launch {
-            repo.setSetting("theme_mode", mode)
-            val app = getApplication<Application>()
-            val systemDark = (app.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
-                Configuration.UI_MODE_NIGHT_YES
-            RushLauncherIconManager.syncLauncherIcon(app, RushAppTheme.fromKey(mode, systemDark))
+            try {
+                withContext(Dispatchers.IO) {
+                    RushThemePreferences.saveThemeMode(app, mode, commitSync = true)
+                    repo.setSetting("theme_mode", mode)
+                }
+                val systemDark = (app.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+                    Configuration.UI_MODE_NIGHT_YES
+                RushLauncherIconManager.syncLauncherIcon(app, RushAppTheme.fromKey(mode, systemDark))
+            } finally {
+                pendingThemeWrites = (pendingThemeWrites - 1).coerceAtLeast(0)
+            }
         }
     }
-    fun setTextScale(scale: Float) { viewModelScope.launch { repo.setSetting("text_scale", scale.coerceIn(0.85f, 1.35f).toString()) } }
+    fun setTextScale(scale: Float) {
+        val app = getApplication<Application>()
+        val clamped = scale.coerceIn(0.85f, 1.35f)
+        _textScale.value = clamped
+        RushThemePreferences.saveTextScale(app, clamped)
+        pendingScaleWrites += 1
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    RushThemePreferences.saveTextScale(app, clamped, commitSync = true)
+                    repo.setSetting("text_scale", clamped.toString())
+                }
+            } finally {
+                pendingScaleWrites = (pendingScaleWrites - 1).coerceAtLeast(0)
+            }
+        }
+    }
     fun setTimerEnabled(enabled: Boolean) { viewModelScope.launch { repo.setSetting("timer_enabled", enabled.toString()) } }
     fun setTimerDurationSec(seconds: Int) { viewModelScope.launch { repo.setSetting("timer_seconds", seconds.toString()) } }
     fun updateSchedulingSettings(updated: SchedulingSettings) { _schedulingSettings.value = updated }

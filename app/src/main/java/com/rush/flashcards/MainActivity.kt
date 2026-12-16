@@ -2,6 +2,8 @@ package com.rush.flashcards
 
 import android.accounts.AccountManager
 import android.app.Activity
+import android.content.res.Configuration
+import android.graphics.drawable.ColorDrawable
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -9,6 +11,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -20,8 +23,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -56,19 +61,47 @@ import com.rush.flashcards.ui.navigation.RushRoutes
 import com.rush.flashcards.ui.screens.*
 import com.rush.flashcards.ui.theme.LocalRushThemeTokens
 import com.rush.flashcards.ui.theme.RushTheme
+import com.rush.flashcards.ui.theme.RushThemePreferences
+import com.rush.flashcards.ui.theme.colorSchemeFor
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val savedMode = RushThemePreferences.getSavedThemeMode(this)
+        val systemDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+        val initialTheme = savedMode?.let {
+            RushThemePreferences.resolveThemeForStartup(savedMode = it, systemDark = systemDark)
+        }
+        val initialBackground = if (initialTheme != null) {
+            colorSchemeFor(initialTheme).background
+        } else if (systemDark) {
+            Color(0xFF0E1117)
+        } else {
+            Color(0xFFF6F6F8)
+        }
+        window.setBackgroundDrawable(ColorDrawable(initialBackground.toArgb()))
+        if (initialTheme != null) {
+            WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightStatusBars = !initialTheme.isDark
+        }
         enableEdgeToEdge()
         setContent {
             val vm: RushViewModel = viewModel()
+            val isThemeReady by vm.isThemeReady.collectAsState()
             val themeMode by vm.themeMode.collectAsState()
             val textScale by vm.textScale.collectAsState()
-            RushTheme(themeMode = themeMode, textScale = textScale) {
-                RushAmbientBackdrop {
-                    RushAppShell(vm)
+            if (!isThemeReady) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(initialBackground)
+                )
+            } else {
+                RushTheme(themeMode = themeMode, textScale = textScale) {
+                    RushAmbientBackdrop {
+                        RushAppShell(vm)
+                    }
                 }
             }
         }

@@ -12,6 +12,7 @@ import com.rush.flashcards.ui.theme.MutedViolet
 import com.rush.flashcards.ui.theme.RushAppTheme
 import com.rush.flashcards.ui.theme.RushIconStyle
 import com.rush.flashcards.ui.theme.RushLauncherIconManager
+import com.rush.flashcards.ui.theme.RushThemePreferences
 import com.rush.flashcards.ui.theme.colorSchemeFor
 import com.rush.flashcards.ui.theme.tokensFor
 import org.junit.Assert.assertEquals
@@ -128,5 +129,41 @@ class ThemeTest {
                 saturationSpread <= 0.12f
             )
         }
+    }
+
+    @Test
+    fun startupThemeResolutionPrefersCachedSavedThemeWithoutDefaultFlash() {
+        assertEquals(
+            RushAppTheme.DARK_GLASSY_GLOSS.key,
+            RushThemePreferences.resolveStartupThemeKey(
+                cachedMode = RushAppTheme.DARK_GLASSY_GLOSS.key,
+                dbMode = RushAppTheme.SOFT_APRICOT.key
+            )
+        )
+        assertEquals(
+            RushAppTheme.DEEP_BURGUNDY.key,
+            RushThemePreferences.resolveStartupThemeKey(
+                cachedMode = null,
+                dbMode = RushAppTheme.DEEP_BURGUNDY.key
+            )
+        )
+        assertEquals(
+            "system",
+            RushThemePreferences.resolveStartupThemeKey(cachedMode = null, dbMode = null)
+        )
+        assertEquals(
+            RushAppTheme.DARK_GLASSY_GLOSS,
+            RushThemePreferences.resolveThemeForStartup(
+                savedMode = RushAppTheme.DARK_GLASSY_GLOSS.key,
+                systemDark = false
+            )
+        )
+        assertEquals(
+            RushAppTheme.MUTED_VIOLET,
+            RushThemePreferences.resolveThemeForStartup(
+                savedMode = RushAppTheme.MUTED_VIOLET.key,
+                systemDark = false
+            )
+        )
     }
 }

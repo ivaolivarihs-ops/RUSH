@@ -35,7 +35,7 @@ app/
     │   │       ├── screens/                  # 14 Compose screens (Home, DeckDetail, Reviewer with MCQ UI, Import, etc.)
     │   │       ├── components/               # CardEditorDialog, DeckCard, RushSurface (RushBrandIcon/RushAmbientBackdrop/RushModernCard/RushGlassSubSurface), RushIcons, InteractiveMoveBar, etc.
     │   │       ├── move/                     # Legacy/unwired Long-ID move UI components
-    │   │       └── theme/                    # Color.kt, Theme.kt (7 themes + RushIconStyle + RushThemeTokens), RushLauncherIconManager.kt (dynamic activity-alias switching)
+    │   │       └── theme/                    # Color.kt, Theme.kt (7 themes + RushIconStyle + RushThemeTokens), RushThemePreferences.kt (synchronous cold-start theme cache), RushLauncherIconManager.kt (dynamic activity-alias switching)
     │   └── res/                      # Full-bleed adaptive & legacy mipmaps, <adaptive-icon> XMLs (ic_adaptive_launcher_*, ic_adaptive_bg_*, drawable-nodpi/ic_adaptive_fg_*), 7 in-app icons (ic_rush_icon_*.png), themes.xml, file_paths.xml
     └── test/java/com/rush/flashcards/ # 22 JVM unit test files in source tree (incl. ThemeTest)
 ```
