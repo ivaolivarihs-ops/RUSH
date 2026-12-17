@@ -1,0 +1,1563 @@
+--- a/app/src/main/java/com/rush/flashcards/data/backup/ApkjBackupManager.kt
++++ b/app/src/main/java/com/rush/flashcards/data/backup/ApkjBackupManager.kt
+@@ -143,9 +143,21 @@
+     fun filterPayloadForDecks(fullPayload: ApkjPayload, selectedDeckIds: Set<String>): ApkjPayload {
+         val selectedDecks = fullPayload.decks.filter { it.id in selectedDeckIds }
+         val deckIdSet = selectedDecks.map { it.id }.toSet()
+-        val categoryIds = selectedDecks.mapNotNull { it.categoryId }.toSet()
+         val scopedCards = fullPayload.cards.filter { it.deckId in deckIdSet }
+         val scopedCardIds = scopedCards.map { it.id }.toSet()
++        val catById = fullPayload.categories.associateBy { it.id }
++        val categoryIds = (
++            selectedDecks.mapNotNull { it.categoryId } +
++                scopedCards.mapNotNull { it.categoryId }
++            ).toMutableSet()
++        val catQueue = ArrayDeque(categoryIds)
++        while (catQueue.isNotEmpty()) {
++            val cid = catQueue.removeFirst()
++            val parentId = catById[cid]?.parentCategoryId
++            if (parentId != null && categoryIds.add(parentId)) {
++                catQueue.add(parentId)
++            }
++        }
+         return ApkjPayload(
+             categories = fullPayload.categories.filter { it.id in categoryIds },
+             decks = selectedDecks,
+--- a/app/src/main/java/com/rush/flashcards/data/export/ApkgPackageManager.kt
++++ b/app/src/main/java/com/rush/flashcards/data/export/ApkgPackageManager.kt
+@@ -1459,9 +1459,19 @@
+                 queue.add(parentId)
+             }
+         }
++        val referencedCatNamesLower = (
++            deckEntries.map { it.second.trim().lowercase() } +
++                cardEntries.map { it.categoryName.trim().lowercase() }
++            ).toSet()
+         val exportedDefs = categoryDefinitions
+             .filter { it.deletedAt == null && it.name.isNotBlank() }
+-            .filter { referencedCatIds.isEmpty() || it.id in referencedCatIds }
++            .filter { cat ->
++                when {
++                    referencedCatIds.isNotEmpty() -> cat.id in referencedCatIds || cat.name.trim().lowercase() in referencedCatNamesLower
++                    referencedCatNamesLower.isNotEmpty() -> cat.name.trim().lowercase() in referencedCatNamesLower
++                    else -> false
++                }
++            }
+             .map { cat ->
+                 ApkgCategoryDefinition(
+                     name = cat.name.trim(),
+--- a/app/src/main/java/com/rush/flashcards/data/importer/NoteDocumentParser.kt
++++ b/app/src/main/java/com/rush/flashcards/data/importer/NoteDocumentParser.kt
+@@ -87,7 +87,7 @@
+     }
+ 
+     /**
+-     * Parses a `.docx` ZIP archive (`word/document.xml`, `word/_rels/document.xml.rels`, `word/media/*`).
++     * Parses a `.docx` ZIP archive (`word/document.xml`, `word/_rels/document.xml.rels`, and `word/media/`).
+      */
+     fun parseDocxStream(
+         inputStream: InputStream,
+@@ -95,6 +95,7 @@
+     ): List<NoteBlock> {
+         var documentXmlBytes: ByteArray? = null
+         var relsXmlBytes: ByteArray? = null
++        var numberingXmlBytes: ByteArray? = null
+         val mediaBytesByPath = mutableMapOf<String, ByteArray>()
+ 
+         ZipInputStream(inputStream).use { zis ->
+@@ -105,6 +106,7 @@
+                     when {
+                         normName == "word/document.xml" -> documentXmlBytes = zis.readBytes()
+                         normName == "word/_rels/document.xml.rels" -> relsXmlBytes = zis.readBytes()
++                        normName == "word/numbering.xml" -> numberingXmlBytes = zis.readBytes()
+                         normName.startsWith("word/media/") -> {
+                             mediaBytesByPath[normName.removePrefix("word/")] = zis.readBytes()
+                         }
+@@ -128,7 +130,8 @@
+             }
+         }
+ 
+-        return parseWordDocumentXml(docBytes, imageBlockByRelId)
++        val numberedNumIds = numberingXmlBytes?.let { parseNumberingXml(it) }.orEmpty()
++        return parseWordDocumentXml(docBytes, imageBlockByRelId, numberedNumIds)
+     }
+ 
+     internal fun parseRelationshipsXml(bytes: ByteArray): Map<String, String> {
+@@ -149,9 +152,50 @@
+         return map
+     }
+ 
++    internal fun parseNumberingXml(bytes: ByteArray): Set<String> {
++        val abstractOrderedById = mutableMapOf<String, Boolean>()
++        val numIdToAbstractId = mutableMapOf<String, String>()
++        val parser = XmlPullParserFactory.newInstance().apply { isNamespaceAware = false }.newPullParser()
++        parser.setInput(ByteArrayInputStream(bytes), "UTF-8")
++        var currentAbstractId: String? = null
++        var currentNumId: String? = null
++        var event = parser.eventType
++        while (event != XmlPullParser.END_DOCUMENT) {
++            when (event) {
++                XmlPullParser.START_TAG -> when (parser.name.localXmlName()) {
++                    "abstractNum" -> currentAbstractId = parser.attrByLocalName("abstractNumId")
++                    "numFmt" -> {
++                        val fmt = parser.attrByLocalName("val")?.lowercase().orEmpty()
++                        val aid = currentAbstractId
++                        if (!aid.isNullOrBlank() && aid !in abstractOrderedById) {
++                            abstractOrderedById[aid] = fmt != "bullet" && fmt != "none" && fmt.isNotBlank()
++                        }
++                    }
++                    "num" -> currentNumId = parser.attrByLocalName("numId")
++                    "abstractNumId" -> {
++                        val nid = currentNumId
++                        val aid = parser.attrByLocalName("val")
++                        if (!nid.isNullOrBlank() && !aid.isNullOrBlank()) {
++                            numIdToAbstractId[nid] = aid
++                        }
++                    }
++                }
++                XmlPullParser.END_TAG -> when (parser.name.localXmlName()) {
++                    "abstractNum" -> currentAbstractId = null
++                    "num" -> currentNumId = null
++                }
++            }
++            event = parser.next()
++        }
++        return numIdToAbstractId
++            .filter { (_, aid) -> abstractOrderedById[aid] == true }
++            .keys
++    }
++
+     internal fun parseWordDocumentXml(
+         bytes: ByteArray,
+-        imageBlockByRelId: Map<String, NoteBlock> = emptyMap()
++        imageBlockByRelId: Map<String, NoteBlock> = emptyMap(),
++        numberedNumIds: Set<String> = emptySet()
+     ): List<NoteBlock> {
+         val blocks = mutableListOf<NoteBlock>()
+         val parser = XmlPullParserFactory.newInstance().apply { isNamespaceAware = false }.newPullParser()
+@@ -166,7 +210,9 @@
+         var currentCellBuilder = StringBuilder()
+ 
+         var inParagraph = false
++        var inNumPr = false
+         var isParagraphListItem = false
++        var paragraphNumId: String? = null
+         var headingLevel = 0
+         var paragraphAlign = NoteTextAlign.LEFT
+         val paragraphBuilder = StringBuilder()
+@@ -216,7 +262,9 @@
+                         }
+                         "p" -> if (inBody && (!inParagraph || tableDepth == 1)) {
+                             inParagraph = true
++                            inNumPr = false
+                             isParagraphListItem = false
++                            paragraphNumId = null
+                             headingLevel = 0
+                             paragraphAlign = NoteTextAlign.LEFT
+                             paragraphBuilder.setLength(0)
+@@ -236,7 +284,11 @@
+                             }
+                         }
+                         "numPr" -> if (inParagraph) {
++                            inNumPr = true
+                             isParagraphListItem = true
++                        }
++                        "numId" -> if (inParagraph && inNumPr) {
++                            paragraphNumId = parser.attrByLocalName("val")
+                         }
+                         "jc" -> if (inParagraph) {
+                             paragraphAlign = when (parser.attrByLocalName("val")?.lowercase()) {
+@@ -270,7 +322,7 @@
+                         "tab" -> if (inRun) {
+                             runTextBuilder.append("    ")
+                         }
+-                        "br" -> if (inRun) {
++                        "br", "cr" -> if (inRun) {
+                             runTextBuilder.append("\n")
+                         }
+                         "blip" -> {
+@@ -294,6 +346,7 @@
+                             flushRunInto(paragraphBuilder)
+                             inRun = false
+                         }
++                        "numPr" -> inNumPr = false
+                         "p" -> if (inParagraph) {
+                             val text = paragraphBuilder.toString().trim()
+                             if (inTableCell) {
+@@ -308,6 +361,7 @@
+                                 if (text.isNotEmpty()) {
+                                     val blockType = when {
+                                         headingLevel in 1..3 -> NoteBlockType.HEADING
++                                        isParagraphListItem && paragraphNumId in numberedNumIds -> NoteBlockType.NUMBERED_LIST
+                                         isParagraphListItem -> NoteBlockType.BULLET_LIST
+                                         else -> NoteBlockType.PARAGRAPH
+                                     }
+--- a/app/src/main/java/com/rush/flashcards/data/local/NoteAttachmentStorage.kt
++++ b/app/src/main/java/com/rush/flashcards/data/local/NoteAttachmentStorage.kt
+@@ -101,7 +101,14 @@
+         mimeTypeHint: String? = null
+     ): StoredNoteAttachment {
+         val displayName = (queryDisplayName(uri) ?: fallbackDisplayName).trim().ifBlank { fallbackDisplayName }
+-        val resolvedMime = (context.contentResolver.getType(uri) ?: mimeTypeHint ?: inferMimeTypeFromName(displayName))
++        val rawMime = context.contentResolver.getType(uri)
++        val nameInferredMime = inferMimeTypeFromName(displayName)
++        val resolvedMime = when {
++            !rawMime.isNullOrBlank() && !rawMime.equals("application/octet-stream", ignoreCase = true) -> rawMime
++            nameInferredMime != "application/octet-stream" -> nameInferredMime
++            !mimeTypeHint.isNullOrBlank() -> mimeTypeHint
++            else -> nameInferredMime
++        }
+         val ext = inferExtension(displayName, resolvedMime)
+ 
+         val tempFile = File.createTempFile("note_doc_", ".tmp", context.cacheDir)
+--- a/app/src/main/java/com/rush/flashcards/data/repository/RushRepository.kt
++++ b/app/src/main/java/com/rush/flashcards/data/repository/RushRepository.kt
+@@ -763,10 +763,11 @@
+                 }
+             }
+ 
++            val createdByPathLower = mutableMapOf<String, DeckEntity>()
+             val cardCategoryByKey = packageResult.categoryMetadata.cardCategories
+                 .associate { entry ->
+                     Triple(
+-                        entry.deckPath.trim(),
++                        entry.deckPath.trim().lowercase(),
+                         entry.front.trim().lowercase(),
+                         entry.back.trim().lowercase()
+                     ) to entry.categoryName
+@@ -801,6 +802,7 @@
+                                 matchingExisting
+                             }
+                             createdByPath[pathKey] = updatedLeaf
++                            createdByPathLower[pathKey.lowercase()] = updatedLeaf
+                             currentParentId = updatedLeaf.id
+                             if (isLeaf) leafDeck = updatedLeaf
+                         } else {
+@@ -818,6 +820,7 @@
+                             deckDao.upsert(created)
+                             existingDecks.add(created)
+                             createdByPath[pathKey] = created
++                            createdByPathLower[pathKey.lowercase()] = created
+                             totalDecks++
+                             currentParentId = created.id
+                             if (isLeaf) leafDeck = created
+@@ -847,7 +850,7 @@
+                     }
+                     val key = c.front.trim().lowercase() to c.back.trim().lowercase()
+                     val cardCatId = if (includeCategorization) {
+-                        val cardCatName = cardCategoryByKey[Triple(impDeck.fullPathName.trim(), key.first, key.second)]
++                        val cardCatName = cardCategoryByKey[Triple(impDeck.fullPathName.trim().lowercase(), key.first, key.second)]
+                         resolveOrCreateCategoryId(cardCatName)
+                     } else null
+                     val existingCard = existingCardsByKey[key]
+@@ -1058,9 +1061,18 @@
+                 val existingCountByDeck = mutableMapOf<String, Int>()
+                 val notesToInsert = mutableListOf<DeckNoteEntity>()
+ 
++                val existingPathLookup = existingDecks.associateBy { existingDeck ->
++                    DeckOrganizer.buildBreadcrumbs(existingDeck.id, existingDecks)
++                        .joinToString("::") { it.title.trim() }
++                        .lowercase()
++                }
+                 packageResult.notes.forEach { impNote ->
++                    val normalizedNotePath = impNote.deckPath.trim().lowercase()
++                    val leafTitle = impNote.deckPath.substringAfterLast("::").trim()
+                     val targetDeck = createdByPath[impNote.deckPath]
+-                        ?: existingDecks.firstOrNull { it.title.equals(impNote.deckPath.substringAfterLast("::").trim(), ignoreCase = true) }
++                        ?: createdByPathLower[normalizedNotePath]
++                        ?: existingPathLookup[normalizedNotePath]
++                        ?: existingDecks.firstOrNull { it.title.equals(leafTitle, ignoreCase = true) }
+                         ?: return@forEach
+ 
+                     val hashSet = existingHashesByDeck.getOrPut(targetDeck.id) {
+@@ -2002,9 +2014,22 @@
+     suspend fun exportDecksToApkj(deckIds: Set<String>, outputStream: OutputStream): ApkjManifest {
+         val idList = deckIds.toList()
+         val decks = deckDao.getByIds(idList)
+-        val catIds = decks.mapNotNull { it.categoryId }.toSet()
+-        val categories = categoryDao.getAllOnce().filter { it.id in catIds }
+         val cards = cardDao.getByDeckIdsOnce(idList)
++        val allCats = categoryDao.getAllOnce()
++        val catsById = allCats.associateBy { it.id }
++        val catIds = (
++            decks.mapNotNull { it.categoryId } +
++                cards.mapNotNull { it.categoryId }
++            ).toMutableSet()
++        val catQueue = ArrayDeque(catIds)
++        while (catQueue.isNotEmpty()) {
++            val cid = catQueue.removeFirst()
++            val parentId = catsById[cid]?.parentCategoryId
++            if (parentId != null && catIds.add(parentId)) {
++                catQueue.add(parentId)
++            }
++        }
++        val categories = allCats.filter { it.id in catIds }
+         val cardIds = cards.map { it.id }.toSet()
+         val payload = ApkjPayload(
+             categories = categories,
+--- a/app/src/main/java/com/rush/flashcards/ui/components/FormattedCardText.kt
++++ b/app/src/main/java/com/rush/flashcards/ui/components/FormattedCardText.kt
+@@ -14,6 +14,7 @@
+ import androidx.compose.ui.Modifier
+ import androidx.compose.ui.draw.clip
+ import androidx.compose.ui.graphics.Color
++import androidx.compose.ui.graphics.FilterQuality
+ import androidx.compose.ui.graphics.ImageBitmap
+ import androidx.compose.ui.graphics.asImageBitmap
+ import androidx.compose.ui.layout.ContentScale
+@@ -47,13 +48,34 @@
+     )
+ }
+ 
++private fun normalizeCardFormatting(raw: String): String {
++    if (!raw.contains('<') && !raw.contains('&')) return raw
++    return raw
++        .replace(Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE), "\n")
++        .replace(Regex("""</?(?:p|div|li)[^>]*>""", RegexOption.IGNORE_CASE), "\n")
++        .replace(Regex("""<(b|strong)>(.*?)</\1>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)), "**$2**")
++        .replace(Regex("""<(i|em)>(.*?)</\1>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)), "*$2*")
++        .replace(Regex("""<u>(.*?)</u>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)), "__$1__")
++        .replace(Regex("""<code>(.*?)</code>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)), "`$1`")
++        .replace(Regex("<[^>]+>"), "")
++        .replace("&nbsp;", " ")
++        .replace("&amp;", "&")
++        .replace("&lt;", "<")
++        .replace("&gt;", ">")
++        .replace("&quot;", "\"")
++        .replace("&#39;", "'")
++        .replace(Regex("\n{3,}"), "\n\n")
++        .trim()
++}
++
+ fun parseFormattedCardText(input: String): AnnotatedString {
++    val normalized = normalizeCardFormatting(input)
+     val tokenRegex = Regex("""(\*\*(.+?)\*\*|__(.+?)__|\*(.+?)\*|`(.+?)`)""")
+     return buildAnnotatedString {
+         var cursor = 0
+-        for (match in tokenRegex.findAll(input)) {
++        for (match in tokenRegex.findAll(normalized)) {
+             if (match.range.first > cursor) {
+-                append(input.substring(cursor, match.range.first))
++                append(normalized.substring(cursor, match.range.first))
+             }
+             val bold = match.groups[2]?.value
+             val underline = match.groups[3]?.value
+@@ -91,8 +113,8 @@
+             }
+             cursor = match.range.last + 1
+         }
+-        if (cursor < input.length) {
+-            append(input.substring(cursor))
++        if (cursor < normalized.length) {
++            append(normalized.substring(cursor))
+         }
+     }
+ }
+@@ -173,6 +195,7 @@
+             bitmap = bitmap!!,
+             contentDescription = contentDescription,
+             contentScale = contentScale,
++            filterQuality = FilterQuality.High,
+             modifier = modifier
+         )
+     } else {
+--- a/app/src/main/java/com/rush/flashcards/ui/components/NoteComponents.kt
++++ b/app/src/main/java/com/rush/flashcards/ui/components/NoteComponents.kt
+@@ -27,6 +27,7 @@
+ import androidx.compose.ui.Modifier
+ import androidx.compose.ui.draw.clip
+ import androidx.compose.ui.graphics.Color
++import androidx.compose.ui.graphics.FilterQuality
+ import androidx.compose.ui.graphics.ImageBitmap
+ import androidx.compose.ui.graphics.asImageBitmap
+ import androidx.compose.ui.graphics.graphicsLayer
+@@ -291,6 +292,11 @@
+     block: NoteBlock,
+     onRowsChange: (List<List<String>>) -> Unit,
+     onRemoveBlock: () -> Unit,
++    isPreviewMode: Boolean = false,
++    canMoveUp: Boolean = false,
++    canMoveDown: Boolean = false,
++    onMoveUp: (() -> Unit)? = null,
++    onMoveDown: (() -> Unit)? = null,
+     modifier: Modifier = Modifier
+ ) {
+     val rows = if (block.tableRows.isEmpty()) {
+@@ -305,48 +311,60 @@
+         modifier = modifier.fillMaxWidth()
+     ) {
+         Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+-            Row(
+-                verticalAlignment = Alignment.CenterVertically,
+-                horizontalArrangement = Arrangement.SpaceBetween,
+-                modifier = Modifier.fillMaxWidth()
+-            ) {
+-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+-                    Icon(
+-                        Icons.Rounded.TableChart,
+-                        contentDescription = null,
+-                        tint = MaterialTheme.colorScheme.primary,
+-                        modifier = Modifier.size(16.dp)
+-                    )
+-                    Text(
+-                        "Table (${rows.size} × $colCount)",
+-                        style = MaterialTheme.typography.labelMedium,
+-                        fontWeight = FontWeight.SemiBold,
+-                        color = MaterialTheme.colorScheme.onSurface
+-                    )
+-                }
+-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+-                    TextButton(
+-                        onClick = { onRowsChange(rows + listOf(List(colCount) { "" })) },
+-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+-                    ) { Text("+Row", style = MaterialTheme.typography.labelSmall) }
+-                    TextButton(
+-                        onClick = { onRowsChange(rows.map { r -> r + "" }) },
+-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+-                    ) { Text("+Col", style = MaterialTheme.typography.labelSmall) }
+-                    if (rows.size > 1) {
++            if (!isPreviewMode) {
++                Row(
++                    verticalAlignment = Alignment.CenterVertically,
++                    horizontalArrangement = Arrangement.SpaceBetween,
++                    modifier = Modifier.fillMaxWidth()
++                ) {
++                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
++                        Icon(
++                            Icons.Rounded.TableChart,
++                            contentDescription = null,
++                            tint = MaterialTheme.colorScheme.primary,
++                            modifier = Modifier.size(16.dp)
++                        )
++                        Text(
++                            "Table (${rows.size} × $colCount)",
++                            style = MaterialTheme.typography.labelMedium,
++                            fontWeight = FontWeight.SemiBold,
++                            color = MaterialTheme.colorScheme.onSurface
++                        )
++                    }
++                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                         TextButton(
+-                            onClick = { onRowsChange(rows.dropLast(1)) },
++                            onClick = { onRowsChange(rows + listOf(List(colCount) { "" })) },
+                             contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+-                        ) { Text("-Row", style = MaterialTheme.typography.labelSmall) }
+-                    }
+-                    if (colCount > 1) {
++                        ) { Text("+Row", style = MaterialTheme.typography.labelSmall) }
+                         TextButton(
+-                            onClick = { onRowsChange(rows.map { r -> if (r.size > 1) r.dropLast(1) else r }) },
++                            onClick = { onRowsChange(rows.map { r -> r + "" }) },
+                             contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+-                        ) { Text("-Col", style = MaterialTheme.typography.labelSmall) }
+-                    }
+-                    IconButton(onClick = onRemoveBlock, modifier = Modifier.size(28.dp)) {
+-                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remove table", modifier = Modifier.size(16.dp))
++                        ) { Text("+Col", style = MaterialTheme.typography.labelSmall) }
++                        if (rows.size > 1) {
++                            TextButton(
++                                onClick = { onRowsChange(rows.dropLast(1)) },
++                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
++                            ) { Text("-Row", style = MaterialTheme.typography.labelSmall) }
++                        }
++                        if (colCount > 1) {
++                            TextButton(
++                                onClick = { onRowsChange(rows.map { r -> if (r.size > 1) r.dropLast(1) else r }) },
++                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
++                            ) { Text("-Col", style = MaterialTheme.typography.labelSmall) }
++                        }
++                        if (onMoveUp != null) {
++                            IconButton(onClick = onMoveUp, enabled = canMoveUp, modifier = Modifier.size(26.dp)) {
++                                Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = "Move up", modifier = Modifier.size(16.dp))
++                            }
++                        }
++                        if (onMoveDown != null) {
++                            IconButton(onClick = onMoveDown, enabled = canMoveDown, modifier = Modifier.size(26.dp)) {
++                                Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Move down", modifier = Modifier.size(16.dp))
++                            }
++                        }
++                        IconButton(onClick = onRemoveBlock, modifier = Modifier.size(28.dp)) {
++                            Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remove table", modifier = Modifier.size(16.dp))
++                        }
+                     }
+                 }
+             }
+@@ -365,35 +383,60 @@
+                 rows.forEachIndexed { rIdx, row ->
+                     val normalizedRow = if (row.size < colCount) row + List(colCount - row.size) { "" } else row
+                     Row(
+-                        modifier = Modifier.background(
+-                            if (rIdx == 0) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
+-                            else Color.Transparent
+-                        )
++                        modifier = Modifier
++                            .background(
++                                if (rIdx == 0) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
++                                else Color.Transparent
++                            )
++                            .then(
++                                if (isPreviewMode && rIdx < rows.lastIndex) {
++                                    Modifier.border(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
++                                } else {
++                                    Modifier
++                                }
++                            )
+                     ) {
+                         normalizedRow.forEachIndexed { cIdx, cellValue ->
+-                            OutlinedTextField(
+-                                value = cellValue,
+-                                onValueChange = { updatedText ->
+-                                    val updated = rows.mapIndexed { ri, r ->
+-                                        val padded = if (r.size < colCount) r + List(colCount - r.size) { "" } else r
+-                                        if (ri == rIdx) {
+-                                            padded.mapIndexed { ci, oldVal -> if (ci == cIdx) updatedText else oldVal }
+-                                        } else {
+-                                            padded
++                            if (isPreviewMode) {
++                                Box(
++                                    modifier = Modifier
++                                        .width(140.dp)
++                                        .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
++                                        .padding(horizontal = 10.dp, vertical = 8.dp)
++                                ) {
++                                    FormattedNoteText(
++                                        text = cellValue.ifBlank { " " },
++                                        style = MaterialTheme.typography.bodySmall.copy(
++                                            fontWeight = if (rIdx == 0) FontWeight.SemiBold else FontWeight.Normal
++                                        ),
++                                        color = MaterialTheme.colorScheme.onSurface
++                                    )
++                                }
++                            } else {
++                                OutlinedTextField(
++                                    value = cellValue,
++                                    onValueChange = { updatedText ->
++                                        val updated = rows.mapIndexed { ri, r ->
++                                            val padded = if (r.size < colCount) r + List(colCount - r.size) { "" } else r
++                                            if (ri == rIdx) {
++                                                padded.mapIndexed { ci, oldVal -> if (ci == cIdx) updatedText else oldVal }
++                                            } else {
++                                                padded
++                                            }
+                                         }
+-                                    }
+-                                    onRowsChange(updated)
+-                                },
+-                                textStyle = MaterialTheme.typography.bodySmall.copy(
+-                                    fontWeight = if (rIdx == 0) FontWeight.SemiBold else FontWeight.Normal,
+-                                    color = MaterialTheme.colorScheme.onSurface
+-                                ),
+-                                singleLine = false,
+-                                maxLines = 4,
+-                                modifier = Modifier
+-                                    .width(132.dp)
+-                                    .padding(2.dp)
+-                            )
++                                        onRowsChange(updated)
++                                    },
++                                    textStyle = MaterialTheme.typography.bodySmall.copy(
++                                        fontWeight = if (rIdx == 0) FontWeight.SemiBold else FontWeight.Normal,
++                                        color = MaterialTheme.colorScheme.onSurface
++                                    ),
++                                    singleLine = false,
++                                    maxLines = 4,
++                                    modifier = Modifier
++                                        .width(132.dp)
++                                        .padding(2.dp)
++                                )
++                            }
+                         }
+                     }
+                 }
+@@ -408,6 +451,10 @@
+     imageFile: File?,
+     onCaptionChange: (String) -> Unit,
+     onRemoveBlock: () -> Unit,
++    canMoveUp: Boolean = false,
++    canMoveDown: Boolean = false,
++    onMoveUp: (() -> Unit)? = null,
++    onMoveDown: (() -> Unit)? = null,
+     modifier: Modifier = Modifier
+ ) {
+     var showZoomDialog by remember { mutableStateOf(false) }
+@@ -458,6 +505,16 @@
+                     )
+                 }
+                 Row(verticalAlignment = Alignment.CenterVertically) {
++                    if (onMoveUp != null) {
++                        IconButton(onClick = onMoveUp, enabled = canMoveUp, modifier = Modifier.size(26.dp)) {
++                            Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = "Move up", modifier = Modifier.size(16.dp))
++                        }
++                    }
++                    if (onMoveDown != null) {
++                        IconButton(onClick = onMoveDown, enabled = canMoveDown, modifier = Modifier.size(26.dp)) {
++                            Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Move down", modifier = Modifier.size(16.dp))
++                        }
++                    }
+                     if (loadedBitmap != null) {
+                         IconButton(onClick = { showZoomDialog = true }, modifier = Modifier.size(28.dp)) {
+                             Icon(Icons.Rounded.Fullscreen, contentDescription = "Expand image", modifier = Modifier.size(18.dp))
+@@ -474,6 +531,7 @@
+                     bitmap = loadedBitmap!!,
+                     contentDescription = block.text.ifBlank { block.attachmentDisplayName ?: "Note image" },
+                     contentScale = ContentScale.Fit,
++                    filterQuality = FilterQuality.High,
+                     modifier = Modifier
+                         .fillMaxWidth()
+                         .aspectRatio(aspectRatio)
+@@ -524,6 +582,7 @@
+                         bitmap = loadedBitmap!!,
+                         contentDescription = block.attachmentDisplayName ?: "Zoomed note image",
+                         contentScale = ContentScale.Fit,
++                        filterQuality = FilterQuality.High,
+                         modifier = Modifier
+                             .fillMaxSize()
+                             .pointerInput(Unit) {
+@@ -567,6 +626,10 @@
+     documentFile: File?,
+     onOpenExternally: () -> Unit,
+     onRemoveBlock: () -> Unit,
++    canMoveUp: Boolean = false,
++    canMoveDown: Boolean = false,
++    onMoveUp: (() -> Unit)? = null,
++    onMoveDown: (() -> Unit)? = null,
+     modifier: Modifier = Modifier
+ ) {
+     val fileName = block.attachmentDisplayName?.takeIf { it.isNotBlank() } ?: block.attachmentFileName.orEmpty()
+@@ -615,8 +678,20 @@
+                         color = MaterialTheme.colorScheme.onSurfaceVariant
+                     )
+                 }
+-                IconButton(onClick = onRemoveBlock, modifier = Modifier.size(28.dp)) {
+-                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remove attachment", modifier = Modifier.size(16.dp))
++                Row(verticalAlignment = Alignment.CenterVertically) {
++                    if (onMoveUp != null) {
++                        IconButton(onClick = onMoveUp, enabled = canMoveUp, modifier = Modifier.size(26.dp)) {
++                            Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = "Move up", modifier = Modifier.size(16.dp))
++                        }
++                    }
++                    if (onMoveDown != null) {
++                        IconButton(onClick = onMoveDown, enabled = canMoveDown, modifier = Modifier.size(26.dp)) {
++                            Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Move down", modifier = Modifier.size(16.dp))
++                        }
++                    }
++                    IconButton(onClick = onRemoveBlock, modifier = Modifier.size(28.dp)) {
++                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remove attachment", modifier = Modifier.size(16.dp))
++                    }
+                 }
+             }
+ 
+@@ -795,25 +870,30 @@
+     pageIndex: Int
+ ) {
+     val density = LocalDensity.current
+-    val targetWidthPx = remember(density) { (360f * density.density).toInt().coerceIn(720, 1440) }
+-    val pageBitmap by produceState<Bitmap?>(initialValue = null, key1 = session, key2 = pageIndex) {
+-        value = session.renderPage(pageIndex, targetWidthPx)
+-    }
+-
+-    Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
+-        Text(
+-            text = "Page ${pageIndex + 1}",
+-            style = MaterialTheme.typography.labelSmall,
+-            color = MaterialTheme.colorScheme.onSurfaceVariant
+-        )
+-        val bmp = pageBitmap
+-        if (bmp != null && bmp.height > 0) {
+-            val ratio = (bmp.width.toFloat() / bmp.height.toFloat()).coerceIn(0.4f, 2.2f)
+-            Image(
+-                bitmap = bmp.asImageBitmap(),
+-                contentDescription = "PDF page ${pageIndex + 1}",
+-                contentScale = ContentScale.Fit,
+-                modifier = Modifier
++    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
++        val targetWidthPx = remember(maxWidth, density) {
++            val rawPx = with(density) { maxWidth.toPx() }
++            rawPx.toInt().coerceIn(720, 1800)
++        }
++        val pageBitmap by produceState<Bitmap?>(initialValue = null, key1 = session, key2 = pageIndex, key3 = targetWidthPx) {
++            value = session.renderPage(pageIndex, targetWidthPx)
++        }
++
++        Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
++            Text(
++                text = "Page ${pageIndex + 1}",
++                style = MaterialTheme.typography.labelSmall,
++                color = MaterialTheme.colorScheme.onSurfaceVariant
++            )
++            val bmp = pageBitmap
++            if (bmp != null && bmp.height > 0) {
++                val ratio = (bmp.width.toFloat() / bmp.height.toFloat()).coerceIn(0.4f, 2.2f)
++                Image(
++                    bitmap = bmp.asImageBitmap(),
++                    contentDescription = "PDF page ${pageIndex + 1}",
++                    contentScale = ContentScale.Fit,
++                    filterQuality = FilterQuality.High,
++                    modifier = Modifier
+                     .fillMaxWidth()
+                     .aspectRatio(ratio)
+                     .background(Color.White, RoundedCornerShape(8.dp))
+@@ -830,6 +910,7 @@
+                     CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.5.dp)
+                 }
+             }
++        }
+         }
+     }
+ }
+@@ -856,7 +937,7 @@
+                 try {
+                     val safeWidth = page.width.coerceAtLeast(1)
+                     val safeHeight = page.height.coerceAtLeast(1)
+-                    val width = targetWidthPx.coerceIn(540, 1440)
++                    val width = targetWidthPx.coerceIn(540, 1800)
+                     val height = ((safeHeight.toFloat() / safeWidth.toFloat()) * width).toInt().coerceIn(320, 2200)
+                     val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                     bitmap.eraseColor(android.graphics.Color.WHITE)
+--- a/app/src/main/java/com/rush/flashcards/ui/components/RushSurface.kt
++++ b/app/src/main/java/com/rush/flashcards/ui/components/RushSurface.kt
+@@ -27,6 +27,7 @@
+ import androidx.compose.ui.geometry.Offset
+ import androidx.compose.ui.graphics.Brush
+ import androidx.compose.ui.graphics.Color
++import androidx.compose.ui.graphics.FilterQuality
+ import androidx.compose.ui.graphics.Shape
+ import androidx.compose.ui.graphics.asImageBitmap
+ import androidx.compose.ui.layout.ContentScale
+@@ -69,6 +70,7 @@
+         painter = painterResource(id = iconRes),
+         contentDescription = "${resolvedTheme.displayName} app icon",
+         contentScale = ContentScale.Crop,
++        filterQuality = FilterQuality.High,
+         modifier = modifier
+             .size(size)
+             .clip(shape)
+@@ -98,6 +100,7 @@
+             bitmap = imageBitmap,
+             contentDescription = "RUSH APKG icon",
+             contentScale = ContentScale.Crop,
++            filterQuality = FilterQuality.High,
+             modifier = modifier
+                 .size(size)
+                 .clip(shape)
+--- a/app/src/main/java/com/rush/flashcards/ui/screens/CategoriesScreen.kt
++++ b/app/src/main/java/com/rush/flashcards/ui/screens/CategoriesScreen.kt
+@@ -6,6 +6,7 @@
+ import androidx.compose.foundation.lazy.LazyColumn
+ import androidx.compose.foundation.lazy.items
+ import androidx.compose.material.icons.Icons
++import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+ import androidx.compose.material.icons.rounded.Add
+ import androidx.compose.material.icons.rounded.Close
+ import androidx.compose.material.icons.rounded.Delete
+@@ -135,7 +136,13 @@
+                     val activeCat = categories.firstOrNull { it.id == selectedCategoryId }
+                     item {
+                         OutlinedButton(onClick = { onSelectCategory(null) }) {
+-                            Text("← All Major Categories")
++                            Icon(
++                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
++                                contentDescription = null,
++                                modifier = Modifier.size(18.dp)
++                            )
++                            Spacer(Modifier.width(6.dp))
++                            Text("All Major Categories")
+                         }
+                         Spacer(Modifier.height(8.dp))
+                         Row(
+--- a/app/src/main/java/com/rush/flashcards/ui/screens/DeckNotesScreen.kt
++++ b/app/src/main/java/com/rush/flashcards/ui/screens/DeckNotesScreen.kt
+@@ -14,6 +14,7 @@
+ import androidx.compose.foundation.lazy.LazyColumn
+ import androidx.compose.foundation.lazy.itemsIndexed
+ import androidx.compose.foundation.shape.RoundedCornerShape
++import androidx.compose.foundation.text.selection.SelectionContainer
+ import androidx.compose.material.icons.Icons
+ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+ import androidx.compose.material.icons.rounded.*
+@@ -161,17 +162,11 @@
+                         ) {
+                             Icon(Icons.Rounded.NoteAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+                             Spacer(Modifier.width(6.dp))
+-                            Text("New Note", maxLines = 1)
++                            Text("Add Note", maxLines = 1)
+                         }
+                         OutlinedButton(
+                             onClick = {
+-                                listDocImportLauncher.launch(
+-                                    arrayOf(
+-                                        "application/pdf",
+-                                        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+-                                        "application/msword"
+-                                    )
+-                                )
++                                listDocImportLauncher.launch(NOTE_DOCUMENT_MIME_TYPES)
+                             },
+                             enabled = !isImportingDoc,
+                             shape = RoundedCornerShape(12.dp),
+@@ -179,7 +174,7 @@
+                         ) {
+                             Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                             Spacer(Modifier.width(6.dp))
+-                            Text(if (isImportingDoc) "Importing..." else "Import PDF/DOC", maxLines = 1)
++                            Text(if (isImportingDoc) "Uploading..." else "Upload PDF / DOC", maxLines = 1)
+                         }
+                     }
+                 }
+@@ -393,6 +388,7 @@
+     var isPreviewMode by remember(note.id) { mutableStateOf(false) }
+     var isSaving by remember { mutableStateOf(false) }
+     var showDeleteConfirm by remember { mutableStateOf(false) }
++    var showTableSizeDialog by remember { mutableStateOf(false) }
+ 
+     val latestTitle by rememberUpdatedState(titleDraft)
+     val latestDoc by rememberUpdatedState(docDraft)
+@@ -422,6 +418,30 @@
+         scope.launch {
+             flushNow()
+             onBackToList()
++        }
++    }
++
++    fun insertBlocksAfterActive(newBlocks: List<NoteBlock>) {
++        if (newBlocks.isEmpty()) return
++        val idx = docDraft.blocks.indexOfFirst { it.id == activeBlockId }
++        val updated = if (idx >= 0) {
++            docDraft.blocks.toMutableList().apply { addAll(idx + 1, newBlocks) }
++        } else {
++            docDraft.blocks + newBlocks
++        }
++        docDraft = docDraft.copy(blocks = updated)
++        activeBlockId = newBlocks.last().id
++    }
++
++    fun moveBlock(blockId: String, delta: Int) {
++        val blocks = docDraft.blocks
++        val idx = blocks.indexOfFirst { it.id == blockId }
++        val target = idx + delta
++        if (idx >= 0 && target in blocks.indices) {
++            val mutable = blocks.toMutableList()
++            val item = mutable.removeAt(idx)
++            mutable.add(target, item)
++            docDraft = docDraft.copy(blocks = mutable)
+         }
+     }
+ 
+@@ -432,8 +452,7 @@
+             scope.launch {
+                 val block = onAddImageFromUri(uri)
+                 if (block != null) {
+-                    docDraft = docDraft.copy(blocks = docDraft.blocks + block)
+-                    activeBlockId = block.id
++                    insertBlocksAfterActive(listOf(block))
+                 }
+             }
+         }
+@@ -448,8 +467,7 @@
+                 if (extracted != null) {
+                     val (_, newBlocks) = extracted
+                     if (newBlocks.isNotEmpty()) {
+-                        docDraft = docDraft.copy(blocks = docDraft.blocks + newBlocks)
+-                        activeBlockId = newBlocks.last().id
++                        insertBlocksAfterActive(newBlocks)
+                     }
+                 }
+             }
+@@ -500,8 +518,7 @@
+                         onAddImageFromUri(clipUri)
+                     }
+                     if (block != null) {
+-                        docDraft = docDraft.copy(blocks = docDraft.blocks + block)
+-                        activeBlockId = block.id
++                        insertBlocksAfterActive(listOf(block))
+                     }
+                 }
+                 return
+@@ -526,8 +543,7 @@
+                 textSelections = textSelections + (targetBlock.id to TextRange(start + pastedText.length))
+             } else {
+                 val fresh = NoteBlock(type = NoteBlockType.PARAGRAPH, text = pastedText)
+-                docDraft = docDraft.copy(blocks = docDraft.blocks + fresh)
+-                activeBlockId = fresh.id
++                insertBlocksAfterActive(listOf(fresh))
+             }
+         }
+     }
+@@ -625,40 +641,33 @@
+                         block.copy(text = updated)
+                     }
+                 },
+-                onAddTable = {
+-                    val newTable = NoteBlock(
+-                        type = NoteBlockType.TABLE,
+-                        tableRows = listOf(listOf("Term", "Details"), listOf("", ""))
+-                    )
+-                    docDraft = docDraft.copy(blocks = docDraft.blocks + newTable)
+-                    activeBlockId = newTable.id
+-                },
++                onAddTable = { showTableSizeDialog = true },
+                 onPickImage = { imagePicker.launch("image/*") },
+-                onImportDocument = {
+-                    docPicker.launch(
+-                        arrayOf(
+-                            "application/pdf",
+-                            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+-                            "application/msword"
+-                        )
+-                    )
+-                },
++                onImportDocument = { docPicker.launch(NOTE_DOCUMENT_MIME_TYPES) },
+                 onPasteFromClipboard = { handlePasteFromClipboard() }
+             )
++        }
++
++        val numberedOrdinals = remember(docDraft.blocks) {
++            buildMap {
++                var counter = 0
++                docDraft.blocks.forEach { block ->
++                    if (block.type == NoteBlockType.NUMBERED_LIST) {
++                        counter += 1
++                        put(block.id, counter)
++                    } else {
++                        counter = 0
++                    }
++                }
++            }
+         }
+ 
+         LazyColumn(
+             verticalArrangement = Arrangement.spacedBy(10.dp),
+             modifier = Modifier.weight(1f).fillMaxWidth()
+         ) {
+-            var numberedCounter = 0
+             itemsIndexed(docDraft.blocks, key = { _, block -> block.id }) { index, block ->
+-                if (block.type == NoteBlockType.NUMBERED_LIST) {
+-                    numberedCounter += 1
+-                } else {
+-                    numberedCounter = 0
+-                }
+-                val itemNumber = numberedCounter
++                val itemNumber = numberedOrdinals[block.id] ?: 1
+ 
+                 when (block.type) {
+                     NoteBlockType.HEADING,
+@@ -685,25 +694,27 @@
+                         }
+ 
+                         if (isPreviewMode) {
+-                            Row(
+-                                verticalAlignment = Alignment.Top,
+-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp)
+-                            ) {
+-                                if (prefix.isNotEmpty()) {
+-                                    Text(
+-                                        text = prefix,
++                            SelectionContainer {
++                                Row(
++                                    verticalAlignment = Alignment.Top,
++                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp)
++                                ) {
++                                    if (prefix.isNotEmpty()) {
++                                        Text(
++                                            text = prefix,
++                                            style = textStyle,
++                                            fontWeight = FontWeight.Bold,
++                                            color = MaterialTheme.colorScheme.primary
++                                        )
++                                    }
++                                    FormattedNoteText(
++                                        text = block.text,
+                                         style = textStyle,
+-                                        fontWeight = FontWeight.Bold,
+-                                        color = MaterialTheme.colorScheme.primary
++                                        color = MaterialTheme.colorScheme.onBackground,
++                                        textAlign = block.align,
++                                        modifier = Modifier.weight(1f)
+                                     )
+                                 }
+-                                FormattedNoteText(
+-                                    text = block.text,
+-                                    style = textStyle,
+-                                    color = MaterialTheme.colorScheme.onBackground,
+-                                    textAlign = block.align,
+-                                    modifier = Modifier.weight(1f)
+-                                )
+                             }
+                         } else {
+                             RushGlassSubSurface(
+@@ -770,16 +781,28 @@
+                                                 if (focusState.isFocused) activeBlockId = block.id
+                                             }
+                                     )
+-                                    if (docDraft.blocks.size > 1) {
+-                                        IconButton(
+-                                            onClick = {
+-                                                docDraft = docDraft.copy(
+-                                                    blocks = docDraft.blocks.filterNot { it.id == block.id }
+-                                                )
+-                                            },
+-                                            modifier = Modifier.size(28.dp)
+-                                        ) {
+-                                            Icon(Icons.Rounded.Close, contentDescription = "Remove block", modifier = Modifier.size(16.dp))
++                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
++                                        if (index > 0) {
++                                            IconButton(onClick = { moveBlock(block.id, -1) }, modifier = Modifier.size(24.dp)) {
++                                                Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = "Move block up", modifier = Modifier.size(15.dp))
++                                            }
++                                        }
++                                        if (index < docDraft.blocks.lastIndex) {
++                                            IconButton(onClick = { moveBlock(block.id, 1) }, modifier = Modifier.size(24.dp)) {
++                                                Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Move block down", modifier = Modifier.size(15.dp))
++                                            }
++                                        }
++                                        if (docDraft.blocks.size > 1) {
++                                            IconButton(
++                                                onClick = {
++                                                    docDraft = docDraft.copy(
++                                                        blocks = docDraft.blocks.filterNot { it.id == block.id }
++                                                    )
++                                                },
++                                                modifier = Modifier.size(26.dp)
++                                            ) {
++                                                Icon(Icons.Rounded.Close, contentDescription = "Remove block", modifier = Modifier.size(15.dp))
++                                            }
+                                         }
+                                     }
+                                 }
+@@ -788,21 +811,39 @@
+                     }
+ 
+                     NoteBlockType.TABLE -> {
+-                        NoteTableBlockCard(
+-                            block = block,
+-                            onRowsChange = { updatedRows ->
+-                                docDraft = docDraft.copy(
+-                                    blocks = docDraft.blocks.map {
+-                                        if (it.id == block.id) it.copy(tableRows = updatedRows) else it
+-                                    }
+-                                )
+-                            },
+-                            onRemoveBlock = {
+-                                docDraft = docDraft.copy(
+-                                    blocks = docDraft.blocks.filterNot { it.id == block.id }
++                        if (isPreviewMode) {
++                            SelectionContainer {
++                                NoteTableBlockCard(
++                                    block = block,
++                                    onRowsChange = {},
++                                    onRemoveBlock = {},
++                                    isPreviewMode = true,
++                                    canMoveUp = false,
++                                    canMoveDown = false
+                                 )
+                             }
+-                        )
++                        } else {
++                            NoteTableBlockCard(
++                                block = block,
++                                onRowsChange = { updatedRows ->
++                                    docDraft = docDraft.copy(
++                                        blocks = docDraft.blocks.map {
++                                            if (it.id == block.id) it.copy(tableRows = updatedRows) else it
++                                        }
++                                    )
++                                },
++                                onRemoveBlock = {
++                                    docDraft = docDraft.copy(
++                                        blocks = docDraft.blocks.filterNot { it.id == block.id }
++                                    )
++                                },
++                                isPreviewMode = false,
++                                canMoveUp = index > 0,
++                                canMoveDown = index < docDraft.blocks.lastIndex,
++                                onMoveUp = { moveBlock(block.id, -1) },
++                                onMoveDown = { moveBlock(block.id, 1) }
++                            )
++                        }
+                     }
+ 
+                     NoteBlockType.IMAGE -> {
+@@ -821,7 +862,11 @@
+                                 docDraft = docDraft.copy(
+                                     blocks = docDraft.blocks.filterNot { it.id == block.id }
+                                 )
+-                            }
++                            },
++                            canMoveUp = index > 0,
++                            canMoveDown = index < docDraft.blocks.lastIndex,
++                            onMoveUp = if (!isPreviewMode) ({ moveBlock(block.id, -1) }) else null,
++                            onMoveDown = if (!isPreviewMode) ({ moveBlock(block.id, 1) }) else null
+                         )
+                     }
+ 
+@@ -842,7 +887,11 @@
+                                 docDraft = docDraft.copy(
+                                     blocks = docDraft.blocks.filterNot { it.id == block.id }
+                                 )
+-                            }
++                            },
++                            canMoveUp = index > 0,
++                            canMoveDown = index < docDraft.blocks.lastIndex,
++                            onMoveUp = if (!isPreviewMode) ({ moveBlock(block.id, -1) }) else null,
++                            onMoveDown = if (!isPreviewMode) ({ moveBlock(block.id, 1) }) else null
+                         )
+                     }
+                 }
+@@ -850,38 +899,142 @@
+ 
+             if (!isPreviewMode) {
+                 item(key = "add_block_footer") {
+-                    Row(
+-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
++                    Column(
++                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                         modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
+                     ) {
+-                        OutlinedButton(
+-                            onClick = {
+-                                val next = NoteBlock(type = NoteBlockType.PARAGRAPH, text = "")
+-                                docDraft = docDraft.copy(blocks = docDraft.blocks + next)
+-                                activeBlockId = next.id
+-                            },
+-                            modifier = Modifier.weight(1f)
++                        Row(
++                            horizontalArrangement = Arrangement.spacedBy(8.dp),
++                            modifier = Modifier.fillMaxWidth()
+                         ) {
+-                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+-                            Spacer(Modifier.width(4.dp))
+-                            Text("Paragraph", maxLines = 1)
+-                        }
+-                        OutlinedButton(
+-                            onClick = {
+-                                val next = NoteBlock(type = NoteBlockType.HEADING, headingLevel = 2, text = "")
+-                                docDraft = docDraft.copy(blocks = docDraft.blocks + next)
+-                                activeBlockId = next.id
+-                            },
+-                            modifier = Modifier.weight(1f)
++                            OutlinedButton(
++                                onClick = {
++                                    insertBlocksAfterActive(listOf(NoteBlock(type = NoteBlockType.PARAGRAPH, text = "")))
++                                },
++                                modifier = Modifier.weight(1f)
++                            ) {
++                                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
++                                Spacer(Modifier.width(4.dp))
++                                Text("Add Paragraph", maxLines = 1, overflow = TextOverflow.Ellipsis)
++                            }
++                            OutlinedButton(
++                                onClick = {
++                                    insertBlocksAfterActive(listOf(NoteBlock(type = NoteBlockType.HEADING, headingLevel = 2, text = "")))
++                                },
++                                modifier = Modifier.weight(1f)
++                            ) {
++                                Icon(Icons.Rounded.Title, contentDescription = null, modifier = Modifier.size(16.dp))
++                                Spacer(Modifier.width(4.dp))
++                                Text("Add Heading", maxLines = 1, overflow = TextOverflow.Ellipsis)
++                            }
++                        }
++                        Row(
++                            horizontalArrangement = Arrangement.spacedBy(8.dp),
++                            modifier = Modifier.fillMaxWidth()
+                         ) {
+-                            Icon(Icons.Rounded.Title, contentDescription = null, modifier = Modifier.size(16.dp))
+-                            Spacer(Modifier.width(4.dp))
+-                            Text("Heading", maxLines = 1)
+-                        }
+-                    }
+-                }
+-            }
+-        }
++                            OutlinedButton(
++                                onClick = { showTableSizeDialog = true },
++                                modifier = Modifier.weight(1f)
++                            ) {
++                                Icon(Icons.Rounded.TableChart, contentDescription = null, modifier = Modifier.size(16.dp))
++                                Spacer(Modifier.width(4.dp))
++                                Text("Add Table", maxLines = 1, overflow = TextOverflow.Ellipsis)
++                            }
++                            OutlinedButton(
++                                onClick = { imagePicker.launch("image/*") },
++                                modifier = Modifier.weight(1f)
++                            ) {
++                                Icon(Icons.Rounded.Image, contentDescription = null, modifier = Modifier.size(16.dp))
++                                Spacer(Modifier.width(4.dp))
++                                Text("Add Image", maxLines = 1, overflow = TextOverflow.Ellipsis)
++                            }
++                        }
++                        FilledTonalButton(
++                            onClick = { docPicker.launch(NOTE_DOCUMENT_MIME_TYPES) },
++                            shape = RoundedCornerShape(12.dp),
++                            modifier = Modifier.fillMaxWidth()
++                        ) {
++                            Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
++                            Spacer(Modifier.width(6.dp))
++                            Text("Upload PDF / DOC", maxLines = 1)
++                        }
++                    }
++                }
++            }
++        }
++    }
++
++    if (showTableSizeDialog) {
++        var rowCount by remember { mutableIntStateOf(2) }
++        var colCount by remember { mutableIntStateOf(2) }
++        AlertDialog(
++            onDismissRequest = { showTableSizeDialog = false },
++            title = { Text("Insert Table") },
++            text = {
++                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
++                    Row(
++                        verticalAlignment = Alignment.CenterVertically,
++                        horizontalArrangement = Arrangement.SpaceBetween,
++                        modifier = Modifier.fillMaxWidth()
++                    ) {
++                        Text("Rows", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
++                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
++                            OutlinedButton(
++                                onClick = { if (rowCount > 1) rowCount-- },
++                                enabled = rowCount > 1,
++                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
++                            ) { Text("-") }
++                            Text("$rowCount", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
++                            OutlinedButton(
++                                onClick = { if (rowCount < 12) rowCount++ },
++                                enabled = rowCount < 12,
++                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
++                            ) { Text("+") }
++                        }
++                    }
++                    Row(
++                        verticalAlignment = Alignment.CenterVertically,
++                        horizontalArrangement = Arrangement.SpaceBetween,
++                        modifier = Modifier.fillMaxWidth()
++                    ) {
++                        Text("Columns", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
++                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
++                            OutlinedButton(
++                                onClick = { if (colCount > 1) colCount-- },
++                                enabled = colCount > 1,
++                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
++                            ) { Text("-") }
++                            Text("$colCount", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
++                            OutlinedButton(
++                                onClick = { if (colCount < 8) colCount++ },
++                                enabled = colCount < 8,
++                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
++                            ) { Text("+") }
++                        }
++                    }
++                }
++            },
++            confirmButton = {
++                Button(
++                    onClick = {
++                        val header = List(colCount) { idx -> "Column ${idx + 1}" }
++                        val bodyRows = List((rowCount - 1).coerceAtLeast(0)) { List(colCount) { "" } }
++                        insertBlocksAfterActive(
++                            listOf(
++                                NoteBlock(
++                                    type = NoteBlockType.TABLE,
++                                    tableRows = listOf(header) + bodyRows
++                                )
++                            )
++                        )
++                        showTableSizeDialog = false
++                    }
++                ) { Text("Add Table") }
++            },
++            dismissButton = {
++                TextButton(onClick = { showTableSizeDialog = false }) { Text("Cancel") }
++            }
++        )
+     }
+ 
+     if (showDeleteConfirm) {
+@@ -904,6 +1057,14 @@
+     }
+ }
+ 
++private val NOTE_DOCUMENT_MIME_TYPES = arrayOf(
++    "application/pdf",
++    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
++    "application/msword",
++    "application/vnd.ms-word",
++    "application/octet-stream"
++)
++
+ private fun isEditableTextBlock(type: NoteBlockType): Boolean =
+     type == NoteBlockType.HEADING ||
+         type == NoteBlockType.PARAGRAPH ||
+--- a/app/src/main/java/com/rush/flashcards/ui/screens/ReviewerScreen.kt
++++ b/app/src/main/java/com/rush/flashcards/ui/screens/ReviewerScreen.kt
+@@ -6,6 +6,7 @@
+ import androidx.compose.foundation.verticalScroll
+ import androidx.compose.foundation.BorderStroke
+ import androidx.compose.foundation.shape.RoundedCornerShape
++import androidx.compose.foundation.text.selection.SelectionContainer
+ import androidx.compose.material.icons.Icons
+ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+ import androidx.compose.material.icons.rounded.Cancel
+@@ -289,7 +290,7 @@
+                     verticalAlignment = Alignment.CenterVertically,
+                     horizontalArrangement = Arrangement.spacedBy(8.dp)
+                 ) {
+-                    RecallColorIndicatorBox(difficulty = card.cramDifficulty)
++                    RecallColorIndicatorBox(difficulty = card.cramDifficulty, modifier = Modifier.weight(1f))
+                     if (isMcqCard) {
+                         AssistChip(
+                             onClick = {},
+@@ -433,69 +434,73 @@
+                             fallbackBack = card.back
+                         )
+ 
+-                        Surface(
+-                            shape = RoundedCornerShape(10.dp),
+-                            color = when {
+-                                selectedChoiceLabel == null && tokens.isGlossy && tokens.isDark -> Color(0x20FFFFFF)
+-                                selectedChoiceLabel == null -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
+-                                selectedIsCorrect -> CramColors.Easy.copy(alpha = if (tokens.isDark) 0.24f else 0.14f)
+-                                else -> CramColors.Difficult.copy(alpha = if (tokens.isDark) 0.24f else 0.14f)
+-                            },
+-                            contentColor = MaterialTheme.colorScheme.onSurface,
+-                            border = BorderStroke(
+-                                1.dp,
+-                                when {
+-                                    selectedChoiceLabel == null -> MaterialTheme.colorScheme.outlineVariant
+-                                    selectedIsCorrect -> easyInk.copy(alpha = 0.7f)
+-                                    else -> diffInk.copy(alpha = 0.7f)
+-                                }
+-                            ),
+-                            modifier = Modifier.fillMaxWidth()
+-                        ) {
+-                            Column(
+-                                modifier = Modifier.padding(12.dp),
+-                                verticalArrangement = Arrangement.spacedBy(4.dp)
+-                            ) {
+-                                Text(
+-                                    text = when {
+-                                        selectedChoiceLabel == null -> "Answer Revealed"
+-                                        selectedIsCorrect -> "Correct!"
+-                                        else -> "Incorrect"
+-                                    },
+-                                    style = MaterialTheme.typography.titleSmall,
+-                                    fontWeight = FontWeight.Bold,
+-                                    color = when {
+-                                        selectedChoiceLabel == null -> MaterialTheme.colorScheme.primary
+-                                        selectedIsCorrect -> easyInk
+-                                        else -> diffInk
+-                                    }
+-                                )
+-                                if (correctDisplayText.isNotBlank()) {
+-                                    FormattedCardText(
+-                                        text = "Correct Answer: $correctDisplayText",
+-                                        style = MaterialTheme.typography.bodyMedium,
+-                                        color = MaterialTheme.colorScheme.onSurface
+-                                    )
+-                                }
+-                            }
+-                        }
+-
+                         val revealSections = remember(card.id, card.back, card.notes, mcqMetadata, correctDisplayText) {
+                             buildMcqBackRevealSections(card, mcqMetadata, correctDisplayText)
+                         }
+-                        revealSections.forEach { (sectionTitle, sectionBody) ->
+-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+-                                Text(
+-                                    text = sectionTitle,
+-                                    style = MaterialTheme.typography.labelLarge,
+-                                    fontWeight = FontWeight.SemiBold,
+-                                    color = MaterialTheme.colorScheme.primary
+-                                )
+-                                FormattedCardText(
+-                                    text = sectionBody,
+-                                    style = MaterialTheme.typography.bodyMedium,
+-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+-                                )
++                        SelectionContainer {
++                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
++                                Surface(
++                                    shape = RoundedCornerShape(10.dp),
++                                    color = when {
++                                        selectedChoiceLabel == null && tokens.isGlossy && tokens.isDark -> Color(0x20FFFFFF)
++                                        selectedChoiceLabel == null -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
++                                        selectedIsCorrect -> CramColors.Easy.copy(alpha = if (tokens.isDark) 0.24f else 0.14f)
++                                        else -> CramColors.Difficult.copy(alpha = if (tokens.isDark) 0.24f else 0.14f)
++                                    },
++                                    contentColor = MaterialTheme.colorScheme.onSurface,
++                                    border = BorderStroke(
++                                        1.dp,
++                                        when {
++                                            selectedChoiceLabel == null -> MaterialTheme.colorScheme.outlineVariant
++                                            selectedIsCorrect -> easyInk.copy(alpha = 0.7f)
++                                            else -> diffInk.copy(alpha = 0.7f)
++                                        }
++                                    ),
++                                    modifier = Modifier.fillMaxWidth()
++                                ) {
++                                    Column(
++                                        modifier = Modifier.padding(12.dp),
++                                        verticalArrangement = Arrangement.spacedBy(4.dp)
++                                    ) {
++                                        Text(
++                                            text = when {
++                                                selectedChoiceLabel == null -> "Answer Revealed"
++                                                selectedIsCorrect -> "Correct!"
++                                                else -> "Incorrect"
++                                            },
++                                            style = MaterialTheme.typography.titleSmall,
++                                            fontWeight = FontWeight.Bold,
++                                            color = when {
++                                                selectedChoiceLabel == null -> MaterialTheme.colorScheme.primary
++                                                selectedIsCorrect -> easyInk
++                                                else -> diffInk
++                                            }
++                                        )
++                                        if (correctDisplayText.isNotBlank()) {
++                                            FormattedCardText(
++                                                text = "Correct Answer: $correctDisplayText",
++                                                style = MaterialTheme.typography.bodyMedium,
++                                                color = MaterialTheme.colorScheme.onSurface
++                                            )
++                                        }
++                                    }
++                                }
++
++                                revealSections.forEach { (sectionTitle, sectionBody) ->
++                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
++                                        Text(
++                                            text = sectionTitle,
++                                            style = MaterialTheme.typography.labelLarge,
++                                            fontWeight = FontWeight.SemiBold,
++                                            color = MaterialTheme.colorScheme.primary
++                                        )
++                                        FormattedCardText(
++                                            text = sectionBody,
++                                            style = MaterialTheme.typography.bodyMedium,
++                                            color = MaterialTheme.colorScheme.onSurfaceVariant
++                                        )
++                                    }
++                                }
+                             }
+                         }
+                         if (backFiles.isNotEmpty()) {
+@@ -763,8 +768,7 @@
+     val backRedundantWithCorrect = normBack.isEmpty() ||
+         isBareLabelOnly ||
+         normBack == normCorrectDisplay ||
+-        (normMatchedChoiceText != null && normBack == normMatchedChoiceText) ||
+-        normBack == norm(mcq.correctAnswer.orEmpty())
++        (normMatchedChoiceText != null && normBack == normMatchedChoiceText)
+ 
+     if (!backRedundantWithCorrect) {
+         sections += "Answer Details" to rawBack
+--- a/app/src/test/java/com/rush/flashcards/ApkgCategoryAndDuplicateTest.kt
++++ b/app/src/test/java/com/rush/flashcards/ApkgCategoryAndDuplicateTest.kt
+@@ -61,6 +61,15 @@
+         assertTrue(bundle.categories.any { it.name == "Clinical Rotations" && it.parentName == "Medicine" })
+         assertFalse(bundle.categories.any { it.name == "Pharmacology" })
+         assertNull(manager.buildCategoryMetaJson(listOf(blankDeck), emptyMap()))
++        assertNull(
++            manager.buildCategoryMetaJson(
++                decks = listOf(blankDeck),
++                cardsByDeck = emptyMap(),
++                categoryNamesByDeckId = emptyMap(),
++                cardsCategoryNamesByCardId = emptyMap(),
++                categoryDefinitions = listOf(parentCat, unrelatedCat)
++            )
++        )
+         assertTrue(manager.parseCategoryMetaJson(null).isEmpty())
+     }
+ 
+--- a/app/src/test/java/com/rush/flashcards/ApkjBackupManagerTest.kt
++++ b/app/src/test/java/com/rush/flashcards/ApkjBackupManagerTest.kt
+@@ -77,4 +77,31 @@
+         assertEquals(8888888L, restoredCard.lastCramStudiedAt)
+         assertEquals(ReviewRating.GOOD, inspected.payload.reviewHistory.first().rating)
+     }
++
++    @Test
++    fun `filterPayloadForDecks preserves card categories, parent categories, and scoped notes`() {
++        val parentCat = CategoryEntity(id = "cat-root", name = "Sciences")
++        val cardCat = CategoryEntity(id = "cat-card", name = "Neuro", parentCategoryId = "cat-root")
++        val unrelatedCat = CategoryEntity(id = "cat-other", name = "History")
++
++        val deck1 = DeckEntity(id = "d1", title = "Biology")
++        val deck2 = DeckEntity(id = "d2", title = "World History", categoryId = "cat-other")
++        val card1 = CardEntity(id = "c1", deckId = "d1", front = "Synapse", back = "Gap", categoryId = "cat-card")
++        val card2 = CardEntity(id = "c2", deckId = "d2", front = "1776", back = "USA")
++        val note1 = DeckNoteEntity(id = "n1", deckId = "d1", title = "Neuro Notes", contentJson = "{}")
++        val note2 = DeckNoteEntity(id = "n2", deckId = "d2", title = "History Notes", contentJson = "{}")
++
++        val fullPayload = ApkjPayload(
++            categories = listOf(parentCat, cardCat, unrelatedCat),
++            decks = listOf(deck1, deck2),
++            cards = listOf(card1, card2),
++            deckNotes = listOf(note1, note2)
++        )
++
++        val scoped = manager.filterPayloadForDecks(fullPayload, setOf("d1"))
++        assertEquals(listOf("d1"), scoped.decks.map { it.id })
++        assertEquals(listOf("c1"), scoped.cards.map { it.id })
++        assertEquals(listOf("n1"), scoped.deckNotes.map { it.id })
++        assertEquals(setOf("cat-root", "cat-card"), scoped.categories.map { it.id }.toSet())
++    }
+ }
+--- a/app/src/test/java/com/rush/flashcards/DeckNotesAndApkgTest.kt
++++ b/app/src/test/java/com/rush/flashcards/DeckNotesAndApkgTest.kt
+@@ -46,6 +46,13 @@
+         val redundantBackCard = fullCard.copy(back = "A", notes = "")
+         val minimalSections = buildMcqBackRevealSections(redundantBackCard, mcq, "A. Staphylococcus aureus")
+         assertEquals(listOf("Rationale"), minimalSections.map { it.first })
++
++        val formattedBackWithRationale = "A. Staphylococcus aureus\n\n**Rationale:** Coagulase-positive cocci."
++        val inlineMcq = mcq.copy(correctAnswer = formattedBackWithRationale, rationale = "")
++        val inlineBackCard = fullCard.copy(back = formattedBackWithRationale, notes = "")
++        val inlineSections = buildMcqBackRevealSections(inlineBackCard, inlineMcq, "A. Staphylococcus aureus")
++        assertEquals(listOf("Answer Details"), inlineSections.map { it.first })
++        assertTrue(inlineSections.first().second.contains("**Rationale:**"))
+     }
+ 
+     @Test
+@@ -159,4 +166,40 @@
+         assertEquals("Cardio Pearls", parsed.first().title)
+         assertNull(manager.buildNotesMetaJson(listOf(noteOtherDeck), mapOf("d1" to "Medicine::Cardiology")))
+     }
++
++    @Test
++    fun `docx numbering xml distinguishes numbered lists from bullet lists and preserves line breaks`() {
++        val numberingXml = """
++            <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
++            <w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
++              <w:abstractNum w:abstractNumId="10"><w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/></w:lvl></w:abstractNum>
++              <w:abstractNum w:abstractNumId="20"><w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/></w:lvl></w:abstractNum>
++              <w:num w:numId="1"><w:abstractNumId w:val="10"/></w:num>
++              <w:num w:numId="2"><w:abstractNumId w:val="20"/></w:num>
++            </w:numbering>
++        """.trimIndent().toByteArray(Charsets.UTF_8)
++
++        val documentXml = """
++            <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
++            <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
++              <w:body>
++                <w:p>
++                  <w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr>
++                  <w:r><w:t>Bullet item</w:t></w:r>
++                </w:p>
++                <w:p>
++                  <w:pPr><w:numPr><w:numId w:val="2"/></w:numPr></w:pPr>
++                  <w:r><w:t>First numbered step</w:t><w:cr/><w:t>Line two</w:t></w:r>
++                </w:p>
++              </w:body>
++            </w:document>
++        """.trimIndent().toByteArray(Charsets.UTF_8)
++
++        val numberedIds = NoteDocumentParser.parseNumberingXml(numberingXml)
++        val blocks = NoteDocumentParser.parseWordDocumentXml(documentXml, numberedNumIds = numberedIds)
++        assertEquals(2, blocks.size)
++        assertEquals(NoteBlockType.BULLET_LIST, blocks[0].type)
++        assertEquals(NoteBlockType.NUMBERED_LIST, blocks[1].type)
++        assertTrue(blocks[1].text.contains("\n"))
++    }
+ }
