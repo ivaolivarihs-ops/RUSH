@@ -79,11 +79,11 @@ class ApkgCategoryAndDuplicateTest {
             hasCategorizationMetadata = true,
             categorizedDeckCount = 2,
             categorizedCardCount = 40,
-            notesCount = 4
+            noteCount = 4
         )
         assertEquals(15, preview.duplicateCount)
         assertTrue(preview.hasCategorizationMetadata)
-        assertEquals(4, preview.notesCount)
+        assertEquals(4, preview.noteCount)
 
         val summary = ApkgImportSummary(
             decksAdded = 1,
@@ -92,11 +92,11 @@ class ApkgCategoryAndDuplicateTest {
             reviewsImported = 40,
             cardsUpdated = 15,
             categoriesRestored = 2,
-            notesRestored = 4
+            notesImported = 4
         )
         assertEquals(15, summary.cardsUpdated)
         assertEquals(2, summary.categoriesRestored)
-        assertEquals(4, summary.notesRestored)
+        assertEquals(4, summary.notesImported)
     }
 
     @Test
