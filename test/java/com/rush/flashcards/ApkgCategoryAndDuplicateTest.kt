@@ -21,48 +21,82 @@ import org.junit.Test
 class ApkgCategoryAndDuplicateTest {
 
     @Test
-    fun `category metadata round-trips assigned categories and omits unassigned or Uncategorized`() {
+    fun `category metadata round-trips assigned decks, cards, parent hierarchy and omits Uncategorized`() {
         val manager = ApkgPackageManager()
+        val parentCat = CategoryEntity(id = "cat_root", name = "Medicine")
+        val childCat = CategoryEntity(id = "cat1", name = "Clinical Rotations", parentCategoryId = "cat_root")
+        val unrelatedCat = CategoryEntity(id = "cat_unused", name = "Pharmacology")
         val main = DeckEntity(id = "d1", title = "Medicine", isMainDeck = true)
         val sub = DeckEntity(id = "d2", title = "Cardiology", parentDeckId = "d1", categoryId = "cat1")
         val blankDeck = DeckEntity(id = "d3", title = "General", categoryId = null)
         val legacyDeck = DeckEntity(id = "d4", title = "Legacy", categoryId = "cat2")
 
+        val mcqCard = CardEntity(
+            id = "card1",
+            deckId = "d2",
+            front = "Most common murmur in AS?",
+            back = "Crescendo-decrescendo systolic murmur",
+            categoryId = "cat1"
+        )
+
         val json = manager.buildCategoryMetaJson(
             decks = listOf(main, sub, blankDeck, legacyDeck),
+            cardsByDeck = mapOf("d2" to listOf(mcqCard)),
             categoryNamesByDeckId = mapOf(
                 "d2" to "Clinical Rotations",
                 "d4" to "Uncategorized"
-            )
+            ),
+            cardsCategoryNamesByCardId = mapOf("card1" to "Clinical Rotations"),
+            categoryDefinitions = listOf(parentCat, childCat, unrelatedCat)
         )
 
-        val parsed = manager.parseCategoryMetaJson(json)
-        assertEquals("Clinical Rotations", parsed["Medicine::Cardiology"])
-        assertNull(parsed["General"])
-        assertNull(parsed["Legacy"])
+        val bundle = manager.parseExtendedCategoryMetaJson(json)
+        assertTrue(bundle.hasCategorization)
+        assertEquals("Clinical Rotations", bundle.deckCategories["Medicine::Cardiology"])
+        assertNull(bundle.deckCategories["General"])
+        assertNull(bundle.deckCategories["Legacy"])
+        assertEquals(1, bundle.cardCategories.size)
+        assertEquals("Clinical Rotations", bundle.cardCategories.first().categoryName)
+        assertTrue(bundle.categories.any { it.name == "Medicine" })
+        assertTrue(bundle.categories.any { it.name == "Clinical Rotations" && it.parentName == "Medicine" })
+        assertFalse(bundle.categories.any { it.name == "Pharmacology" })
         assertNull(manager.buildCategoryMetaJson(listOf(blankDeck), emptyMap()))
         assertTrue(manager.parseCategoryMetaJson(null).isEmpty())
     }
 
     @Test
-    fun `duplicate strategies and summary models expose all three modes`() {
+    fun `duplicate strategies, categorization preview flags, and summary models expose all modes`() {
         val strategies = ApkgDuplicateStrategy.entries
         assertEquals(3, strategies.size)
         assertTrue(strategies.contains(ApkgDuplicateStrategy.KEEP_EXISTING))
         assertTrue(strategies.contains(ApkgDuplicateStrategy.IMPORT_SEPARATE))
         assertTrue(strategies.contains(ApkgDuplicateStrategy.UPDATE_EXISTING))
 
-        val preview = ApkgDuplicatePreview(totalCards = 120, duplicateCount = 15, deckCount = 3)
+        val preview = ApkgDuplicatePreview(
+            totalCards = 120,
+            duplicateCount = 15,
+            deckCount = 3,
+            hasCategorizationMetadata = true,
+            categorizedDeckCount = 2,
+            categorizedCardCount = 40,
+            notesCount = 4
+        )
         assertEquals(15, preview.duplicateCount)
+        assertTrue(preview.hasCategorizationMetadata)
+        assertEquals(4, preview.notesCount)
 
         val summary = ApkgImportSummary(
             decksAdded = 1,
             cardsAdded = 105,
             duplicatesSkipped = 0,
             reviewsImported = 40,
-            cardsUpdated = 15
+            cardsUpdated = 15,
+            categoriesRestored = 2,
+            notesRestored = 4
         )
         assertEquals(15, summary.cardsUpdated)
+        assertEquals(2, summary.categoriesRestored)
+        assertEquals(4, summary.notesRestored)
     }
 
     @Test

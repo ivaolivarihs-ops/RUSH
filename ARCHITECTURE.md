@@ -15,36 +15,37 @@ app/
     │   │   │   ├── backup/           # ApkjFormat.kt, ApkjBackupManager.kt (.apkj ZIP + SHA-256 manifest)
     │   │   │   ├── drive/            # GoogleDriveApiClient, AuthHelper, BackupCoordinator, LinkParser, Models, RushSyncMetadata
     │   │   │   ├── export/           # ApkgPackageManager.kt (anki2 + zstd anki21b), DeckExporter.kt (.apkg/CSV/TSV/TXT)
-    │   │   │   ├── importer/         # QuizletImporter.kt (__NEXT_DATA__/HTML + WebView fallback), BulkImporter.kt
-    │   │   │   ├── local/            # RushDatabase.kt (v10), CardImageStorage.kt, dao/* (incl. DiagnosticDao), entity/* (incl. DiagnosticEntity)
-    │   │   │   └── repository/       # RushRepository.kt (Room transactions, flows, tracked mutations, undo/redo, diagnostic lifecycle, sync)
-    │   │   ├── domain/
-    │   │   │   ├── AnalyticsEngine.kt        # Dashboard, heatmap, retention & per-deck mastery calculations
-    │   │   │   ├── CardTypeDetector.kt       # Automatic & manual BASIC / CLOZE / MULTIPLE_CHOICE, resolveEffectiveCardType & filter matching
-    │   │   │   ├── ClozeParser.kt            # {{c1::answer::hint}} parser and prompt/reveal formatter
-    │   │   │   ├── DeckOrganizer.kt          # Hierarchy paths, sorting, filtered study queues, mode stats, cycle detection
-    │   │   │   ├── DestinationIndex.kt       # Precomputed DestinationSearchIndex for fast move filtering
-    │   │   │   ├── DiagnosticEngine.kt       # Weighted 45/30/25 MCQ diagnostic selection, OfflineCategoryClassifier, MIN_CATEGORY_SAMPLE=3 & timestamp timer
-    │   │   │   ├── FsrsScheduler.kt          # FSRS spaced-repetition interval/stability/difficulty engine
-    │   │   │   ├── InteractiveMoveSession.kt # Active String-ID move state & InteractiveMoveValidator
-    │   │   │   ├── StudyEventHook.kt         # Extension hook interface for study lifecycle events
-    │   │   │   ├── UndoRedoManager.kt        # @Serializable undo/redo stack, grouped edits, recursion guard & JSON helpers
-    │   │   │   └── move/                     # Legacy/unwired Long-ID move helpers (see FEATURE_STATUS.md)
-    │   │   └── ui/
-    │   │       ├── RushViewModel.kt          # Central AndroidViewModel exposing StateFlows, Undo/Redo, Diagnostic & UI actions
-    │   │       ├── navigation/RushRoutes.kt  # Route constants & argument builders (including ?cardType= filter & diagnostic routes)
-    │   │       ├── screens/                  # 17 Compose screens (Home, DeckDetail, Reviewer with MCQ UI, DiagnosticIntro/Assessment/Results, Import, etc.)
-    │   │       ├── components/               # CardEditorDialog, DeckCard, RushSurface (RushBrandIcon/RushAmbientBackdrop/RushModernCard/RushGlassSubSurface), RushIcons, InteractiveMoveBar, etc.
-    │   │       ├── move/                     # Legacy/unwired Long-ID move UI components
-    │   │       └── theme/                    # Color.kt, Theme.kt (7 themes + RushIconStyle + RushThemeTokens), RushThemePreferences.kt (synchronous cold-start theme cache), RushLauncherIconManager.kt (dynamic activity-alias switching)
-    │   └── res/                      # Full-bleed adaptive & legacy mipmaps, <adaptive-icon> XMLs (ic_adaptive_launcher_*, ic_adaptive_bg_*, drawable-nodpi/ic_adaptive_fg_*), 7 in-app icons (ic_rush_icon_*.png), themes.xml, file_paths.xml
-    └── test/java/com/rush/flashcards/ # 23 JVM unit test files in source tree (incl. ThemeTest & DiagnosticEngineTest)
+    │   │       │   ├── importer/         # QuizletImporter.kt, BulkImporter.kt, NoteDocumentParser.kt (DOCX/DOC/PDF)
+    │   │       │   ├── local/            # RushDatabase.kt (v11), CardImageStorage.kt, NoteAttachmentStorage.kt, dao/* (incl. DiagnosticDao, NoteDao), entity/* (incl. DiagnosticEntity, DeckNoteEntity)
+    │   │       │   └── repository/       # RushRepository.kt (Room transactions, flows, tracked mutations, undo/redo, diagnostic lifecycle, notes CRUD, sync)
+    │   │       ├── domain/
+    │   │       │   ├── AnalyticsEngine.kt        # Dashboard, heatmap, retention & per-deck mastery calculations
+    │   │       │   ├── CardTypeDetector.kt       # Automatic & manual BASIC / CLOZE / MULTIPLE_CHOICE, resolveEffectiveCardType & filter matching
+    │   │       │   ├── ClozeParser.kt            # {{c1::answer::hint}} parser and prompt/reveal formatter
+    │   │       │   ├── DeckOrganizer.kt          # Hierarchy paths, sorting, filtered study queues, mode stats, cycle detection
+    │   │       │   ├── DestinationIndex.kt       # Precomputed DestinationSearchIndex for fast move filtering
+    │   │       │   ├── DiagnosticEngine.kt       # Weighted 45/30/25 MCQ diagnostic selection, OfflineCategoryClassifier, MIN_CATEGORY_SAMPLE=3 & timestamp timer
+    │   │       │   ├── FsrsScheduler.kt          # FSRS spaced-repetition interval/stability/difficulty engine
+    │   │       │   ├── InteractiveMoveSession.kt # Active String-ID move state & InteractiveMoveValidator
+    │   │       │   ├── StudyEventHook.kt         # Extension hook interface for study lifecycle events
+    │   │       │   ├── UndoRedoManager.kt        # @Serializable undo/redo stack, grouped edits, recursion guard & JSON helpers
+    │   │       │   └── move/                     # Legacy/unwired Long-ID move helpers (see FEATURE_STATUS.md)
+    │   │       └── ui/
+    │   │           ├── RushViewModel.kt          # Central AndroidViewModel exposing StateFlows, Undo/Redo, Diagnostic, Deck Notes & UI actions
+    │   │           ├── navigation/RushRoutes.kt  # Route constants & argument builders (including ?cardType=, deck notes & diagnostic routes)
+    │   │           ├── screens/                  # 18 Compose screens (Home, DeckDetail, DeckNotesScreen, Reviewer with full MCQ reveal, DiagnosticIntro/Assessment/Results, Import, etc.)
+    │   │           ├── components/               # CardEditorDialog, DeckCard, NoteComponents (LazyPdfDocumentViewer, Tables, Images), RushSurface (RushBrandIcon/RushApkgIconBadge/RushAmbientBackdrop/RushModernCard/RushGlassSubSurface), RushIcons, etc.
+    │   │           ├── move/                     # Legacy/unwired Long-ID move UI components
+    │   │           └── theme/                    # Color.kt, Theme.kt (7 themes + RushIconStyle + RushThemeTokens), RushThemePreferences.kt (synchronous cold-start theme cache), RushLauncherIconManager.kt (dynamic activity-alias switching)
+    │   │   ├── assets/rush_apkg_icon.webp    # Dedicated RUSH APKG export/import icon asset
+    │   │   └── res/                          # Full-bleed adaptive & legacy mipmaps, <adaptive-icon> XMLs (ic_adaptive_launcher_*, ic_adaptive_bg_*, drawable-nodpi/ic_adaptive_fg_*), 7 in-app icons (ic_rush_icon_*.png), themes.xml, file_paths.xml
+    └── test/java/com/rush/flashcards/        # 24 JVM unit test files in source tree (incl. ThemeTest, DiagnosticEngineTest & DeckNotesAndApkgTest)
 ```
 *Note:* Root directories `main/`, `test/`, `RUSH/`, `RUSH-Android/`, `RUSH-Flashcards/`, `rush_manual_move_feature/`, `rush_move_mode_system/`, root `AnalyticsEngine.kt`, `rush_move_mode.patch`, and `.zip` archives are historical snapshots/artifacts not included in Gradle compilation. *(Note: Implementation details below reflect static code inspection; build/test execution was not run in this environment.)*
 
 ---
 
-## 2. Database Schema (`RushDatabase`, Version 10) & Migrations
+## 2. Database Schema (`RushDatabase`, Version 11) & Migrations
 Database file: `rush_flashcards.db`. Type converters in `Converters.kt` map enums (`DeckSourceType`, `CardStatus`, `ReviewRating`, `CramDifficulty`, `StudyMode`, `CardType`, `ActivityType`, `DiagnosticAssessmentStatus`, `DiagnosticClassification`) to `String` (with `StudyCardFilter` also defined in `Converters.kt` for study-format filtering: `FLASHCARDS`, `MCQ`).
 
 ### Entities & Relationships
@@ -57,11 +58,12 @@ Database file: `rush_flashcards.db`. Type converters in `Converters.kt` map enum
 7. **`activity_logs` (`ActivityLogEntity`)**: `id` (PK), `type` (`ActivityType`), `itemName`, `deckId`, `deckPath`, `details`, `timestamp`.
 8. **`diagnostic_assessments` (`DiagnosticAssessmentEntity`)**: `id` (PK), `startedAt`, `completedAt`, `status` (`IN_PROGRESS`/`COMPLETED`/`ABANDONED`), `currentQuestionIndex`, `totalQuestions`, `correctCount`, `incorrectCount`, `unansweredCount`, `accuracyPercent`, `difficultCount`, `moderateCount`, `neverTakenCount`, `discoveredCategorizedCount`, `discoveredUncategorizedCount`, `totalDurationMs`, `updatedAt`.
 9. **`diagnostic_question_results` (`DiagnosticQuestionResultEntity`)**: `id` (PK), `assessmentId` (FK -> `diagnostic_assessments.id` `CASCADE`), `orderIndex`, `cardId`, `sourceDeckId`, `sourceDeckTitleSnapshot`, `questionTextSnapshot`, `choicesJsonSnapshot`, `correctAnswerSnapshot`, `rationaleSnapshot`, `selectedAnswer`, `isCorrect`, `isUnanswered`, `responseTimeMs`, `classificationSnapshot`, `categoryIdSnapshot`, `categoryNameSnapshot`, `wasPreviouslyAttempted`, `previousDiagnosticAppearances`, `wasAutoCategorized`, `needsManualCategorization`, `questionStartedAt`, `questionDeadlineAt`, `answeredAt`.
+10. **`deck_notes` (`DeckNoteEntity`)**: `id` (PK), `deckId` (FK -> `decks.id` `CASCADE`), `title`, `contentJson` (`NoteRichDocument` serialized blocks: headings, paragraphs, lists, tables, images, documents), `plainTextPreview`, `contentHash` (canonical SHA-256 deduplication key), `sortOrder`, `createdAt`, `updatedAt`, `deletedAt`.
 
 ### Registered DAOs on `RushDatabase`
-`CategoryDao`, `DeckDao`, `CardDao`, `CardImageDao`, `ReviewHistoryDao`, `SettingsDao`, `ActivityLogDao`, `DiagnosticDao`.
+`CategoryDao`, `DeckDao`, `CardDao`, `CardImageDao`, `ReviewHistoryDao`, `SettingsDao`, `ActivityLogDao`, `DiagnosticDao`, `NoteDao`.
 
-### Migration Chain (`MIGRATION_2_3` -> `MIGRATION_9_10`)
+### Migration Chain (`MIGRATION_2_3` -> `MIGRATION_10_11`)
 - **`2 -> 3`**: Adds `decks.parentDeckId` (indexed) and `decks.isMainDeck`.
 - **`3 -> 4`**: Adds `cards.cramDifficulty` (indexed).
 - **`4 -> 5`**: Adds `cards.cramReviewCount` and `cards.lastCramStudiedAt`.
@@ -70,6 +72,7 @@ Database file: `rush_flashcards.db`. Type converters in `Converters.kt` map enum
 - **`7 -> 8`**: Adds composite indexes (`index_cards_deck_deleted_sort`, `index_cards_deleted_status_due`, `index_history_deleted_reviewed`, `index_categories_deleted_name`) and cleans up legacy `"Uncategorized"` category rows.
 - **`8 -> 9`**: Adds `cards.categoryId` (FK `SET_NULL`), `cards.cardType` (default `'BASIC'`), `cards.typeMetadataJson`, and indexes `index_cards_categoryId`, `index_cards_cardType`, `index_cards_category_deleted`, `index_categories_parentCategoryId`.
 - **`9 -> 10`**: Safely ensures `categories.parentCategoryId` exists via `PRAGMA table_info(categories)`, creates `diagnostic_assessments` and `diagnostic_question_results` with indexes and `CASCADE` on `assessmentId`.
+- **`10 -> 11`**: Creates `deck_notes` table with foreign key `CASCADE` on `decks.id` and indexes (`index_deck_notes_deckId`, `index_deck_notes_deckId_deletedAt`, `index_deck_notes_contentHash`).
 
 ---
 
@@ -89,7 +92,8 @@ Database file: `rush_flashcards.db`. Type converters in `Converters.kt` map enum
   - `settings` (`SettingsScreen`): Collapsible dynamic-icon Theme Gallery (`Hide` / `Show Themes` with animated expand/collapse and active summary), live preview card, 7 themes (including Deep Burgundy / Rose, Muted Violet / Dark Purple, Dark Glassy Gloss with monochrome white typography hierarchy, and Light Glossy Pink), text scale, study timer, FSRS scheduling parameters, and Google Drive backup/sync controls.
 - **Contextual / Parameterized Routes:**
   - `search` (`SearchScreen`): Global search across decks and cards.
-  - `deck/{deckId}` (`DeckDetailScreen`): Deck header, subdeck list, paginated card list (`activeDeckCards`), two-step `StudyFormatSelector` (`Flashcards` vs `Multiple Choice` using `RushIcons` and `DeckModeStats`) paired with `Recall` / `Cram` mode launchers, `CardEditorDialog`, front/back swap, and move mode triggers.
+  - `deck/{deckId}` (`DeckDetailScreen`): Deck header (with `MenuBook` notes trigger placed directly below `MoreVert`), subdeck list, paginated card list (`activeDeckCards`), two-step `StudyFormatSelector` (`Flashcards` vs `Multiple Choice` using `RushIcons` and `DeckModeStats`) paired with `Recall` / `Cram` mode launchers, `CardEditorDialog`, front/back swap, and move mode triggers.
+  - `deck/{deckId}/notes` (`DeckNotesScreen`): Per-deck offline study notes library and rich block editor supporting headings, inline formatting, alignment, lists, editable tables, aspect-ratio images, clipboard text/image paste, DOC/DOCX extraction, and lazy `PdfRenderer` viewing.
   - `review/{deckId}?cardType={cardType}` (`ReviewerScreen`): Single-deck FSRS recall study session with optional `StudyCardFilter` and interactive MCQ or Flashcard/Cloze rendering.
   - `review_main/{deckId}?cardType={cardType}` (`ReviewerScreen`): Recursive subtree FSRS recall study session across a deck and all nested subdecks with optional `StudyCardFilter`.
   - `review_cram/{deckId}/{filter}?cardType={cardType}` (`ReviewerScreen`): Non-destructive Cram session filtered by `CramDifficulty` (`ALL`, `NONE`, `EASY`, `MODERATE`, `DIFFICULT`) and optional `StudyCardFilter`.
@@ -102,17 +106,17 @@ Database file: `rush_flashcards.db`. Type converters in `Converters.kt` map enum
 ## 4. Core Workflows & Component Dependencies
 ```text
 RushApplication
- ├── RushDatabase (Room v10) & CardImageStorage (internal files/card_images)
- ├── RushRepository (transactions, Flow aggregation, tracked batch ops, applyUndo/applyRedo, import/export)
+ ├── RushDatabase (Room v11) & CardImageStorage + NoteAttachmentStorage
+ ├── RushRepository (transactions, Flow aggregation, tracked batch ops, applyUndo/applyRedo, diagnostic lifecycle, notes CRUD, import/export)
  └── GoogleDriveBackupCoordinator (connectivity/mutation observer, Drive REST v3 sync)
-       └── RushViewModel (StateFlows, paging, UndoRedoManager, InteractiveMoveSession)
+       └── RushViewModel (StateFlows, paging, UndoRedoManager, InteractiveMoveSession, Deck Notes)
              └── MainActivity -> Compose Screens & Components (RushIcons + Icons.Rounded)
 ```
 - **Spaced Repetition, Cram & Two-Step Flashcards/MCQ Study Flow (`FsrsScheduler`, `DeckOrganizer`, `CardTypeDetector`, `DeckDetailScreen`, `ReviewerScreen`, `UndoRedoManager`):**
   - `DeckDetailScreen` computes `DeckModeStats` (`totalCards`, `flashcardCount`, `mcqCount`, and per-format due/new/cram counts), resolves a non-null `StudyCardFilter` via `DeckOrganizer.resolveEffectiveStudyCardFilter(...)`, renders `StudyFormatSelector` (`Flashcards` vs `Multiple Choice` with `RushIcons`), and launches `Recall` or `Cram` filtered to that format.
   - `DeckOrganizer.filterCardsByStudyType`, `buildStudyQueue`, `buildCombinedRecursiveQueue`, `buildCramQueue`, and `nextDueTimestamp` filter cards via `CardTypeDetector.matchesStudyFilter(card, cardFilter)` (matching explicit `CardType.MULTIPLE_CHOICE` and un-overridden legacy `BASIC` MCQs for `MCQ`, and `BASIC`/`CLOZE`/manual overrides for `FLASHCARDS`).
   - `ReviewerScreen` resolves MCQ rendering via `resolveReviewerMcqMetadata(card)` -> `CardTypeDetector.resolveEffectiveCardType(card)`:
-    - When effective type is `MULTIPLE_CHOICE` with non-empty choices (explicit MCQ or legacy auto-detected `BASIC` MCQ), renders interactive choice cards (`A`..`H`), evaluates user selection (`Correct!`, `Incorrect`, or `Answer Revealed` banner with green/red feedback), displays the resolved correct answer, and reveals the `Rationale` (`mcqMetadata.rationale` or `card.notes`).
+    - When effective type is `MULTIPLE_CHOICE` with non-empty choices (explicit MCQ or legacy auto-detected `BASIC` MCQ), renders interactive choice cards (`A`..`H`), evaluates user selection (`Correct!`, `Incorrect`, or `Answer Revealed` banner with green/red feedback), displays the resolved correct answer, and after answering (`if (isAnswered)`) reveals `buildMcqBackRevealSections(...)` (`Answer Details`, `Rationale`, `Notes`, and `backFiles`).
     - When `manualOverride = true` forces `CardType.BASIC` or `CardType.CLOZE`, `resolveEffectiveCardType(card)` prevents MCQ rendering even if residual `McqMetadata` or `A./B./C.` text exists.
   - `FsrsScheduler` computes next `stability`, `difficulty`, `intervalDays`, and `dueAt` for `AGAIN`/`HARD`/`GOOD`/`EASY` ratings, persisting `ReviewHistoryEntity` and recording a `ReviewAction` in `UndoRedoManager`.
   - Cram mode updates `cramDifficulty`, `cramReviewCount`, and `lastCramStudiedAt` without altering FSRS scheduling fields.
@@ -123,9 +127,12 @@ RushApplication
 - **Card Processing & Type Detection (`CardTypeDetector`, `ClozeParser`, `CardImageStorage`):**
   - `CardTypeDetector.detect` evaluates: (1) manual override flag, (2) structured MCQ fields, (3) consecutive `A.`, `B.`, `C.` (`..H.`) inline/multiline choices, (4) `ClozeParser.hasClozeSyntax(front)` (`{{cN::...}}`), defaulting otherwise to `BASIC`.
   - `ClozeParser` renders masked prompts (`[...]`) and revealed answers during review.
+- **Offline Notes Per Deck (`DeckNoteEntity`, `NoteDao`, `NoteAttachmentStorage`, `NoteDocumentParser`, `DeckNotesScreen`, `NoteComponents`):**
+  - `DeckDetailScreen` exposes a Book icon (`Icons.Rounded.MenuBook`) directly beneath `MoreVert` opening `DeckNotesScreen` for that deck.
+  - Supports multiple rich notes stored offline in `deck_notes`, debounced auto-save, SHA-256 content-addressed media/document deduplication in `NoteAttachmentStorage`, `PdfRenderer` + bounded `LruCache` lazy inline/fullscreen PDF viewer, DOCX/DOC extraction preserving original documents (`NoteDocumentParser`), and clipboard text/image pasting.
 - **Interactive Move Mode (`InteractiveMoveSession`, `DestinationSearchIndex`, `LightweightDestinationPicker`):**
   - Users initiate `startMoveDecks` or `startMoveCards` in `RushViewModel`, navigate freely across `Home`, `AllDecks`, or `DeckDetail` (or pick directly via `LightweightDestinationPickerSheet`), and commit atomically via `RushRepository.moveDecksToParentTracked` / `moveCardsToDeckTracked` with cycle prevention (`DeckOrganizer.collectDescendantDeckIdsIndexed`).
 - **Import, Export & Google Drive Sync:**
-  - `ApkgPackageManager` reads/writes Anki `.apkg` archives (supporting legacy SQLite `collection.anki2` and Zstd-compressed `collection.anki21b` via `zstd-jni`) and bundles media.
-  - `ApkjBackupManager` writes/restores native `.apkj` ZIP archives (`manifest.json` + `payload.json` + media) with SHA-256 verification and deterministic UUID upsert.
+  - `ApkgPackageManager` reads/writes Anki `.apkg` archives (supporting legacy SQLite `collection.anki2` and Zstd-compressed `collection.anki21b` via `zstd-jni`), bundles `rush_apkg_icon.webp`, automatically exports RUSH categorization (`rush_categories_meta.json`: categories + hierarchy, decks, cards) and deck-scoped notes (`rush_notes_meta.json` + `rush_notes_media/*`) without prompting on export, and surfaces an optional `Include Categorization` vs `Skip Categorization` choice on APKG import only when categorization metadata is present.
+  - `ApkjBackupManager` writes/restores native `.apkj` ZIP archives (`manifest.json` + `payload.json` + media + `deckNotes`) with SHA-256 verification and deduplicated upsert.
   - `GoogleDriveBackupCoordinator` syncs timestamped `YYYY-MM-DD hh-mm-ss AM/PM RUSH.apkg` files alongside `.rushmeta.json` (`RushSyncMetadata`) to avoid redundant archive downloads.
