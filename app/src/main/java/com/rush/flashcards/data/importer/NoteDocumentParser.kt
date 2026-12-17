@@ -87,7 +87,7 @@ object NoteDocumentParser {
     }
 
     /**
-     * Parses a `.docx` ZIP archive (`word/document.xml`, `word/_rels/document.xml.rels`, `word/media/*`).
+     * Parses a `.docx` ZIP archive (`word/document.xml`, `word/_rels/document.xml.rels`, and `word/media/`).
      */
     fun parseDocxStream(
         inputStream: InputStream,
