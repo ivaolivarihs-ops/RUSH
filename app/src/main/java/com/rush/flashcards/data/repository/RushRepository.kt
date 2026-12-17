@@ -728,7 +728,7 @@ class RushRepository(
             val categoryDefByLowerName = packageResult.categoryMetadata.categories
                 .associateBy { it.name.trim().lowercase() }
 
-            fun resolveOrCreateCategoryId(rawName: String?): String? {
+            suspend fun resolveOrCreateCategoryId(rawName: String?): String? {
                 if (!includeCategorization) return null
                 val cleanName = rawName
                     ?.trim()

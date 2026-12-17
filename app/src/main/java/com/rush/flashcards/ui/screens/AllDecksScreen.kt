@@ -9,7 +9,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -117,7 +118,7 @@ fun AllDecksScreen(
         floatingActionButton = {
             if (activeTab == AllDecksTab.DECKS && !isMoveModeActive) {
                 FloatingActionButton(onClick = { showCreateDialog = true }) {
-                    Icon(Icons.Filled.Add, contentDescription = "Create Deck")
+                    Icon(Icons.Rounded.Add, contentDescription = "Create Deck")
                 }
             }
         }
@@ -134,14 +135,14 @@ fun AllDecksScreen(
                     selected = activeTab == AllDecksTab.DECKS,
                     onClick = { activeTab = AllDecksTab.DECKS },
                     colors = chipColors,
-                    leadingIcon = { Icon(Icons.Filled.Style, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    leadingIcon = { Icon(Icons.Rounded.Style, contentDescription = null, modifier = Modifier.size(18.dp)) },
                     label = { Text("Decks (${decks.size})") }
                 )
                 FilterChip(
                     selected = activeTab == AllDecksTab.RECENTLY_ADDED,
                     onClick = { activeTab = AllDecksTab.RECENTLY_ADDED },
                     colors = chipColors,
-                    leadingIcon = { Icon(Icons.Filled.NewReleases, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    leadingIcon = { Icon(Icons.Rounded.NewReleases, contentDescription = null, modifier = Modifier.size(18.dp)) },
                     label = { Text("Recently Added (${recentlyAddedCards.size})") }
                 )
             }
@@ -164,7 +165,7 @@ fun AllDecksScreen(
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 IconButton(onClick = { selectedDeckIds = emptySet() }) {
-                                    Icon(Icons.Filled.Close, contentDescription = "Cancel Selection")
+                                    Icon(Icons.Rounded.Close, contentDescription = "Cancel Selection")
                                 }
                                 Text(
                                     "${selectedDeckIds.size} selected",
@@ -181,10 +182,10 @@ fun AllDecksScreen(
                                     },
                                     enabled = onStartMoveDecks != null
                                 ) {
-                                    Icon(Icons.Filled.DriveFileMove, contentDescription = "Move Selected")
+                                    Icon(Icons.Rounded.DriveFileMove, contentDescription = "Move Selected")
                                 }
                                 IconButton(onClick = { showBulkDeckDeleteDialog = true }) {
-                                    Icon(Icons.Filled.Delete, contentDescription = "Delete Selected", tint = MaterialTheme.colorScheme.error)
+                                    Icon(Icons.Rounded.Delete, contentDescription = "Delete Selected", tint = MaterialTheme.colorScheme.error)
                                 }
                             }
                         }
@@ -261,7 +262,7 @@ fun AllDecksScreen(
                     ) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Icon(
-                                Icons.Filled.Style,
+                                Icons.Rounded.Style,
                                 contentDescription = null,
                                 modifier = Modifier.size(48.dp),
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant
@@ -302,7 +303,7 @@ fun AllDecksScreen(
                                     modifier = Modifier.padding(14.dp)
                                 ) {
                                     Icon(
-                                        Icons.Filled.Folder,
+                                        Icons.Rounded.Folder,
                                         contentDescription = null,
                                         tint = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier.size(32.dp)
@@ -332,7 +333,7 @@ fun AllDecksScreen(
                                         )
                                     }
                                     Icon(
-                                        Icons.Filled.ChevronRight,
+                                        Icons.Rounded.ChevronRight,
                                         contentDescription = "Open Folder",
                                         tint = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -367,7 +368,7 @@ fun AllDecksScreen(
                                         openedRecentDeckId = null
                                         selectedCardIds = emptySet()
                                     }) {
-                                        Icon(Icons.Filled.ArrowBack, contentDescription = "Back to Decks")
+                                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back to Decks")
                                     }
                                     Column {
                                         Text(
@@ -424,7 +425,7 @@ fun AllDecksScreen(
                                             },
                                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                                         ) {
-                                            Icon(Icons.Filled.DriveFileMove, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Icon(Icons.Rounded.DriveFileMove, contentDescription = null, modifier = Modifier.size(18.dp))
                                             Spacer(Modifier.width(4.dp))
                                             Text("Move")
                                         }
@@ -433,7 +434,7 @@ fun AllDecksScreen(
                                             colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
                                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                                         ) {
-                                            Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Icon(Icons.Rounded.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
                                             Spacer(Modifier.width(4.dp))
                                             Text("Delete")
                                         }

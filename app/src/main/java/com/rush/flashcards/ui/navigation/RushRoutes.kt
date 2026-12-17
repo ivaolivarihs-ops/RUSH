@@ -16,6 +16,7 @@ object RushRoutes {
     const val SETTINGS = "settings"
     const val SEARCH = "search"
     const val DECK_DETAIL = "deck/{deckId}"
+    const val DECK_NOTES = "deck/{deckId}/notes"
     const val REVIEWER = "review/{deckId}?cardType={cardType}"
     const val REVIEW_MAIN_DECK = "review_main/{deckId}?cardType={cardType}"
     const val REVIEW_CRAM = "review_cram/{deckId}/{filter}?cardType={cardType}"
@@ -24,6 +25,8 @@ object RushRoutes {
     const val DIAGNOSTIC_RESULTS = "diagnostic_results?assessmentId={assessmentId}"
 
     fun deckDetail(deckId: String) = "deck/$deckId"
+
+    fun deckNotes(deckId: String) = "deck/$deckId/notes"
 
     fun diagnosticSession(assessmentId: String) = "diagnostic_session/$assessmentId"
 

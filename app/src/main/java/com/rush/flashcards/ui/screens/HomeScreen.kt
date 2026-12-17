@@ -15,7 +15,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -101,7 +101,7 @@ fun HomeScreen(
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         IconButton(onClick = { selectedDeckIds = emptySet() }) {
-                            Icon(Icons.Filled.Close, contentDescription = "Cancel Selection")
+                            Icon(Icons.Rounded.Close, contentDescription = "Cancel Selection")
                         }
                         Text(
                             "${selectedDeckIds.size} selected",
@@ -116,10 +116,10 @@ fun HomeScreen(
                             val handler = onStartMoveDecks ?: onOpenMoveDecksPicker
                             if (handler != null) handler(chosen) else showBulkMoveDialog = true
                         }) {
-                            Icon(Icons.Filled.DriveFileMove, contentDescription = "Move Selected")
+                            Icon(Icons.Rounded.DriveFileMove, contentDescription = "Move Selected")
                         }
                         IconButton(onClick = { showBulkDeleteDialog = true }) {
-                            Icon(Icons.Filled.Delete, contentDescription = "Delete Selected", tint = MaterialTheme.colorScheme.error)
+                            Icon(Icons.Rounded.Delete, contentDescription = "Delete Selected", tint = MaterialTheme.colorScheme.error)
                         }
                     }
                 }
@@ -155,7 +155,7 @@ fun HomeScreen(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Icon(Icons.Filled.Star, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                                Icon(Icons.Rounded.Star, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
                                 Text(
                                     "Favorites",
                                     style = MaterialTheme.typography.titleMedium,
@@ -186,7 +186,7 @@ fun HomeScreen(
                                     ),
                                     icon = {
                                         Icon(
-                                            if (fav.deck.isMainDeck) Icons.Filled.Folder else Icons.Filled.Star,
+                                            if (fav.deck.isMainDeck) Icons.Rounded.Folder else Icons.Rounded.Star,
                                             contentDescription = null,
                                             modifier = Modifier.size(16.dp)
                                         )
@@ -211,7 +211,7 @@ fun HomeScreen(
                     shape = actionShape,
                     modifier = Modifier.weight(1f).heightIn(min = 44.dp)
                 ) {
-                    Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(4.dp))
                     Text("Import")
                 }
@@ -220,7 +220,7 @@ fun HomeScreen(
                     shape = actionShape,
                     modifier = Modifier.weight(1f).heightIn(min = 44.dp)
                 ) {
-                    Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(4.dp))
                     Text("Create")
                 }
@@ -233,7 +233,7 @@ fun HomeScreen(
                     ),
                     modifier = Modifier.weight(1f).heightIn(min = 44.dp)
                 ) {
-                    Icon(Icons.Filled.Upload, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Rounded.Upload, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(4.dp))
                     Text("Export")
                 }
@@ -497,7 +497,7 @@ fun HomeScreen(
                         value = searchQuery,
                         onValueChange = { searchQuery = it },
                         label = { Text("Search destination deck") },
-                        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -630,7 +630,7 @@ private fun SmartWeeklyDiagnosticCard(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Filled.Assessment,
+                        imageVector = Icons.Rounded.Assessment,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(20.dp)

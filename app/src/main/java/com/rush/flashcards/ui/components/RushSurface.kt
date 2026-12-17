@@ -70,7 +70,6 @@ fun RushBrandIcon(
         painter = painterResource(id = iconRes),
         contentDescription = "${resolvedTheme.displayName} app icon",
         contentScale = ContentScale.Crop,
-        filterQuality = FilterQuality.High,
         modifier = modifier
             .size(size)
             .clip(shape)

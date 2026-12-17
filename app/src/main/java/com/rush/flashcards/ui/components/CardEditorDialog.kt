@@ -7,11 +7,11 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AddPhotoAlternate
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.SwapVert
-import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.rounded.AddPhotoAlternate
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.SwapVert
+import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -346,7 +346,7 @@ fun CardEditorDialog(
                         FilterChip(
                             selected = showPreview,
                             onClick = { showPreview = !showPreview },
-                            leadingIcon = { Icon(Icons.Filled.Visibility, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            leadingIcon = { Icon(Icons.Rounded.Visibility, contentDescription = null, modifier = Modifier.size(16.dp)) },
                             label = { Text("Preview") },
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
@@ -358,7 +358,7 @@ fun CardEditorDialog(
                         )
                         IconButton(onClick = onDismiss) {
                             Icon(
-                                Icons.Filled.Close,
+                                Icons.Rounded.Close,
                                 contentDescription = "Close",
                                 tint = MaterialTheme.colorScheme.onBackground
                             )
@@ -521,7 +521,7 @@ fun CardEditorDialog(
                                     label = { Text("c${item.index}: ${item.answer}") },
                                     trailingIcon = {
                                         Icon(
-                                            Icons.Filled.Close,
+                                            Icons.Rounded.Close,
                                             contentDescription = "Remove Cloze",
                                             modifier = Modifier.size(14.dp)
                                         )
@@ -544,7 +544,7 @@ fun CardEditorDialog(
                                 onClick = { frontImagePicker.launch("image/*") },
                                 colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onBackground)
                             ) {
-                                Icon(Icons.Filled.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Rounded.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
                                 Text("Image")
                             }
@@ -571,7 +571,7 @@ fun CardEditorDialog(
                             }
                         ) {
                             Icon(
-                                Icons.Filled.SwapVert,
+                                Icons.Rounded.SwapVert,
                                 contentDescription = "Swap Front & Back",
                                 tint = MaterialTheme.colorScheme.primary
                             )
@@ -602,7 +602,7 @@ fun CardEditorDialog(
                                     modifier = Modifier.weight(1f)
                                 )
                                 IconButton(onClick = { onRemoveExistingImage(img) }) {
-                                    Icon(Icons.Filled.Delete, contentDescription = "Remove", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Icon(Icons.Rounded.Delete, contentDescription = "Remove", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
                         }
@@ -625,7 +625,7 @@ fun CardEditorDialog(
                             onClick = { backImagePicker.launch("image/*") },
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onBackground)
                         ) {
-                            Icon(Icons.Filled.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Rounded.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
                             Text("Image")
                         }
@@ -662,7 +662,7 @@ fun CardEditorDialog(
                                     modifier = Modifier.weight(1f)
                                 )
                                 IconButton(onClick = { onRemoveExistingImage(img) }) {
-                                    Icon(Icons.Filled.Delete, contentDescription = "Remove", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Icon(Icons.Rounded.Delete, contentDescription = "Remove", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
                         }

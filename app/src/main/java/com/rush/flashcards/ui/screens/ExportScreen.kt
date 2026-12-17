@@ -6,7 +6,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Upload
+import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -17,6 +17,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import com.rush.flashcards.data.drive.GoogleDriveBackupCoordinator
 import com.rush.flashcards.data.export.ExportFormat
 import com.rush.flashcards.data.local.dao.DeckWithStats
+import com.rush.flashcards.ui.components.RushApkgIconBadge
 import com.rush.flashcards.ui.components.RushModernCard
 
 @Composable
@@ -63,17 +64,31 @@ fun ExportScreen(
                         )
                     }
                 }
-                Text(
-                    when (selectedFormat) {
-                        ExportFormat.CSV -> "Comma-separated values for spreadsheets and flashcard apps."
-                        ExportFormat.TSV -> "Tab-separated values for text import."
-                        ExportFormat.TXT -> "Plain text (Front [Tab] Back)."
-                        ExportFormat.JSON -> "Structured JSON card export."
-                        ExportFormat.APKG -> "Anki package (.apkg) with decks, media, cloze cards, and optional progress."
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                if (selectedFormat == ExportFormat.APKG) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        RushApkgIconBadge(size = 28.dp)
+                        Text(
+                            "Anki package (.apkg) with decks, media, cloze cards, RUSH categories, deck notes, and optional progress.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                } else {
+                    Text(
+                        when (selectedFormat) {
+                            ExportFormat.CSV -> "Comma-separated values for spreadsheets and flashcard apps."
+                            ExportFormat.TSV -> "Tab-separated values for text import."
+                            ExportFormat.TXT -> "Plain text (Front [Tab] Back)."
+                            ExportFormat.JSON -> "Structured JSON card export."
+                            ExportFormat.APKG -> ""
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         }
 
@@ -159,7 +174,7 @@ fun ExportScreen(
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp)
                 ) {
-                    Icon(Icons.Filled.Upload, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Rounded.Upload, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
                     Text("Export ${selectedFormat.label}")
                 }
@@ -171,7 +186,15 @@ fun ExportScreen(
         var includeProgress by remember { mutableStateOf(true) }
         AlertDialog(
             onDismissRequest = { pendingApkgExport = null },
-            title = { Text("APKG Export Options") },
+            title = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    RushApkgIconBadge(size = 30.dp)
+                    Text("APKG Export Options")
+                }
+            },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
@@ -202,6 +225,11 @@ fun ExportScreen(
                             )
                         }
                     }
+                    Text(
+                        "RUSH categories and deck notes are included automatically. Standard Anki apps ignore RUSH-specific extras.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                     Text(
                         "Selected: ${if (includeProgress) "Export with Progress" else "Export without Progress"}",
                         style = MaterialTheme.typography.labelMedium,

@@ -338,6 +338,7 @@ fun RushAppShell(vm: RushViewModel) {
                             val titleText = drawerItems.firstOrNull { it.first == currentRoute }?.second
                                 ?: when (currentRoute) {
                                     RushRoutes.SEARCH -> "Search"
+                                    RushRoutes.DECK_NOTES -> "Deck Notes"
                                     RushRoutes.DIAGNOSTIC_INTRO,
                                     RushRoutes.DIAGNOSTIC_SESSION -> "Weekly Diagnostic"
                                     RushRoutes.DIAGNOSTIC_RESULTS -> "Diagnostic Results"
@@ -676,6 +677,7 @@ fun RushAppShell(vm: RushViewModel) {
                     val deckCardsState by vm.activeDeckCards.collectAsState()
                     val scopedCardsState = if (deckCardsState.deckId == deckId) deckCardsState else null
                     val modeStats by remember(deckId) { vm.observeDeckModeStats(deckId) }.collectAsState(initial = com.rush.flashcards.domain.DeckModeStats())
+                    val notesCount by remember(deckId) { vm.observeDeckNoteCount(deckId) }.collectAsState(initial = 0)
                     DeckDetailScreen(
                         deck = deck,
                         subdecks = subdecks,
@@ -746,7 +748,42 @@ fun RushAppShell(vm: RushViewModel) {
                         blockedDeckIds = blockedDeckIdsInMove,
                         onStartMoveDecks = { vm.startMoveDecks(it, initialBrowsingDeckId = deckId) },
                         onStartMoveCards = { ids, src -> vm.startMoveCards(ids, src, initialBrowsingDeckId = deckId) },
-                        onDeleteCardsBatch = vm::deleteCardsBatch
+                        onDeleteCardsBatch = vm::deleteCardsBatch,
+                        notesCount = notesCount,
+                        onOpenNotes = {
+                            navController.navigate(RushRoutes.deckNotes(deckId)) {
+                                launchSingleTop = true
+                            }
+                        }
+                    )
+                }
+                composable(
+                    route = RushRoutes.DECK_NOTES,
+                    arguments = listOf(
+                        navArgument("deckId") { type = NavType.StringType }
+                    )
+                ) { entry ->
+                    val deckId = entry.arguments?.getString("deckId") ?: return@composable
+                    val deck by remember(deckId) { vm.observeDeck(deckId) }.collectAsState(initial = null)
+                    val deckNotes by remember(deckId) { vm.observeDeckNotes(deckId) }.collectAsState(initial = emptyList())
+                    DeckNotesScreen(
+                        deckTitle = deck?.title ?: "Deck",
+                        notes = deckNotes,
+                        noteFileProvider = vm::getNoteAttachmentFile,
+                        onNavigateBack = { navController.popBackStack() },
+                        onCreateBlankNote = { title, onCreated ->
+                            vm.createBlankNote(deckId, title, onCreated)
+                        },
+                        onSaveNote = vm::saveNoteDocument,
+                        onRenameNote = vm::renameNote,
+                        onDeleteNote = vm::deleteNote,
+                        onAddImageFromUri = vm::createImageBlockFromUri,
+                        onPasteBitmapImage = vm::createImageBlockFromBitmap,
+                        onImportDocumentAsNewNote = { uri, onImported ->
+                            vm.importDocumentAsNewNote(deckId, uri, onImported)
+                        },
+                        onExtractDocumentBlocksForUri = vm::extractDocumentBlocksForUri,
+                        onOpenDocumentExternally = vm::openNoteAttachment
                     )
                 }
                 composable(

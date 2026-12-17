@@ -6,7 +6,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -51,7 +51,7 @@ fun RecentlyStudiedScreen(
                     .padding(horizontal = 16.dp, vertical = 10.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(Icons.Filled.History, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Icon(Icons.Rounded.History, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                     Text(
                         "Recent Activity",
                         style = MaterialTheme.typography.titleMedium,
@@ -63,7 +63,7 @@ fun RecentlyStudiedScreen(
                     onClick = { showConfirmClear = true },
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onBackground)
                 ) {
-                    Icon(Icons.Filled.CleaningServices, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Rounded.CleaningServices, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("Clear Activity")
                 }
@@ -152,18 +152,18 @@ private fun ActivityLogCard(
     onOpenDeck: (() -> Unit)?
 ) {
     val (icon, typeLabel) = when (log.type) {
-        ActivityType.CARD_ADDED -> Icons.Filled.AddBox to "Card Added"
-        ActivityType.CARD_EDITED -> Icons.Filled.Edit to "Card Edited"
-        ActivityType.CARD_DELETED -> Icons.Filled.Delete to "Card Deleted"
-        ActivityType.CARD_MOVED -> Icons.Filled.DriveFileMove to "Card Moved"
-        ActivityType.DECK_CREATED -> Icons.Filled.CreateNewFolder to "Deck Created"
-        ActivityType.SUBDECK_CREATED -> Icons.Filled.FolderCopy to "Subdeck Created"
-        ActivityType.DECK_MOVED -> Icons.Filled.DriveFileMove to "Deck Moved"
-        ActivityType.DECK_RENAMED -> Icons.Filled.DriveFileRenameOutline to "Deck Renamed"
-        ActivityType.IMPORTED -> Icons.Filled.Download to "Imported"
-        ActivityType.APKG_IMPORTED -> Icons.Filled.Archive to "APKG Imported"
-        ActivityType.APKG_EXPORTED -> Icons.Filled.UploadFile to "APKG Exported"
-        ActivityType.BACKUP_SYNCED -> Icons.Filled.CloudDone to "Backup Synced"
+        ActivityType.CARD_ADDED -> Icons.Rounded.AddBox to "Card Added"
+        ActivityType.CARD_EDITED -> Icons.Rounded.Edit to "Card Edited"
+        ActivityType.CARD_DELETED -> Icons.Rounded.Delete to "Card Deleted"
+        ActivityType.CARD_MOVED -> Icons.Rounded.DriveFileMove to "Card Moved"
+        ActivityType.DECK_CREATED -> Icons.Rounded.CreateNewFolder to "Deck Created"
+        ActivityType.SUBDECK_CREATED -> Icons.Rounded.FolderCopy to "Subdeck Created"
+        ActivityType.DECK_MOVED -> Icons.Rounded.DriveFileMove to "Deck Moved"
+        ActivityType.DECK_RENAMED -> Icons.Rounded.DriveFileRenameOutline to "Deck Renamed"
+        ActivityType.IMPORTED -> Icons.Rounded.Download to "Imported"
+        ActivityType.APKG_IMPORTED -> Icons.Rounded.Archive to "APKG Imported"
+        ActivityType.APKG_EXPORTED -> Icons.Rounded.UploadFile to "APKG Exported"
+        ActivityType.BACKUP_SYNCED -> Icons.Rounded.CloudDone to "Backup Synced"
     }
 
     val cardShape = RoundedCornerShape(18.dp)

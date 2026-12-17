@@ -7,11 +7,11 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Block
-import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Star
-import androidx.compose.material.icons.outlined.StarOutline
+import androidx.compose.material.icons.rounded.Block
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -112,14 +112,14 @@ fun DeckCard(
                 ) {
                     if (isMoveBlocked) {
                         Icon(
-                            Icons.Filled.Block,
+                            Icons.Rounded.Block,
                             contentDescription = "Moving item",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(16.dp)
                         )
                     } else if (item.deck.isMainDeck) {
                         Icon(
-                            Icons.Filled.Folder,
+                            Icons.Rounded.Folder,
                             contentDescription = "Main Deck",
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(16.dp)
@@ -173,7 +173,7 @@ fun DeckCard(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onToggleFavorite, enabled = !isMoveBlocked) {
                     Icon(
-                        imageVector = if (item.deck.isFavorite) Icons.Filled.Star else Icons.Outlined.StarOutline,
+                        imageVector = if (item.deck.isFavorite) Icons.Rounded.Star else Icons.Rounded.StarBorder,
                         contentDescription = "Favorite Deck",
                         tint = if (item.deck.isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -182,7 +182,7 @@ fun DeckCard(
                     Box {
                         IconButton(onClick = { menuExpanded = true }) {
                             Icon(
-                                Icons.Filled.MoreVert,
+                                Icons.Rounded.MoreVert,
                                 contentDescription = "Deck Options",
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -280,7 +280,7 @@ fun MainDeckGridTile(
                     }
                     if (isMoveBlocked) {
                         Icon(
-                            imageVector = Icons.Filled.Block,
+                            imageVector = Icons.Rounded.Block,
                             contentDescription = "Moving item",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(18.dp)
@@ -300,7 +300,7 @@ fun MainDeckGridTile(
                         }
                     } else {
                         Icon(
-                            imageVector = Icons.Filled.Folder,
+                            imageVector = Icons.Rounded.Folder,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(18.dp)
@@ -315,7 +315,7 @@ fun MainDeckGridTile(
                         modifier = Modifier.size(28.dp)
                     ) {
                         Icon(
-                            imageVector = if (item.deck.isFavorite) Icons.Filled.Star else Icons.Outlined.StarOutline,
+                            imageVector = if (item.deck.isFavorite) Icons.Rounded.Star else Icons.Rounded.StarBorder,
                             contentDescription = "Favorite Deck",
                             tint = if (item.deck.isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(18.dp)
@@ -328,7 +328,7 @@ fun MainDeckGridTile(
                                 modifier = Modifier.size(28.dp)
                             ) {
                                 Icon(
-                                    Icons.Filled.MoreVert,
+                                    Icons.Rounded.MoreVert,
                                     contentDescription = "Deck Options",
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.size(18.dp)

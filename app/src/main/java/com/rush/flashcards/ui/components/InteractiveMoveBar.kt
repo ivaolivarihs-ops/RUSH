@@ -5,7 +5,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -47,7 +47,7 @@ fun InteractiveMoveTopBanner(
                 .padding(horizontal = 12.dp, vertical = 6.dp)
         ) {
             Icon(
-                imageVector = Icons.Filled.DriveFileMove,
+                imageVector = Icons.Rounded.DriveFileMove,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onSecondaryContainer,
                 modifier = Modifier.size(20.dp)
@@ -74,7 +74,7 @@ fun InteractiveMoveTopBanner(
                 enabled = !isExecutingMove
             ) {
                 Icon(
-                    imageVector = Icons.Filled.Search,
+                    imageVector = Icons.Rounded.Search,
                     contentDescription = "Jump to deck",
                     tint = MaterialTheme.colorScheme.onSecondaryContainer
                 )
@@ -123,7 +123,7 @@ fun InteractiveMoveBottomBar(
                     .padding(horizontal = 16.dp, vertical = 12.dp)
             ) {
                 Icon(
-                    imageVector = if (session.currentBrowsingDeckId == null) Icons.Filled.Home else Icons.Filled.Folder,
+                    imageVector = if (session.currentBrowsingDeckId == null) Icons.Rounded.Home else Icons.Rounded.Folder,
                     contentDescription = null,
                     tint = if (validation.canMoveHere) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(24.dp)
@@ -168,7 +168,7 @@ fun InteractiveMoveBottomBar(
                         Text("Moving...", fontWeight = FontWeight.Bold)
                     } else {
                         Icon(
-                            imageVector = Icons.Filled.Check,
+                            imageVector = Icons.Rounded.Check,
                             contentDescription = null,
                             modifier = Modifier.size(18.dp)
                         )
@@ -234,11 +234,11 @@ fun QuickJumpDeckSheet(
                 value = queryText,
                 onValueChange = { queryText = it },
                 label = { Text("Search deck name") },
-                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                 trailingIcon = {
                     if (queryText.isNotEmpty()) {
                         IconButton(onClick = { queryText = "" }) {
-                            Icon(Icons.Filled.Clear, contentDescription = "Clear")
+                            Icon(Icons.Rounded.Clear, contentDescription = "Clear")
                         }
                     }
                 },
@@ -263,7 +263,7 @@ fun QuickJumpDeckSheet(
                             }
                             .padding(vertical = 10.dp, horizontal = 4.dp)
                     ) {
-                        Icon(Icons.Filled.Home, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Icon(Icons.Rounded.Home, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                         Text(
                             "Home (Top-Level)",
                             style = MaterialTheme.typography.bodyMedium,
@@ -285,7 +285,7 @@ fun QuickJumpDeckSheet(
                             .padding(vertical = 10.dp, horizontal = 4.dp)
                     ) {
                         Icon(
-                            imageVector = if (entry.isMainDeck || entry.hasChildren) Icons.Filled.Folder else Icons.Filled.Style,
+                            imageVector = if (entry.isMainDeck || entry.hasChildren) Icons.Rounded.Folder else Icons.Rounded.Style,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary
                         )

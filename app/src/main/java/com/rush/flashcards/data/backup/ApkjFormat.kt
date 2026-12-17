@@ -34,7 +34,8 @@ data class ApkjPayload(
     val reviewHistory: List<ReviewHistoryEntity> = emptyList(),
     val settings: List<AppSettingsEntity> = emptyList(),
     val diagnosticAssessments: List<DiagnosticAssessmentEntity> = emptyList(),
-    val diagnosticQuestionResults: List<DiagnosticQuestionResultEntity> = emptyList()
+    val diagnosticQuestionResults: List<DiagnosticQuestionResultEntity> = emptyList(),
+    val deckNotes: List<DeckNoteEntity> = emptyList()
 )
 
 data class ApkjInspectResult(
@@ -47,5 +48,6 @@ data class ApkjRestoreSummary(
     val decksSkippedDuplicate: Int,
     val cardsAdded: Int,
     val historyEntriesRestored: Int,
-    val categoriesAdded: Int
+    val categoriesAdded: Int,
+    val notesRestored: Int = 0
 )

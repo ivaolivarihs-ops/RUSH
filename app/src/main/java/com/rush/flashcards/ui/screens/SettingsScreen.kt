@@ -16,8 +16,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.FormatSize
+import androidx.compose.material.icons.automirrored.rounded.HelpOutline
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.FormatSize
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
@@ -30,18 +31,17 @@ import com.rush.flashcards.ui.theme.LocalRushThemeTokens
 import com.rush.flashcards.ui.theme.RushAppTheme
 import com.rush.flashcards.ui.theme.colorSchemeFor
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CloudDone
-import androidx.compose.material.icons.filled.CloudOff
-import androidx.compose.material.icons.filled.CloudSync
-import androidx.compose.material.icons.filled.CloudUpload
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.Restore
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.HelpOutline
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.CloudSync
+import androidx.compose.material.icons.rounded.CloudUpload
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Restore
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -136,9 +136,9 @@ fun SettingsScreen(
                         Spacer(Modifier.width(4.dp))
                         Icon(
                             imageVector = if (isThemePanelExpanded) {
-                                Icons.Filled.ExpandLess
+                                Icons.Rounded.ExpandLess
                             } else {
-                                Icons.Filled.ExpandMore
+                                Icons.Rounded.ExpandMore
                             },
                             contentDescription = if (isThemePanelExpanded) "Hide themes" else "Show themes",
                             modifier = Modifier.size(18.dp)
@@ -220,7 +220,7 @@ fun SettingsScreen(
                                                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                                                     ) {
                                                         Icon(
-                                                            Icons.Filled.CheckCircle,
+                                                            Icons.Rounded.CheckCircle,
                                                             contentDescription = "Active",
                                                             tint = MaterialTheme.colorScheme.primary,
                                                             modifier = Modifier.size(16.dp)
@@ -299,7 +299,7 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Filled.FormatSize, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Icon(Icons.Rounded.FormatSize, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                         Column {
                             Text(
                                 "Text Size",
@@ -365,9 +365,9 @@ fun SettingsScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     val icon = when {
-                        driveStatus.isSyncing || driveStatus.isRestoring -> Icons.Filled.CloudSync
-                        !driveStatus.isOnline || !driveStatus.isConnected -> Icons.Filled.CloudOff
-                        else -> Icons.Filled.CloudDone
+                        driveStatus.isSyncing || driveStatus.isRestoring -> Icons.Rounded.CloudSync
+                        !driveStatus.isOnline || !driveStatus.isConnected -> Icons.Rounded.CloudOff
+                        else -> Icons.Rounded.CloudDone
                     }
                     Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                     Column(modifier = Modifier.weight(1f)) {
@@ -500,7 +500,7 @@ fun SettingsScreen(
                                     TextButton(
                                         onClick = { clipboard.setText(AnnotatedString(driveStatus.appSha1)) }
                                     ) {
-                                        Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(4.dp))
                                         Text("Copy")
                                     }
@@ -573,7 +573,7 @@ fun SettingsScreen(
                             enabled = !driveStatus.isSyncing && !driveStatus.isRestoring,
                             modifier = Modifier.weight(1f)
                         ) {
-                            Icon(Icons.Filled.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Rounded.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
                             Text(if (driveStatus.isSyncing) "Backing up..." else "Backup Now")
                         }
@@ -582,7 +582,7 @@ fun SettingsScreen(
                             enabled = !driveStatus.isSyncing && !driveStatus.isRestoring,
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)
                         ) {
-                            Icon(Icons.Filled.Refresh, contentDescription = "Refresh", modifier = Modifier.size(18.dp))
+                            Icon(Icons.Rounded.Refresh, contentDescription = "Refresh", modifier = Modifier.size(18.dp))
                         }
                     }
 
@@ -626,7 +626,7 @@ fun SettingsScreen(
                                     enabled = !driveStatus.isRestoring && !driveStatus.isSyncing && driveStatus.availableBackups.isNotEmpty(),
                                     colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)
                                 ) {
-                                    Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(6.dp))
                                     Text(
                                         if (selectedFiles.isNotEmpty()) {
@@ -682,7 +682,7 @@ fun SettingsScreen(
                                             onClick = { onRestoreDriveFile(file) },
                                             enabled = !driveStatus.isRestoring && !driveStatus.isSyncing
                                         ) {
-                                            Icon(Icons.Filled.Restore, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Icon(Icons.Rounded.Restore, contentDescription = null, modifier = Modifier.size(16.dp))
                                             Spacer(Modifier.width(4.dp))
                                             Text("Restore")
                                         }
@@ -704,7 +704,7 @@ fun SettingsScreen(
             onDismissRequest = onCancelRestoreConflict,
             icon = {
                 Icon(
-                    Icons.Filled.Warning,
+                    Icons.Rounded.Warning,
                     contentDescription = null,
                     tint = if (conflict.isBackupOlderThanLocal) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
                 )
@@ -917,7 +917,7 @@ private fun GuidesSectionCard() {
                     .clickable { expanded = !expanded }
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(Icons.Filled.HelpOutline, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Icon(Icons.AutoMirrored.Rounded.HelpOutline, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                     Text(
                         "Guides & Tips",
                         style = MaterialTheme.typography.titleMedium,
@@ -926,7 +926,7 @@ private fun GuidesSectionCard() {
                     )
                 }
                 Icon(
-                    if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                    if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
                     contentDescription = if (expanded) "Collapse" else "Expand",
                     tint = MaterialTheme.colorScheme.onSurfaceVariant
                 )

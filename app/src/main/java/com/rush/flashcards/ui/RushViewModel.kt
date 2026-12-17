@@ -416,6 +416,13 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
                 if (!_isThemeReady.value) {
                     _isThemeReady.value = true
                 }
+                val app = getApplication<Application>()
+                val systemDark = (app.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+                    Configuration.UI_MODE_NIGHT_YES
+                RushLauncherIconManager.syncLauncherIcon(
+                    app,
+                    RushAppTheme.fromKey(_themeMode.value, systemDark)
+                )
             }
         }
         viewModelScope.launch {
@@ -1835,7 +1842,8 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
 
     fun confirmApkgImport(
         includeProgress: Boolean,
-        duplicateStrategy: ApkgDuplicateStrategy = ApkgDuplicateStrategy.KEEP_EXISTING
+        duplicateStrategy: ApkgDuplicateStrategy = ApkgDuplicateStrategy.KEEP_EXISTING,
+        includeCategorization: Boolean = true
     ) {
         val pending = _pendingApkgImport.value ?: return
         _pendingApkgImport.value = null
@@ -1849,7 +1857,8 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
                             includeProgress = includeProgress,
                             duplicateStrategy = duplicateStrategy,
                             duplicateReviewKeys = pending.preview?.duplicates?.map { it.key }?.toSet(),
-                            keepDuplicateKeys = pending.keepDuplicateKeys
+                            keepDuplicateKeys = pending.keepDuplicateKeys,
+                            includeCategorization = includeCategorization
                         )
                     } ?: error("Cannot open APKG file")
                 }
@@ -1859,6 +1868,8 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
                     if (summary.cardsAdded > 0) add("${summary.cardsAdded} added")
                     if (summary.cardsUpdated > 0) add("${summary.cardsUpdated} updated")
                     if (summary.duplicatesSkipped > 0) add("${summary.duplicatesSkipped} skipped")
+                    if (summary.categoriesRestored > 0) add("${summary.categoriesRestored} categories")
+                    if (summary.notesImported > 0) add("${summary.notesImported} notes")
                 }.ifEmpty { listOf("0 cards added") }
                 _statusMessage.value = "APKG imported: ${parts.joinToString(", ")}"
             }.onFailure { e ->
@@ -2228,6 +2239,76 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _diagnosticResultsReport.value = repo.assignCategoryFromDiagnostic(assessmentId, cardId, categoryId)
             _statusMessage.value = "Category assigned to question"
+        }
+    }
+
+    // --- Offline Deck Notes ---
+
+    fun observeDeckNoteCount(deckId: String): Flow<Int> = repo.observeDeckNoteCount(deckId)
+
+    fun observeDeckNotes(deckId: String): Flow<List<DeckNoteEntity>> = repo.observeDeckNotes(deckId)
+
+    fun createBlankNote(deckId: String, title: String, onCreated: (DeckNoteEntity) -> Unit = {}) {
+        viewModelScope.launch {
+            val created = repo.createDeckNote(deckId = deckId, title = title)
+            onCreated(created)
+        }
+    }
+
+    suspend fun saveNoteDocument(noteId: String, title: String, document: NoteRichDocument): DeckNoteEntity? {
+        return repo.updateDeckNote(noteId, title, document)
+    }
+
+    fun renameNote(noteId: String, newTitle: String) {
+        viewModelScope.launch {
+            repo.renameDeckNote(noteId, newTitle)
+        }
+    }
+
+    fun deleteNote(noteId: String) {
+        viewModelScope.launch {
+            repo.permanentlyDeleteDeckNote(noteId)
+            _statusMessage.value = "Note deleted"
+        }
+    }
+
+    suspend fun createImageBlockFromUri(uri: Uri): NoteBlock? {
+        return runCatching { repo.saveNoteImageFromUri(uri) }
+            .onFailure { _statusMessage.value = "Failed to add image: ${it.localizedMessage}" }
+            .getOrNull()
+    }
+
+    suspend fun createImageBlockFromBitmap(bitmap: android.graphics.Bitmap): NoteBlock? {
+        return runCatching { repo.saveNoteBitmap(bitmap) }
+            .onFailure { _statusMessage.value = "Failed to paste image: ${it.localizedMessage}" }
+            .getOrNull()
+    }
+
+    fun importDocumentAsNewNote(deckId: String, uri: Uri, onImported: (DeckNoteEntity) -> Unit = {}) {
+        viewModelScope.launch {
+            runCatching {
+                repo.importDocumentAsNote(deckId, uri)
+            }.onSuccess { note ->
+                _statusMessage.value = "Saved note '${note.title}'"
+                onImported(note)
+            }.onFailure { e ->
+                _statusMessage.value = "Could not import document: ${e.localizedMessage}"
+            }
+        }
+    }
+
+    suspend fun extractDocumentBlocksForUri(uri: Uri): Pair<String, List<NoteBlock>>? {
+        return runCatching { repo.extractDocumentBlocksForUri(uri) }
+            .onFailure { _statusMessage.value = "Could not read document: ${it.localizedMessage}" }
+            .getOrNull()
+    }
+
+    fun getNoteAttachmentFile(fileName: String): File? = repo.getNoteAttachmentFile(fileName)
+
+    fun openNoteAttachment(fileName: String, mimeType: String) {
+        val opened = repo.openNoteAttachmentExternally(fileName, mimeType)
+        if (!opened) {
+            _statusMessage.value = "No installed viewer app can open this document"
         }
     }
 

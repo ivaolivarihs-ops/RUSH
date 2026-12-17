@@ -20,9 +20,10 @@ import com.rush.flashcards.data.local.entity.*
         AppSettingsEntity::class,
         ActivityLogEntity::class,
         DiagnosticAssessmentEntity::class,
-        DiagnosticQuestionResultEntity::class
+        DiagnosticQuestionResultEntity::class,
+        DeckNoteEntity::class
     ],
-    version = 10,
+    version = 11,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
@@ -35,6 +36,7 @@ abstract class RushDatabase : RoomDatabase() {
     abstract fun settingsDao(): SettingsDao
     abstract fun activityLogDao(): ActivityLogDao
     abstract fun diagnosticDao(): DiagnosticDao
+    abstract fun noteDao(): NoteDao
 
     companion object {
         @Volatile
@@ -192,6 +194,31 @@ abstract class RushDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_10_11 = object : Migration(10, 11) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS deck_notes (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        deckId TEXT NOT NULL,
+                        title TEXT NOT NULL,
+                        contentJson TEXT NOT NULL,
+                        plainTextPreview TEXT NOT NULL DEFAULT '',
+                        contentHash TEXT NOT NULL DEFAULT '',
+                        sortOrder INTEGER NOT NULL DEFAULT 0,
+                        createdAt INTEGER NOT NULL,
+                        updatedAt INTEGER NOT NULL,
+                        deletedAt INTEGER,
+                        FOREIGN KEY(deckId) REFERENCES decks(id) ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_deck_notes_deckId ON deck_notes(deckId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_deck_notes_deckId_deletedAt ON deck_notes(deckId, deletedAt)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_deck_notes_contentHash ON deck_notes(contentHash)")
+            }
+        }
+
         fun getInstance(context: Context): RushDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -207,7 +234,8 @@ abstract class RushDatabase : RoomDatabase() {
                         MIGRATION_6_7,
                         MIGRATION_7_8,
                         MIGRATION_8_9,
-                        MIGRATION_9_10
+                        MIGRATION_9_10,
+                        MIGRATION_10_11
                     )
                     .fallbackToDestructiveMigration()
                     .build()

@@ -4,7 +4,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.DeleteForever
+import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -68,7 +68,7 @@ fun TrashScreen(
                         )
                     ) {
                         Icon(
-                            Icons.Filled.DeleteForever,
+                            Icons.Rounded.DeleteForever,
                             contentDescription = null,
                             modifier = Modifier.size(18.dp)
                         )
@@ -152,7 +152,7 @@ fun TrashScreen(
             onDismissRequest = { showDeleteAllDialog = false },
             icon = {
                 Icon(
-                    Icons.Filled.DeleteForever,
+                    Icons.Rounded.DeleteForever,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.error
                 )

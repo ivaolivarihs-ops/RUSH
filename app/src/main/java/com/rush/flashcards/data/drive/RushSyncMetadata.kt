@@ -6,6 +6,7 @@ import com.rush.flashcards.data.local.entity.CardEntity
 import com.rush.flashcards.data.local.entity.CardImageEntity
 import com.rush.flashcards.data.local.entity.CategoryEntity
 import com.rush.flashcards.data.local.entity.DeckEntity
+import com.rush.flashcards.data.local.entity.DeckNoteEntity
 import com.rush.flashcards.data.local.entity.DiagnosticAssessmentEntity
 import com.rush.flashcards.data.local.entity.DiagnosticQuestionResultEntity
 import com.rush.flashcards.data.local.entity.ReviewHistoryEntity
@@ -26,7 +27,8 @@ data class RushSyncPayload(
     val settings: List<AppSettingsEntity> = emptyList(),
     val activityLogs: List<ActivityLogEntity> = emptyList(),
     val diagnosticAssessments: List<DiagnosticAssessmentEntity> = emptyList(),
-    val diagnosticQuestionResults: List<DiagnosticQuestionResultEntity> = emptyList()
+    val diagnosticQuestionResults: List<DiagnosticQuestionResultEntity> = emptyList(),
+    val deckNotes: List<DeckNoteEntity> = emptyList()
 )
 
 @Serializable

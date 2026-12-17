@@ -21,9 +21,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.*
-import androidx.compose.material.icons.outlined.StarOutline
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -56,6 +55,7 @@ import com.rush.flashcards.ui.components.DeckCard
 import com.rush.flashcards.ui.components.DifficultyIndicatorBar
 import com.rush.flashcards.ui.components.FormattedCardText
 import com.rush.flashcards.ui.components.LocalCardImageRow
+import com.rush.flashcards.ui.components.RushApkgIconBadge
 import com.rush.flashcards.ui.components.RushGlassSubSurface
 import com.rush.flashcards.ui.components.RushIcons
 import com.rush.flashcards.ui.components.RushModernCard
@@ -111,7 +111,9 @@ fun DeckDetailScreen(
     onStartMoveCards: ((Set<String>, String) -> Unit)? = null,
     onOpenMoveDecksPicker: ((Set<String>) -> Unit)? = null,
     onOpenMoveCardsPicker: ((Set<String>, String) -> Unit)? = null,
-    onDeleteCardsBatch: (List<String>) -> Unit = { ids -> ids.forEach { onDeleteCard(it) } }
+    onDeleteCardsBatch: (List<String>) -> Unit = { ids -> ids.forEach { onDeleteCard(it) } },
+    notesCount: Int = 0,
+    onOpenNotes: () -> Unit = {}
 ) {
     if (deck == null) {
         Box(modifier = Modifier.fillMaxSize().padding(24.dp)) {
@@ -197,7 +199,7 @@ fun DeckDetailScreen(
                         containerColor = MaterialTheme.colorScheme.primary,
                         contentColor = MaterialTheme.colorScheme.onPrimary
                     ) {
-                        Icon(Icons.Filled.CreateNewFolder, contentDescription = "New Subdeck")
+                        Icon(Icons.Rounded.CreateNewFolder, contentDescription = "New Subdeck")
                     }
                 } else {
                     FloatingActionButton(
@@ -205,7 +207,7 @@ fun DeckDetailScreen(
                         containerColor = MaterialTheme.colorScheme.primary,
                         contentColor = MaterialTheme.colorScheme.onPrimary
                     ) {
-                        Icon(Icons.Filled.Add, contentDescription = "Add Flashcard")
+                        Icon(Icons.Rounded.Add, contentDescription = "Add Flashcard")
                     }
                 }
             }
@@ -233,7 +235,7 @@ fun DeckDetailScreen(
                                 selectedCardIds = emptySet()
                                 isSelectionMode = false
                             }) {
-                                Icon(Icons.Filled.Close, contentDescription = "Cancel Selection")
+                                Icon(Icons.Rounded.Close, contentDescription = "Cancel Selection")
                             }
                             Text(
                                 "$activeCount selected",
@@ -258,13 +260,13 @@ fun DeckDetailScreen(
                                     else showBulkCardMoveDialog = true
                                 }
                             }) {
-                                Icon(Icons.Filled.DriveFileMove, contentDescription = "Move Selected")
+                                Icon(Icons.Rounded.DriveFileMove, contentDescription = "Move Selected")
                             }
                             IconButton(onClick = {
                                 if (isSubdeckSelectionMode) showBulkSubdeckDeleteDialog = true
                                 else showBulkCardDeleteDialog = true
                             }) {
-                                Icon(Icons.Filled.Delete, contentDescription = "Delete Selected", tint = MaterialTheme.colorScheme.error)
+                                Icon(Icons.Rounded.Delete, contentDescription = "Delete Selected", tint = MaterialTheme.colorScheme.error)
                             }
                         }
                     }
@@ -291,7 +293,7 @@ fun DeckDetailScreen(
                     }
                     breadcrumbs.forEachIndexed { idx, crumb ->
                         Icon(
-                            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                             contentDescription = null,
                             modifier = Modifier.size(16.dp),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant
@@ -316,7 +318,7 @@ fun DeckDetailScreen(
                 RushModernCard(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Row(
-                            verticalAlignment = Alignment.CenterVertically,
+                            verticalAlignment = Alignment.Top,
                             horizontalArrangement = Arrangement.SpaceBetween,
                             modifier = Modifier.fillMaxWidth()
                         ) {
@@ -326,7 +328,7 @@ fun DeckDetailScreen(
                                 modifier = Modifier.weight(1f)
                             ) {
                                 Icon(
-                                    Icons.Filled.Folder,
+                                    Icons.Rounded.Folder,
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(26.dp)
@@ -352,101 +354,110 @@ fun DeckDetailScreen(
                                     )
                                 }
                             }
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                            Row(verticalAlignment = Alignment.Top) {
                                 IconButton(onClick = { onToggleDeckFavorite(deck.id, deck.isFavorite) }) {
                                     Icon(
-                                        imageVector = if (deck.isFavorite) Icons.Filled.Star else Icons.Outlined.StarOutline,
+                                        imageVector = if (deck.isFavorite) Icons.Rounded.Star else Icons.Rounded.StarBorder,
                                         contentDescription = "Favorite Deck",
                                         tint = if (deck.isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
-                                Box {
-                                    IconButton(onClick = { showDeckMenu = true }) {
-                                        Icon(
-                                            Icons.Filled.MoreVert,
-                                            contentDescription = "Deck Menu",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                    DropdownMenu(expanded = showDeckMenu, onDismissRequest = { showDeckMenu = false }) {
-                                        DropdownMenuItem(
-                                            text = { Text("Add Subdeck") },
-                                            onClick = {
-                                                showDeckMenu = false
-                                                showNewSubdeckDialog = true
-                                            }
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text("Edit / Rename") },
-                                            onClick = {
-                                                showDeckMenu = false
-                                                renamingDeckTarget = deck.id to deck.title
-                                            }
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text("Move Deck") },
-                                            onClick = {
-                                                showDeckMenu = false
-                                                val deckMoveHandler = onStartMoveDecks ?: onOpenMoveDecksPicker
-                                                if (deckMoveHandler != null) {
-                                                    deckMoveHandler(setOf(deck.id))
-                                                    val parentId = deck.parentDeckId
-                                                    if (parentId != null) onOpenSubdeck(parentId) else onNavigateHome()
-                                                } else {
-                                                    movingSubdeckId = deck.id
-                                                }
-                                            }
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text("Categorize") },
-                                            onClick = {
-                                                showDeckMenu = false
-                                                showCategoryDialog = true
-                                            }
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text("Swap Front & Back (${modeStats.totalCards})") },
-                                            enabled = modeStats.totalCards > 0,
-                                            onClick = {
-                                                showDeckMenu = false
-                                                showTreeSwapConfirm = true
-                                            }
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text("Export") },
-                                            onClick = {
-                                                showDeckMenu = false
-                                                showExportMenu = true
-                                            }
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
-                                            onClick = {
-                                                showDeckMenu = false
-                                                deletingDeckTarget = Triple(deck.id, deck.title, modeStats.childDeckCount > 0 || deck.isMainDeck)
-                                            }
-                                        )
-                                    }
-                                    DropdownMenu(expanded = showExportMenu, onDismissRequest = { showExportMenu = false }) {
-                                        ExportFormat.entries.forEach { fmt ->
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Box {
+                                        IconButton(onClick = { showDeckMenu = true }) {
+                                            Icon(
+                                                Icons.Rounded.MoreVert,
+                                                contentDescription = "Deck Menu",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        DropdownMenu(expanded = showDeckMenu, onDismissRequest = { showDeckMenu = false }) {
                                             DropdownMenuItem(
-                                                text = { Text(fmt.label) },
+                                                text = { Text("Add Subdeck") },
                                                 onClick = {
-                                                    showExportMenu = false
-                                                    val safeName = deck.title.replace(Regex("[^a-zA-Z0-9_-]"), "_")
-                                                    val fileName = if (fmt == ExportFormat.APKG) {
-                                                        GoogleDriveBackupCoordinator.buildStandardBackupFilename(System.currentTimeMillis())
+                                                    showDeckMenu = false
+                                                    showNewSubdeckDialog = true
+                                                }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Edit / Rename") },
+                                                onClick = {
+                                                    showDeckMenu = false
+                                                    renamingDeckTarget = deck.id to deck.title
+                                                }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Move Deck") },
+                                                onClick = {
+                                                    showDeckMenu = false
+                                                    val deckMoveHandler = onStartMoveDecks ?: onOpenMoveDecksPicker
+                                                    if (deckMoveHandler != null) {
+                                                        deckMoveHandler(setOf(deck.id))
+                                                        val parentId = deck.parentDeckId
+                                                        if (parentId != null) onOpenSubdeck(parentId) else onNavigateHome()
                                                     } else {
-                                                        "$safeName.${fmt.extension}"
-                                                    }
-                                                    if (fmt == ExportFormat.APKG) {
-                                                        pendingApkgExportFileName = fileName
-                                                    } else {
-                                                        onExportDeckFormat(fmt, fileName, true)
+                                                        movingSubdeckId = deck.id
                                                     }
                                                 }
                                             )
+                                            DropdownMenuItem(
+                                                text = { Text("Categorize") },
+                                                onClick = {
+                                                    showDeckMenu = false
+                                                    showCategoryDialog = true
+                                                }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Swap Front & Back (${modeStats.totalCards})") },
+                                                enabled = modeStats.totalCards > 0,
+                                                onClick = {
+                                                    showDeckMenu = false
+                                                    showTreeSwapConfirm = true
+                                                }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Export") },
+                                                onClick = {
+                                                    showDeckMenu = false
+                                                    showExportMenu = true
+                                                }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
+                                                onClick = {
+                                                    showDeckMenu = false
+                                                    deletingDeckTarget = Triple(deck.id, deck.title, modeStats.childDeckCount > 0 || deck.isMainDeck)
+                                                }
+                                            )
                                         }
+                                        DropdownMenu(expanded = showExportMenu, onDismissRequest = { showExportMenu = false }) {
+                                            ExportFormat.entries.forEach { fmt ->
+                                                DropdownMenuItem(
+                                                    text = { Text(fmt.label) },
+                                                    onClick = {
+                                                        showExportMenu = false
+                                                        val safeName = deck.title.replace(Regex("[^a-zA-Z0-9_-]"), "_")
+                                                        val fileName = if (fmt == ExportFormat.APKG) {
+                                                            GoogleDriveBackupCoordinator.buildStandardBackupFilename(System.currentTimeMillis())
+                                                        } else {
+                                                            "$safeName.${fmt.extension}"
+                                                        }
+                                                        if (fmt == ExportFormat.APKG) {
+                                                            pendingApkgExportFileName = fileName
+                                                        } else {
+                                                            onExportDeckFormat(fmt, fileName, true)
+                                                        }
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    }
+                                    IconButton(onClick = onOpenNotes) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.MenuBook,
+                                            contentDescription = if (notesCount > 0) "Deck Notes ($notesCount)" else "Deck Notes",
+                                            tint = if (notesCount > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
                                     }
                                 }
                             }
@@ -707,7 +718,7 @@ fun DeckDetailScreen(
                         // Compact searchable category selector button
                         AssistChip(
                             onClick = { showCategoryDialog = true },
-                            leadingIcon = { Icon(Icons.Filled.Category, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            leadingIcon = { Icon(Icons.Rounded.Category, contentDescription = null, modifier = Modifier.size(16.dp)) },
                             label = { Text("Category: $currentCategoryName") },
                             colors = AssistChipDefaults.assistChipColors(
                                 labelColor = MaterialTheme.colorScheme.onSurface,
@@ -731,7 +742,7 @@ fun DeckDetailScreen(
                         color = MaterialTheme.colorScheme.onBackground
                     )
                     TextButton(onClick = { showNewSubdeckDialog = true }) {
-                        Icon(Icons.Filled.CreateNewFolder, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Rounded.CreateNewFolder, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(4.dp))
                         Text("New Subdeck")
                     }
@@ -867,7 +878,7 @@ fun DeckDetailScreen(
                                 }
                             }
                             TextButton(onClick = { showNewCardEditor = true }) {
-                                Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(4.dp))
                                 Text("Add Card")
                             }
@@ -931,7 +942,7 @@ fun DeckDetailScreen(
                                         onClick = { pendingBulkSwapIds = selectedCardIds.toList() },
                                         enabled = selectedCardIds.isNotEmpty()
                                     ) {
-                                        Icon(Icons.Filled.SwapHoriz, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Icon(Icons.Rounded.SwapHoriz, contentDescription = null, modifier = Modifier.size(18.dp))
                                         Spacer(Modifier.width(6.dp))
                                         Text("Swap (${selectedCardIds.size})")
                                     }
@@ -1030,13 +1041,13 @@ fun DeckDetailScreen(
                                     )
                                     Row {
                                         IconButton(onClick = { editingCard = card }) {
-                                            Icon(Icons.Filled.Edit, contentDescription = "Edit", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            Icon(Icons.Rounded.Edit, contentDescription = "Edit", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                         }
                                         IconButton(onClick = { onDuplicateCard(card) }) {
-                                            Icon(Icons.Filled.ContentCopy, contentDescription = "Duplicate", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            Icon(Icons.Rounded.ContentCopy, contentDescription = "Duplicate", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                         }
                                         IconButton(onClick = { onDeleteCard(card.id) }) {
-                                            Icon(Icons.Filled.Delete, contentDescription = "Delete", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            Icon(Icons.Rounded.Delete, contentDescription = "Delete", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                         }
                                     }
                                 }
@@ -1235,7 +1246,7 @@ fun DeckDetailScreen(
                         value = searchMove,
                         onValueChange = { searchMove = it },
                         label = { Text("Search Main Deck or Subdeck") },
-                        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -1349,7 +1360,7 @@ fun DeckDetailScreen(
                         value = searchBulkMove,
                         onValueChange = { searchBulkMove = it },
                         label = { Text("Search Main Deck or Subdeck") },
-                        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -1469,7 +1480,7 @@ fun DeckDetailScreen(
                         value = searchCardDest,
                         onValueChange = { searchCardDest = it },
                         label = { Text("Search destination deck or subdeck") },
-                        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -1557,7 +1568,7 @@ fun DeckDetailScreen(
                         value = catSearch,
                         onValueChange = { catSearch = it },
                         label = { Text("Search or create category") },
-                        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -1568,7 +1579,7 @@ fun DeckDetailScreen(
                                 catSearch = ""
                             }
                         ) {
-                            Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
                             Text("Create \"$q\"")
                         }
@@ -1620,7 +1631,15 @@ fun DeckDetailScreen(
         var includeProgress by remember { mutableStateOf(true) }
         AlertDialog(
             onDismissRequest = { pendingApkgExportFileName = null },
-            title = { Text("APKG Export Options") },
+            title = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    RushApkgIconBadge(size = 30.dp)
+                    Text("APKG Export Options")
+                }
+            },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
@@ -1631,7 +1650,7 @@ fun DeckDetailScreen(
                         Column {
                             Text("Export with Progress", fontWeight = FontWeight.SemiBold)
                             Text(
-                                "Includes review history, intervals, due dates, learning progress, media, and cloze cards.",
+                                "Includes review history, intervals, due dates, learning progress, media, cloze cards, RUSH categorization, and deck notes.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -1645,7 +1664,7 @@ fun DeckDetailScreen(
                         Column {
                             Text("Export without Progress", fontWeight = FontWeight.SemiBold)
                             Text(
-                                "Exports flashcard content, formatting, media, and cloze cards only (excludes review history).",
+                                "Exports flashcard content, formatting, media, cloze cards, RUSH categorization, and deck notes without review history.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

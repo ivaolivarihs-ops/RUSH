@@ -7,8 +7,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Timer
-import androidx.compose.material.icons.outlined.TimerOff
+import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.TimerOff
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -59,7 +59,7 @@ fun StudyTimerBar(
             onClick = { onToggleEnabled(!enabled) },
             leadingIcon = {
                 Icon(
-                    if (enabled) Icons.Filled.Timer else Icons.Outlined.TimerOff,
+                    if (enabled) Icons.Rounded.Timer else Icons.Rounded.TimerOff,
                     contentDescription = "Toggle Timer",
                     modifier = Modifier.size(16.dp)
                 )

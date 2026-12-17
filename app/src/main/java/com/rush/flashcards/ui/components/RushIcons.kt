@@ -40,7 +40,7 @@ object RushIcons {
             }
             path(
                 stroke = SolidColor(Color.Black),
-                strokeLineWidth = 2.1f,
+                strokeLineWidth = 2.0f,
                 strokeLineCap = StrokeCap.Round,
                 strokeLineJoin = StrokeJoin.Round
             ) {
@@ -57,7 +57,7 @@ object RushIcons {
             }
             path(
                 stroke = SolidColor(Color.Black),
-                strokeLineWidth = 1.9f,
+                strokeLineWidth = 2.0f,
                 strokeLineCap = StrokeCap.Round
             ) {
                 moveTo(7.8f, 12.2f)
@@ -92,7 +92,7 @@ object RushIcons {
             }
             path(
                 stroke = SolidColor(Color.Black),
-                strokeLineWidth = 2.1f,
+                strokeLineWidth = 2.0f,
                 strokeLineCap = StrokeCap.Round
             ) {
                 moveTo(11.2f, 7.2f)
@@ -100,7 +100,7 @@ object RushIcons {
             }
             path(
                 stroke = SolidColor(Color.Black),
-                strokeLineWidth = 2.1f,
+                strokeLineWidth = 2.0f,
                 strokeLineCap = StrokeCap.Round,
                 strokeLineJoin = StrokeJoin.Round
             ) {
@@ -140,7 +140,7 @@ object RushIcons {
         ).apply {
             path(
                 stroke = SolidColor(Color.Black),
-                strokeLineWidth = 2.1f,
+                strokeLineWidth = 2.0f,
                 strokeLineCap = StrokeCap.Round,
                 strokeLineJoin = StrokeJoin.Round
             ) {
@@ -152,7 +152,7 @@ object RushIcons {
             }
             path(
                 stroke = SolidColor(Color.Black),
-                strokeLineWidth = 2.1f,
+                strokeLineWidth = 2.0f,
                 strokeLineCap = StrokeCap.Round,
                 strokeLineJoin = StrokeJoin.Round
             ) {
@@ -186,7 +186,7 @@ object RushIcons {
         ).apply {
             path(
                 stroke = SolidColor(Color.Black),
-                strokeLineWidth = 2.1f,
+                strokeLineWidth = 2.0f,
                 strokeLineCap = StrokeCap.Round,
                 strokeLineJoin = StrokeJoin.Round
             ) {
@@ -217,7 +217,7 @@ object RushIcons {
         ).apply {
             path(
                 stroke = SolidColor(Color.Black),
-                strokeLineWidth = 2.1f,
+                strokeLineWidth = 2.0f,
                 strokeLineCap = StrokeCap.Round,
                 strokeLineJoin = StrokeJoin.Round
             ) {
