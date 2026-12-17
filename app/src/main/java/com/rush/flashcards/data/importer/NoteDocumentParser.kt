@@ -5,12 +5,13 @@ import com.rush.flashcards.data.local.entity.NoteBlock
 import com.rush.flashcards.data.local.entity.NoteBlockType
 import com.rush.flashcards.data.local.entity.NoteRichDocument
 import com.rush.flashcards.data.local.entity.NoteTextAlign
-import org.xmlpull.v1.XmlPullParser
-import org.xmlpull.v1.XmlPullParserFactory
+import org.xml.sax.Attributes
+import org.xml.sax.helpers.DefaultHandler
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.InputStream
 import java.util.zip.ZipInputStream
+import javax.xml.parsers.SAXParserFactory
 
 data class ImportedNoteDocumentResult(
     val suggestedTitle: String,
@@ -136,57 +137,72 @@ object NoteDocumentParser {
 
     internal fun parseRelationshipsXml(bytes: ByteArray): Map<String, String> {
         val map = mutableMapOf<String, String>()
-        val parser = XmlPullParserFactory.newInstance().apply { isNamespaceAware = false }.newPullParser()
-        parser.setInput(ByteArrayInputStream(bytes), "UTF-8")
-        var event = parser.eventType
-        while (event != XmlPullParser.END_DOCUMENT) {
-            if (event == XmlPullParser.START_TAG && parser.name.localXmlName() == "Relationship") {
-                val id = parser.getAttributeValue(null, "Id")
-                val target = parser.getAttributeValue(null, "Target")
-                if (!id.isNullOrBlank() && !target.isNullOrBlank()) {
-                    map[id] = target
+        parseXmlWithSax(
+            bytes = bytes,
+            handler = object : DefaultHandler() {
+                override fun startElement(
+                    uri: String?,
+                    localName: String?,
+                    qName: String?,
+                    attributes: Attributes?
+                ) {
+                    if (resolveTagName(localName, qName) == "Relationship") {
+                        val id = attributes?.attrByLocalName("Id")
+                        val target = attributes?.attrByLocalName("Target")
+                        if (!id.isNullOrBlank() && !target.isNullOrBlank()) {
+                            map[id] = target
+                        }
+                    }
                 }
             }
-            event = parser.next()
-        }
+        )
         return map
     }
 
     internal fun parseNumberingXml(bytes: ByteArray): Set<String> {
         val abstractOrderedById = mutableMapOf<String, Boolean>()
         val numIdToAbstractId = mutableMapOf<String, String>()
-        val parser = XmlPullParserFactory.newInstance().apply { isNamespaceAware = false }.newPullParser()
-        parser.setInput(ByteArrayInputStream(bytes), "UTF-8")
         var currentAbstractId: String? = null
         var currentNumId: String? = null
-        var event = parser.eventType
-        while (event != XmlPullParser.END_DOCUMENT) {
-            when (event) {
-                XmlPullParser.START_TAG -> when (parser.name.localXmlName()) {
-                    "abstractNum" -> currentAbstractId = parser.attrByLocalName("abstractNumId")
-                    "numFmt" -> {
-                        val fmt = parser.attrByLocalName("val")?.lowercase().orEmpty()
-                        val aid = currentAbstractId
-                        if (!aid.isNullOrBlank() && aid !in abstractOrderedById) {
-                            abstractOrderedById[aid] = fmt != "bullet" && fmt != "none" && fmt.isNotBlank()
+
+        parseXmlWithSax(
+            bytes = bytes,
+            handler = object : DefaultHandler() {
+                override fun startElement(
+                    uri: String?,
+                    localName: String?,
+                    qName: String?,
+                    attributes: Attributes?
+                ) {
+                    when (resolveTagName(localName, qName)) {
+                        "abstractNum" -> currentAbstractId = attributes?.attrByLocalName("abstractNumId")
+                        "numFmt" -> {
+                            val fmt = attributes?.attrByLocalName("val")?.lowercase().orEmpty()
+                            val aid = currentAbstractId
+                            if (!aid.isNullOrBlank() && aid !in abstractOrderedById) {
+                                abstractOrderedById[aid] = fmt != "bullet" && fmt != "none" && fmt.isNotBlank()
+                            }
                         }
-                    }
-                    "num" -> currentNumId = parser.attrByLocalName("numId")
-                    "abstractNumId" -> {
-                        val nid = currentNumId
-                        val aid = parser.attrByLocalName("val")
-                        if (!nid.isNullOrBlank() && !aid.isNullOrBlank()) {
-                            numIdToAbstractId[nid] = aid
+                        "num" -> currentNumId = attributes?.attrByLocalName("numId")
+                        "abstractNumId" -> {
+                            val nid = currentNumId
+                            val aid = attributes?.attrByLocalName("val")
+                            if (!nid.isNullOrBlank() && !aid.isNullOrBlank()) {
+                                numIdToAbstractId[nid] = aid
+                            }
                         }
                     }
                 }
-                XmlPullParser.END_TAG -> when (parser.name.localXmlName()) {
-                    "abstractNum" -> currentAbstractId = null
-                    "num" -> currentNumId = null
+
+                override fun endElement(uri: String?, localName: String?, qName: String?) {
+                    when (resolveTagName(localName, qName)) {
+                        "abstractNum" -> currentAbstractId = null
+                        "num" -> currentNumId = null
+                    }
                 }
             }
-            event = parser.next()
-        }
+        )
+
         return numIdToAbstractId
             .filter { (_, aid) -> abstractOrderedById[aid] == true }
             .keys
@@ -198,8 +214,6 @@ object NoteDocumentParser {
         numberedNumIds: Set<String> = emptySet()
     ): List<NoteBlock> {
         val blocks = mutableListOf<NoteBlock>()
-        val parser = XmlPullParserFactory.newInstance().apply { isNamespaceAware = false }.newPullParser()
-        parser.setInput(ByteArrayInputStream(bytes), "UTF-8")
 
         var inBody = false
         var tableDepth = 0
@@ -219,6 +233,7 @@ object NoteDocumentParser {
         val paragraphImageRelIds = mutableListOf<String>()
 
         var inRun = false
+        var inRunTextTag = false
         var runBold = false
         var runItalic = false
         var runUnderline = false
@@ -239,11 +254,16 @@ object NoteDocumentParser {
             target.append(wrapped)
         }
 
-        var event = parser.eventType
-        while (event != XmlPullParser.END_DOCUMENT) {
-            when (event) {
-                XmlPullParser.START_TAG -> {
-                    val name = parser.name.localXmlName()
+        parseXmlWithSax(
+            bytes = bytes,
+            handler = object : DefaultHandler() {
+                override fun startElement(
+                    uri: String?,
+                    localName: String?,
+                    qName: String?,
+                    attributes: Attributes?
+                ) {
+                    val name = resolveTagName(localName, qName)
                     when (name) {
                         "body" -> inBody = true
                         "tbl" -> if (inBody) {
@@ -271,7 +291,7 @@ object NoteDocumentParser {
                             paragraphImageRelIds.clear()
                         }
                         "pStyle" -> if (inParagraph) {
-                            val styleVal = parser.attrByLocalName("val").orEmpty()
+                            val styleVal = attributes?.attrByLocalName("val").orEmpty()
                             headingLevel = when {
                                 styleVal.equals("Title", ignoreCase = true) ||
                                     styleVal.equals("Heading1", ignoreCase = true) ||
@@ -288,10 +308,10 @@ object NoteDocumentParser {
                             isParagraphListItem = true
                         }
                         "numId" -> if (inParagraph && inNumPr) {
-                            paragraphNumId = parser.attrByLocalName("val")
+                            paragraphNumId = attributes?.attrByLocalName("val")
                         }
                         "jc" -> if (inParagraph) {
-                            paragraphAlign = when (parser.attrByLocalName("val")?.lowercase()) {
+                            paragraphAlign = when (attributes?.attrByLocalName("val")?.lowercase()) {
                                 "center" -> NoteTextAlign.CENTER
                                 "right", "end" -> NoteTextAlign.RIGHT
                                 else -> NoteTextAlign.LEFT
@@ -299,25 +319,26 @@ object NoteDocumentParser {
                         }
                         "r" -> if (inParagraph) {
                             inRun = true
+                            inRunTextTag = false
                             runBold = false
                             runItalic = false
                             runUnderline = false
                             runTextBuilder.setLength(0)
                         }
                         "b" -> if (inRun) {
-                            val v = parser.attrByLocalName("val")
+                            val v = attributes?.attrByLocalName("val")
                             runBold = v == null || (!v.equals("0", true) && !v.equals("false", true))
                         }
                         "i" -> if (inRun) {
-                            val v = parser.attrByLocalName("val")
+                            val v = attributes?.attrByLocalName("val")
                             runItalic = v == null || (!v.equals("0", true) && !v.equals("false", true))
                         }
                         "u" -> if (inRun) {
-                            val v = parser.attrByLocalName("val")
+                            val v = attributes?.attrByLocalName("val")
                             runUnderline = v == null || !v.equals("none", ignoreCase = true)
                         }
                         "t", "delText" -> if (inRun) {
-                            runTextBuilder.append(parser.nextText())
+                            inRunTextTag = true
                         }
                         "tab" -> if (inRun) {
                             runTextBuilder.append("    ")
@@ -326,23 +347,31 @@ object NoteDocumentParser {
                             runTextBuilder.append("\n")
                         }
                         "blip" -> {
-                            val rId = parser.attrByLocalName("embed") ?: parser.attrByLocalName("link")
+                            val rId = attributes?.attrByLocalName("embed") ?: attributes?.attrByLocalName("link")
                             if (!rId.isNullOrBlank()) {
                                 paragraphImageRelIds.add(rId)
                             }
                         }
                         "imagedata" -> {
-                            val rId = parser.attrByLocalName("id")
+                            val rId = attributes?.attrByLocalName("id")
                             if (!rId.isNullOrBlank()) {
                                 paragraphImageRelIds.add(rId)
                             }
                         }
                     }
                 }
-                XmlPullParser.END_TAG -> {
-                    val name = parser.name.localXmlName()
-                    when (name) {
+
+                override fun characters(ch: CharArray?, start: Int, length: Int) {
+                    if (inRun && inRunTextTag && ch != null && length > 0) {
+                        runTextBuilder.append(ch, start, length)
+                    }
+                }
+
+                override fun endElement(uri: String?, localName: String?, qName: String?) {
+                    when (resolveTagName(localName, qName)) {
+                        "t", "delText" -> inRunTextTag = false
                         "r" -> if (inRun) {
+                            inRunTextTag = false
                             flushRunInto(paragraphBuilder)
                             inRun = false
                         }
@@ -409,8 +438,7 @@ object NoteDocumentParser {
                     }
                 }
             }
-            event = parser.next()
-        }
+        )
 
         return blocks
     }
@@ -451,13 +479,55 @@ object NoteDocumentParser {
         return filtered.map { line -> NoteBlock(type = NoteBlockType.PARAGRAPH, text = line) }
     }
 
+    private fun parseXmlWithSax(bytes: ByteArray, handler: DefaultHandler) {
+        val cleanBytes = stripLeadingUtf8BomAndWhitespace(bytes)
+        if (cleanBytes.isEmpty()) return
+        val factory = SAXParserFactory.newInstance().apply {
+            isNamespaceAware = false
+        }
+        val parser = factory.newSAXParser()
+        parser.parse(ByteArrayInputStream(cleanBytes), handler)
+    }
+
+    private fun stripLeadingUtf8BomAndWhitespace(bytes: ByteArray): ByteArray {
+        var offset = 0
+        if (
+            bytes.size >= 3 &&
+            bytes[0] == 0xEF.toByte() &&
+            bytes[1] == 0xBB.toByte() &&
+            bytes[2] == 0xBF.toByte()
+        ) {
+            offset = 3
+        }
+        while (offset < bytes.size) {
+            val b = bytes[offset].toInt() and 0xFF
+            if (b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D) {
+                offset++
+            } else {
+                break
+            }
+        }
+        return if (offset == 0) bytes else bytes.copyOfRange(offset, bytes.size)
+    }
+
+    private fun resolveTagName(localName: String?, qName: String?): String {
+        val raw = if (!qName.isNullOrBlank()) qName else localName.orEmpty()
+        return raw.localXmlName()
+    }
+
     private fun String.localXmlName(): String = substringAfter(':')
 
-    private fun XmlPullParser.attrByLocalName(localName: String): String? {
-        for (i in 0 until attributeCount) {
-            val attrName = getAttributeName(i)
-            if (attrName == localName || attrName.substringAfter(':') == localName) {
-                return getAttributeValue(i)
+    private fun Attributes.attrByLocalName(localName: String): String? {
+        for (i in 0 until length) {
+            val attrQName = getQName(i)
+            val attrLocal = getLocalName(i)
+            if (
+                attrQName == localName ||
+                attrQName?.substringAfter(':') == localName ||
+                attrLocal == localName ||
+                attrLocal?.substringAfter(':') == localName
+            ) {
+                return getValue(i)
             }
         }
         return null
