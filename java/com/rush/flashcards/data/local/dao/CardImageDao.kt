@@ -2,7 +2,6 @@ package com.rush.flashcards.data.local.dao
 
 import androidx.room.*
 import com.rush.flashcards.data.local.entity.CardImageEntity
-import com.rush.flashcards.data.local.entity.CardSide
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -25,9 +24,6 @@ interface CardImageDao {
     @Query("SELECT * FROM card_images")
     suspend fun getAllOnce(): List<CardImageEntity>
 
-    @Query("UPDATE card_images SET side = :side WHERE id IN (:ids)")
-    suspend fun setSideForIds(ids: List<String>, side: CardSide)
-
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(image: CardImageEntity)
 
@@ -37,11 +33,20 @@ interface CardImageDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertIgnore(images: List<CardImageEntity>)
 
+    @Update
+    suspend fun updateAll(images: List<CardImageEntity>)
+
     @Query("DELETE FROM card_images WHERE id = :id")
     suspend fun deleteById(id: String)
 
     @Query("DELETE FROM card_images WHERE cardId = :cardId")
     suspend fun deleteByCardId(cardId: String)
+
+    @Query("DELETE FROM card_images WHERE cardId IN (:cardIds)")
+    suspend fun deleteByCardIds(cardIds: List<String>)
+
+    @Query("DELETE FROM card_images WHERE id IN (:imageIds)")
+    suspend fun deleteByIds(imageIds: List<String>)
 
     @Query("DELETE FROM card_images")
     suspend fun deleteAll()

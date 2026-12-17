@@ -10,13 +10,6 @@ data class ReviewHistoryItem(
     val cardFront: String
 )
 
-/** Lightweight (id, cardId, deckId) projection used to restore exact review-history deck links on undo/redo. */
-data class HistoryDeckRef(
-    val id: String,
-    val cardId: String,
-    val deckId: String
-)
-
 @Dao
 interface ReviewHistoryDao {
     @Query("""
@@ -39,13 +32,6 @@ interface ReviewHistoryDao {
     @Query("UPDATE review_history SET deckId = :newDeckId WHERE cardId IN (:cardIds)")
     suspend fun moveCardsToDeck(cardIds: List<String>, newDeckId: String)
 
-    /** Includes soft-deleted history rows so deck links are captured/restored exactly. */
-    @Query("SELECT id, cardId, deckId FROM review_history WHERE cardId IN (:cardIds)")
-    suspend fun getDeckRefsForCardsOnce(cardIds: List<String>): List<HistoryDeckRef>
-
-    @Query("UPDATE review_history SET deckId = :deckId WHERE id IN (:ids)")
-    suspend fun setDeckForIds(ids: List<String>, deckId: String)
-
     @Query("SELECT * FROM review_history WHERE deletedAt IS NULL")
     suspend fun getAllOnce(): List<ReviewHistoryEntity>
 
@@ -58,6 +44,12 @@ interface ReviewHistoryDao {
     @Query("SELECT * FROM review_history WHERE cardId = :cardId AND deletedAt IS NULL")
     suspend fun getByCardOnce(cardId: String): List<ReviewHistoryEntity>
 
+    @Query("SELECT * FROM review_history WHERE cardId IN (:cardIds)")
+    suspend fun getByCardIdsIncludingDeleted(cardIds: List<String>): List<ReviewHistoryEntity>
+
+    @Query("SELECT * FROM review_history WHERE id IN (:ids)")
+    suspend fun getByIds(ids: List<String>): List<ReviewHistoryEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(entry: ReviewHistoryEntity)
 
@@ -66,6 +58,9 @@ interface ReviewHistoryDao {
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertIgnore(entries: List<ReviewHistoryEntity>)
+
+    @Update
+    suspend fun updateAll(entries: List<ReviewHistoryEntity>)
 
     @Query("UPDATE review_history SET deletedAt = :deletedAt WHERE id = :id")
     suspend fun setDeletedAt(id: String, deletedAt: Long?)

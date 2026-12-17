@@ -30,7 +30,9 @@ data class BulkRowPreview(
     val front: String,
     val back: String,
     val notes: String,
-    val isDuplicate: Boolean
+    val isDuplicate: Boolean,
+    val duplicateMatch: ImportDuplicateMatch? = null,
+    val keepDuplicate: Boolean = false
 )
 
 data class BulkParseResult(

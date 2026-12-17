@@ -2,6 +2,7 @@ package com.rush.flashcards.domain
 
 import com.rush.flashcards.data.local.entity.CardEntity
 import com.rush.flashcards.data.local.entity.CardType
+import com.rush.flashcards.data.local.entity.StudyCardFilter
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -388,5 +389,28 @@ object CardTypeDetector {
             correctAnswer = back.trim().takeIf { it.isNotEmpty() },
             rationale = notes.trim().takeIf { it.isNotEmpty() }
         )
+    }
+
+    fun resolveEffectiveCardType(card: CardEntity): CardType {
+        if (card.cardType == CardType.MULTIPLE_CHOICE) return CardType.MULTIPLE_CHOICE
+        if (isManualOverride(card.typeMetadataJson)) return card.cardType
+        if (card.cardType == CardType.CLOZE) return CardType.CLOZE
+        val detected = detect(
+            front = card.front,
+            back = card.back,
+            notes = card.notes,
+            existingMetadataJson = card.typeMetadataJson,
+            currentCardType = card.cardType
+        )
+        return detected.cardType
+    }
+
+    fun matchesStudyFilter(card: CardEntity, filter: StudyCardFilter?): Boolean {
+        if (filter == null) return true
+        val effectiveType = resolveEffectiveCardType(card)
+        return when (filter) {
+            StudyCardFilter.FLASHCARDS -> effectiveType == CardType.BASIC || effectiveType == CardType.CLOZE
+            StudyCardFilter.MCQ -> effectiveType == CardType.MULTIPLE_CHOICE
+        }
     }
 }

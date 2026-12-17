@@ -21,19 +21,17 @@ interface CategoryDao {
     @Query("SELECT * FROM categories WHERE deletedAt IS NULL AND name LIKE '%' || :query || '%' ORDER BY name ASC")
     suspend fun search(query: String): List<CategoryEntity>
 
-    /** In-place insert-or-update (REPLACE would null out categoryId on every deck/card using it). */
-    @Upsert
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(category: CategoryEntity)
 
-    @Upsert
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(categories: List<CategoryEntity>)
-
-    /** Includes soft-deleted rows. Used to capture exact before/after state for undo/redo. */
-    @Query("SELECT * FROM categories WHERE id IN (:ids)")
-    suspend fun getByIdsOnce(ids: List<String>): List<CategoryEntity>
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertIgnore(categories: List<CategoryEntity>)
+
+    @Update
+    suspend fun updateAll(categories: List<CategoryEntity>)
 
     @Query("UPDATE categories SET name = :name, updatedAt = :updatedAt WHERE id = :id")
     suspend fun rename(id: String, name: String, updatedAt: Long = System.currentTimeMillis())

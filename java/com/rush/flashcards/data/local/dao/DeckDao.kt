@@ -180,12 +180,14 @@ interface DeckDao {
     """)
     suspend fun searchDecks(query: String): List<DeckWithStats>
 
-    /** In-place insert-or-update (REPLACE would cascade-delete every card of the deck). */
-    @Upsert
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(deck: DeckEntity)
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertIgnore(decks: List<DeckEntity>)
+
+    @Update
+    suspend fun updateAll(decks: List<DeckEntity>)
 
     @Query("UPDATE decks SET title = :title, updatedAt = :updatedAt WHERE id = :id")
     suspend fun rename(id: String, title: String, updatedAt: Long = System.currentTimeMillis())
@@ -217,13 +219,6 @@ interface DeckDao {
     @Query("UPDATE decks SET lastStudiedAt = :timestamp, updatedAt = :timestamp WHERE id = :id")
     suspend fun updateLastStudied(id: String, timestamp: Long? = System.currentTimeMillis())
 
-    /**
-     * Clears only `lastStudiedAt`. `updateLastStudied(id, null)` would also write NULL into the NOT NULL
-     * `updatedAt` column and crash, so undoing the first review of a never-studied deck must use this.
-     */
-    @Query("UPDATE decks SET lastStudiedAt = NULL WHERE id = :id")
-    suspend fun clearLastStudied(id: String)
-
     @Query("UPDATE decks SET deletedAt = :deletedAt WHERE id = :id")
     suspend fun setDeletedAt(id: String, deletedAt: Long?)
 
@@ -233,15 +228,14 @@ interface DeckDao {
     @Query("DELETE FROM decks WHERE id = :id")
     suspend fun deleteById(id: String)
 
+    @Query("DELETE FROM decks WHERE id IN (:deckIds)")
+    suspend fun deleteByIds(deckIds: List<String>)
+
     @Query("DELETE FROM decks WHERE deletedAt IS NOT NULL")
     suspend fun permanentlyDeleteAllTrashed(): Int
 
-    @Upsert
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(decks: List<DeckEntity>)
-
-    /** Includes soft-deleted decks. Used for undo/redo hierarchy validation. */
-    @Query("SELECT * FROM decks")
-    suspend fun getAllIncludingDeletedOnce(): List<DeckEntity>
 
     @Query("DELETE FROM decks")
     suspend fun deleteAll()
