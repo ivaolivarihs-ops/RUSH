@@ -416,6 +416,13 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
                 if (!_isThemeReady.value) {
                     _isThemeReady.value = true
                 }
+                val app = getApplication<Application>()
+                val systemDark = (app.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+                    Configuration.UI_MODE_NIGHT_YES
+                RushLauncherIconManager.syncLauncherIcon(
+                    app,
+                    RushAppTheme.fromKey(_themeMode.value, systemDark)
+                )
             }
         }
         viewModelScope.launch {
