@@ -1174,8 +1174,8 @@ fun ImportScreen(
                     if (summary.categoriesRestored > 0) {
                         Text("Categories restored: ${summary.categoriesRestored}")
                     }
-                    if (summary.notesRestored > 0) {
-                        Text("Deck notes restored: ${summary.notesRestored}")
+                    if (summary.notesImported > 0) {
+                        Text("Deck notes imported: ${summary.notesImported}")
                     }
                     summary.progressNote?.let { note ->
                         Text(

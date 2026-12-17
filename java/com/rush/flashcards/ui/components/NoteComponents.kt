@@ -852,7 +852,8 @@ private class PdfRendererHolder private constructor(
             if (isClosed) return@withLock null
             pageCache.get(pageIndex)?.let { return@withLock it }
             runCatching {
-                renderer.openPage(pageIndex).use { page ->
+                val page = renderer.openPage(pageIndex)
+                try {
                     val safeWidth = page.width.coerceAtLeast(1)
                     val safeHeight = page.height.coerceAtLeast(1)
                     val width = targetWidthPx.coerceIn(540, 1440)
@@ -862,6 +863,8 @@ private class PdfRendererHolder private constructor(
                     page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
                     pageCache.put(pageIndex, bitmap)
                     bitmap
+                } finally {
+                    page.close()
                 }
             }.getOrNull()
         }
