@@ -77,4 +77,31 @@ class ApkjBackupManagerTest {
         assertEquals(8888888L, restoredCard.lastCramStudiedAt)
         assertEquals(ReviewRating.GOOD, inspected.payload.reviewHistory.first().rating)
     }
+
+    @Test
+    fun `filterPayloadForDecks preserves card categories, parent categories, and scoped notes`() {
+        val parentCat = CategoryEntity(id = "cat-root", name = "Sciences")
+        val cardCat = CategoryEntity(id = "cat-card", name = "Neuro", parentCategoryId = "cat-root")
+        val unrelatedCat = CategoryEntity(id = "cat-other", name = "History")
+
+        val deck1 = DeckEntity(id = "d1", title = "Biology")
+        val deck2 = DeckEntity(id = "d2", title = "World History", categoryId = "cat-other")
+        val card1 = CardEntity(id = "c1", deckId = "d1", front = "Synapse", back = "Gap", categoryId = "cat-card")
+        val card2 = CardEntity(id = "c2", deckId = "d2", front = "1776", back = "USA")
+        val note1 = DeckNoteEntity(id = "n1", deckId = "d1", title = "Neuro Notes", contentJson = "{}")
+        val note2 = DeckNoteEntity(id = "n2", deckId = "d2", title = "History Notes", contentJson = "{}")
+
+        val fullPayload = ApkjPayload(
+            categories = listOf(parentCat, cardCat, unrelatedCat),
+            decks = listOf(deck1, deck2),
+            cards = listOf(card1, card2),
+            deckNotes = listOf(note1, note2)
+        )
+
+        val scoped = manager.filterPayloadForDecks(fullPayload, setOf("d1"))
+        assertEquals(listOf("d1"), scoped.decks.map { it.id })
+        assertEquals(listOf("c1"), scoped.cards.map { it.id })
+        assertEquals(listOf("n1"), scoped.deckNotes.map { it.id })
+        assertEquals(setOf("cat-root", "cat-card"), scoped.categories.map { it.id }.toSet())
+    }
 }

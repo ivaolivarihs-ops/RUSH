@@ -1,5 +1,6 @@
 package com.rush.flashcards.ui.components
 
+import android.graphics.BitmapFactory
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -19,14 +20,18 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -65,10 +70,44 @@ fun RushBrandIcon(
         painter = painterResource(id = iconRes),
         contentDescription = "${resolvedTheme.displayName} app icon",
         contentScale = ContentScale.Crop,
+        filterQuality = FilterQuality.High,
         modifier = modifier
             .size(size)
             .clip(shape)
     )
+}
+
+/**
+ * Renders the dedicated RUSH APKG backup/export icon asset (`rush_apkg_icon.webp`)
+ * crisp and rounded in APKG export/import UI.
+ */
+@Composable
+fun RushApkgIconBadge(
+    size: Dp = 32.dp,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val imageBitmap = remember(context) {
+        runCatching {
+            context.assets.open("rush_apkg_icon.webp").use { stream ->
+                BitmapFactory.decodeStream(stream)?.asImageBitmap()
+            }
+        }.getOrNull()
+    }
+    val shape = RoundedCornerShape((size.value * 0.22f).dp)
+    if (imageBitmap != null) {
+        Image(
+            bitmap = imageBitmap,
+            contentDescription = "RUSH APKG icon",
+            contentScale = ContentScale.Crop,
+            filterQuality = FilterQuality.High,
+            modifier = modifier
+                .size(size)
+                .clip(shape)
+        )
+    } else {
+        RushBrandIcon(size = size, modifier = modifier)
+    }
 }
 
 /**

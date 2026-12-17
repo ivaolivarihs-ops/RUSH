@@ -6,14 +6,15 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.DriveFileMove
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.DriveFileMove
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import kotlinx.coroutines.delay
@@ -78,7 +79,7 @@ fun CategoriesScreen(
         floatingActionButton = {
             if (!isMoveModeActive) {
                 FloatingActionButton(onClick = { showCreate = true }) {
-                    Icon(Icons.Filled.Add, contentDescription = "Add Category")
+                    Icon(Icons.Rounded.Add, contentDescription = "Add Category")
                 }
             }
         }
@@ -100,7 +101,7 @@ fun CategoriesScreen(
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             IconButton(onClick = { selectedDeckIds = emptySet() }) {
-                                Icon(Icons.Filled.Close, contentDescription = "Cancel Selection")
+                                Icon(Icons.Rounded.Close, contentDescription = "Cancel Selection")
                             }
                             Text(
                                 "${selectedDeckIds.size} selected",
@@ -117,10 +118,10 @@ fun CategoriesScreen(
                                 },
                                 enabled = onStartMoveDecks != null
                             ) {
-                                Icon(Icons.Filled.DriveFileMove, contentDescription = "Move Selected")
+                                Icon(Icons.Rounded.DriveFileMove, contentDescription = "Move Selected")
                             }
                             IconButton(onClick = { showBulkDeleteDialog = true }) {
-                                Icon(Icons.Filled.Delete, contentDescription = "Delete Selected", tint = MaterialTheme.colorScheme.error)
+                                Icon(Icons.Rounded.Delete, contentDescription = "Delete Selected", tint = MaterialTheme.colorScheme.error)
                             }
                         }
                     }
@@ -135,7 +136,13 @@ fun CategoriesScreen(
                     val activeCat = categories.firstOrNull { it.id == selectedCategoryId }
                     item {
                         OutlinedButton(onClick = { onSelectCategory(null) }) {
-                            Text("← All Major Categories")
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("All Major Categories")
                         }
                         Spacer(Modifier.height(8.dp))
                         Row(
@@ -151,14 +158,14 @@ fun CategoriesScreen(
                             if (activeCat != null && !isMoveModeActive) {
                                 IconButton(onClick = { renameTarget = activeCat }) {
                                     Icon(
-                                        Icons.Filled.Edit,
+                                        Icons.Rounded.Edit,
                                         contentDescription = "Rename Category",
                                         tint = MaterialTheme.colorScheme.onBackground
                                     )
                                 }
                                 IconButton(onClick = { deleteTarget = activeCat }) {
                                     Icon(
-                                        Icons.Filled.Delete,
+                                        Icons.Rounded.Delete,
                                         contentDescription = "Delete Category",
                                         tint = MaterialTheme.colorScheme.error
                                     )
@@ -197,7 +204,7 @@ fun CategoriesScreen(
                             value = searchInput,
                             onValueChange = { searchInput = it },
                             placeholder = { Text("Search categories...") },
-                            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                             singleLine = true,
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.fillMaxWidth()
@@ -219,7 +226,7 @@ fun CategoriesScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 12.dp, end = 8.dp).fillMaxWidth()
                             ) {
-                                Icon(Icons.Filled.Folder, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                Icon(Icons.Rounded.Folder, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                                 Spacer(Modifier.width(12.dp))
                                 Text(
                                     cat.name,
@@ -231,7 +238,7 @@ fun CategoriesScreen(
                                     Box {
                                         IconButton(onClick = { menuCategoryId = cat.id }) {
                                             Icon(
-                                                Icons.Filled.MoreVert,
+                                                Icons.Rounded.MoreVert,
                                                 contentDescription = "Category Options",
                                                 tint = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
@@ -242,7 +249,7 @@ fun CategoriesScreen(
                                         ) {
                                             DropdownMenuItem(
                                                 text = { Text("Rename Category") },
-                                                leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null) },
+                                                leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
                                                 onClick = {
                                                     menuCategoryId = null
                                                     renameTarget = cat
@@ -252,7 +259,7 @@ fun CategoriesScreen(
                                                 text = { Text("Delete Category", color = MaterialTheme.colorScheme.error) },
                                                 leadingIcon = {
                                                     Icon(
-                                                        Icons.Filled.Delete,
+                                                        Icons.Rounded.Delete,
                                                         contentDescription = null,
                                                         tint = MaterialTheme.colorScheme.error
                                                     )

@@ -1,6 +1,8 @@
 package com.rush.flashcards.data.backup
 
 import com.rush.flashcards.data.local.CardImageStorage
+import com.rush.flashcards.data.local.NoteAttachmentStorage
+import com.rush.flashcards.data.local.entity.NoteRichCodec
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.ByteArrayInputStream
@@ -23,7 +25,8 @@ class ApkjBackupManager(
         payload: ApkjPayload,
         scope: ExportScope,
         outputStream: OutputStream,
-        imageStorage: CardImageStorage? = null
+        imageStorage: CardImageStorage? = null,
+        noteAttachmentStorage: NoteAttachmentStorage? = null
     ): ApkjManifest {
         val payloadJson = json.encodeToString(payload)
         val payloadBytes = payloadJson.toByteArray(Charsets.UTF_8)
@@ -60,13 +63,31 @@ class ApkjBackupManager(
                     }
                 }
             }
+
+            if (noteAttachmentStorage != null && payload.deckNotes.isNotEmpty()) {
+                val exportedNoteFiles = mutableSetOf<String>()
+                payload.deckNotes.forEach { note ->
+                    val doc = NoteRichCodec.decode(note.contentJson)
+                    NoteRichCodec.extractAttachmentFileNames(doc).forEach { fileName ->
+                        if (exportedNoteFiles.add(fileName)) {
+                            val file = noteAttachmentStorage.getFile(fileName)
+                            if (file.exists()) {
+                                zos.putNextEntry(ZipEntry("note_attachments/$fileName"))
+                                file.inputStream().use { it.copyTo(zos) }
+                                zos.closeEntry()
+                            }
+                        }
+                    }
+                }
+            }
         }
         return manifest
     }
 
     fun readArchive(
         inputStream: InputStream,
-        imageStorage: CardImageStorage? = null
+        imageStorage: CardImageStorage? = null,
+        noteAttachmentStorage: NoteAttachmentStorage? = null
     ): ApkjInspectResult {
         var manifestBytes: ByteArray? = null
         var payloadBytes: ByteArray? = null
@@ -79,9 +100,18 @@ class ApkjBackupManager(
                     entry.name == ApkjManifest.PAYLOAD_ENTRY -> payloadBytes = zis.readBytes()
                     entry.name.startsWith("images/") && imageStorage != null -> {
                         val fileName = entry.name.removePrefix("images/")
-                        if (fileName.isNotBlank() && !fileName.contains("/")) {
+                        if (fileName.isNotBlank() && !fileName.contains("/") && !fileName.contains("..")) {
                             val target = imageStorage.getFile(fileName)
-                            if (!target.exists()) {
+                            if (!target.exists() || target.length() == 0L) {
+                                target.outputStream().use { zis.copyTo(it) }
+                            }
+                        }
+                    }
+                    entry.name.startsWith("note_attachments/") && noteAttachmentStorage != null -> {
+                        val fileName = entry.name.removePrefix("note_attachments/")
+                        if (fileName.isNotBlank() && !fileName.contains("/") && !fileName.contains("\\") && !fileName.contains("..")) {
+                            val target = noteAttachmentStorage.getFile(fileName)
+                            if (!target.exists() || target.length() == 0L) {
                                 target.outputStream().use { zis.copyTo(it) }
                             }
                         }
@@ -113,9 +143,21 @@ class ApkjBackupManager(
     fun filterPayloadForDecks(fullPayload: ApkjPayload, selectedDeckIds: Set<String>): ApkjPayload {
         val selectedDecks = fullPayload.decks.filter { it.id in selectedDeckIds }
         val deckIdSet = selectedDecks.map { it.id }.toSet()
-        val categoryIds = selectedDecks.mapNotNull { it.categoryId }.toSet()
         val scopedCards = fullPayload.cards.filter { it.deckId in deckIdSet }
         val scopedCardIds = scopedCards.map { it.id }.toSet()
+        val catById = fullPayload.categories.associateBy { it.id }
+        val categoryIds = (
+            selectedDecks.mapNotNull { it.categoryId } +
+                scopedCards.mapNotNull { it.categoryId }
+            ).toMutableSet()
+        val catQueue = ArrayDeque(categoryIds)
+        while (catQueue.isNotEmpty()) {
+            val cid = catQueue.removeFirst()
+            val parentId = catById[cid]?.parentCategoryId
+            if (parentId != null && categoryIds.add(parentId)) {
+                catQueue.add(parentId)
+            }
+        }
         return ApkjPayload(
             categories = fullPayload.categories.filter { it.id in categoryIds },
             decks = selectedDecks,
@@ -124,7 +166,8 @@ class ApkjBackupManager(
             reviewHistory = fullPayload.reviewHistory.filter { it.deckId in deckIdSet },
             settings = emptyList(),
             diagnosticAssessments = emptyList(),
-            diagnosticQuestionResults = emptyList()
+            diagnosticQuestionResults = emptyList(),
+            deckNotes = fullPayload.deckNotes.filter { it.deckId in deckIdSet }
         )
     }
 

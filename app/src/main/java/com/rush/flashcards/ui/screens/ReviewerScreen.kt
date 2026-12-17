@@ -6,6 +6,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Cancel
@@ -289,7 +290,7 @@ fun ReviewerScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    RecallColorIndicatorBox(difficulty = card.cramDifficulty)
+                    RecallColorIndicatorBox(difficulty = card.cramDifficulty, modifier = Modifier.weight(1f))
                     if (isMcqCard) {
                         AssistChip(
                             onClick = {},
@@ -433,68 +434,73 @@ fun ReviewerScreen(
                             fallbackBack = card.back
                         )
 
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = when {
-                                selectedChoiceLabel == null && tokens.isGlossy && tokens.isDark -> Color(0x20FFFFFF)
-                                selectedChoiceLabel == null -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
-                                selectedIsCorrect -> CramColors.Easy.copy(alpha = if (tokens.isDark) 0.24f else 0.14f)
-                                else -> CramColors.Difficult.copy(alpha = if (tokens.isDark) 0.24f else 0.14f)
-                            },
-                            contentColor = MaterialTheme.colorScheme.onSurface,
-                            border = BorderStroke(
-                                1.dp,
-                                when {
-                                    selectedChoiceLabel == null -> MaterialTheme.colorScheme.outlineVariant
-                                    selectedIsCorrect -> easyInk.copy(alpha = 0.7f)
-                                    else -> diffInk.copy(alpha = 0.7f)
-                                }
-                            ),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Text(
-                                    text = when {
-                                        selectedChoiceLabel == null -> "Answer Revealed"
-                                        selectedIsCorrect -> "Correct!"
-                                        else -> "Incorrect"
-                                    },
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = when {
-                                        selectedChoiceLabel == null -> MaterialTheme.colorScheme.primary
-                                        selectedIsCorrect -> easyInk
-                                        else -> diffInk
-                                    }
-                                )
-                                if (correctDisplayText.isNotBlank()) {
-                                    FormattedCardText(
-                                        text = "Correct Answer: $correctDisplayText",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                }
-                            }
+                        val revealSections = remember(card.id, card.back, card.notes, mcqMetadata, correctDisplayText) {
+                            buildMcqBackRevealSections(card, mcqMetadata, correctDisplayText)
                         }
+                        SelectionContainer {
+                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = when {
+                                        selectedChoiceLabel == null && tokens.isGlossy && tokens.isDark -> Color(0x20FFFFFF)
+                                        selectedChoiceLabel == null -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
+                                        selectedIsCorrect -> CramColors.Easy.copy(alpha = if (tokens.isDark) 0.24f else 0.14f)
+                                        else -> CramColors.Difficult.copy(alpha = if (tokens.isDark) 0.24f else 0.14f)
+                                    },
+                                    contentColor = MaterialTheme.colorScheme.onSurface,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        when {
+                                            selectedChoiceLabel == null -> MaterialTheme.colorScheme.outlineVariant
+                                            selectedIsCorrect -> easyInk.copy(alpha = 0.7f)
+                                            else -> diffInk.copy(alpha = 0.7f)
+                                        }
+                                    ),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Text(
+                                            text = when {
+                                                selectedChoiceLabel == null -> "Answer Revealed"
+                                                selectedIsCorrect -> "Correct!"
+                                                else -> "Incorrect"
+                                            },
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = when {
+                                                selectedChoiceLabel == null -> MaterialTheme.colorScheme.primary
+                                                selectedIsCorrect -> easyInk
+                                                else -> diffInk
+                                            }
+                                        )
+                                        if (correctDisplayText.isNotBlank()) {
+                                            FormattedCardText(
+                                                text = "Correct Answer: $correctDisplayText",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                        }
+                                    }
+                                }
 
-                        val rationaleText = mcqMetadata.rationale?.takeIf { it.isNotBlank() }
-                            ?: card.notes.takeIf { it.isNotBlank() }
-                        if (!rationaleText.isNullOrBlank()) {
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text(
-                                    text = "Rationale",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                                FormattedCardText(
-                                    text = rationaleText,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                                revealSections.forEach { (sectionTitle, sectionBody) ->
+                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text(
+                                            text = sectionTitle,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                        FormattedCardText(
+                                            text = sectionBody,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
                             }
                         }
                         if (backFiles.isNotEmpty()) {
@@ -729,4 +735,55 @@ private fun buildCorrectAnswerDisplay(
         }
     }
     return mcq.correctAnswer?.trim()?.takeIf { it.isNotEmpty() } ?: fallbackBack.trim()
+}
+
+internal fun buildMcqBackRevealSections(
+    card: CardEntity,
+    mcq: McqMetadata,
+    correctDisplayText: String
+): List<Pair<String, String>> {
+    fun norm(value: String): String = value
+        .trim()
+        .removePrefix("Correct Answer:")
+        .removePrefix("Answer:")
+        .replace(Regex("\\s+"), " ")
+        .trim()
+        .lowercase()
+
+    val sections = mutableListOf<Pair<String, String>>()
+    val seenNormalized = mutableSetOf<String>()
+
+    val normCorrectDisplay = norm(correctDisplayText)
+    val normMatchedChoiceText = mcq.choices
+        .firstOrNull {
+            val l = it.label.trim()
+            norm(correctDisplayText).startsWith("${l.lowercase()}.")
+        }
+        ?.text
+        ?.let(::norm)
+
+    val rawBack = card.back.trim()
+    val isBareLabelOnly = rawBack.matches(Regex("^[A-Ha-h][.):]?$"))
+    val normBack = norm(rawBack)
+    val backRedundantWithCorrect = normBack.isEmpty() ||
+        isBareLabelOnly ||
+        normBack == normCorrectDisplay ||
+        (normMatchedChoiceText != null && normBack == normMatchedChoiceText)
+
+    if (!backRedundantWithCorrect) {
+        sections += "Answer Details" to rawBack
+        seenNormalized += normBack
+    }
+
+    val rationale = mcq.rationale?.trim().orEmpty()
+    if (rationale.isNotBlank() && seenNormalized.add(norm(rationale))) {
+        sections += "Rationale" to rationale
+    }
+
+    val notes = card.notes.trim()
+    if (notes.isNotBlank() && seenNormalized.add(norm(notes))) {
+        sections += "Notes" to notes
+    }
+
+    return sections
 }
