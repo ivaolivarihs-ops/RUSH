@@ -6,7 +6,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -19,11 +19,16 @@ import com.rush.flashcards.data.local.dao.DeckWithStats
 import com.rush.flashcards.data.local.entity.CategoryEntity
 import com.rush.flashcards.data.repository.ApkgDuplicateStrategy
 import com.rush.flashcards.ui.PendingApkgImport
+import com.rush.flashcards.ui.ImportDuplicateReviewItem
 import com.rush.flashcards.data.repository.ApkgImportSummary
 import com.rush.flashcards.ui.QuizletBatchItemStatus
 import com.rush.flashcards.ui.QuizletBulkImportState
 import com.rush.flashcards.ui.QuizletFolderImportState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import com.rush.flashcards.ui.components.QuizletWebViewDialog
+import com.rush.flashcards.ui.components.RushApkgIconBadge
+import com.rush.flashcards.ui.components.RushGlassSubSurface
+import com.rush.flashcards.ui.components.RushModernCard
 
 private enum class ImportTab(val label: String) {
     QUIZLET("Quizlet"),
@@ -50,7 +55,12 @@ fun ImportScreen(
     bulkParseResult: BulkParseResult?,
     pendingApkgImport: PendingApkgImport? = null,
     apkgImportSummary: ApkgImportSummary? = null,
-    onConfirmApkgImport: (Boolean, ApkgDuplicateStrategy) -> Unit = { _, _ -> },
+    importDuplicateReview: List<ImportDuplicateReviewItem> = emptyList(),
+    onSetImportDuplicateKeep: (String, Boolean) -> Unit = { _, _ -> },
+    onConfirmDuplicateImportReview: () -> Unit = {},
+    onCancelDuplicateImportReview: () -> Unit = {},
+    onToggleApkgDuplicate: (String, Boolean) -> Unit = { _, _ -> },
+    onConfirmApkgImport: (Boolean, ApkgDuplicateStrategy, Boolean) -> Unit = { _, _, _ -> },
     onCancelApkgImport: () -> Unit = {},
     onDismissApkgSummary: () -> Unit = {},
     onImportQuizletUrl: (String, String?) -> Unit,
@@ -67,6 +77,7 @@ fun ImportScreen(
     onPickAnyFile: () -> Unit,
     onParseBulkText: (String, BulkFormat, SeparatorOption, Int, Int, Int?, Boolean) -> Unit,
     onConfirmBulkImport: (String?, String, String?, Boolean) -> Unit,
+    onToggleBulkDuplicate: (Int, Boolean) -> Unit = { _, _ -> },
     onClearBulkPreview: () -> Unit,
     onLoadQuizletFolder: (String) -> Unit = {},
     onQuizletFolderWebViewExtracted: (String) -> Unit = {},
@@ -90,7 +101,7 @@ fun ImportScreen(
     var frontCol by remember { mutableIntStateOf(0) }
     var backCol by remember { mutableIntStateOf(1) }
     var hasHeader by remember { mutableStateOf(false) }
-    var skipDuplicates by remember { mutableStateOf(true) }
+    val skipDuplicates = true
     var targetDeckId by remember { mutableStateOf<String?>(null) }
     var newDeckTitle by remember { mutableStateOf("") }
     var selectedCatId by remember { mutableStateOf<String?>(null) }
@@ -98,6 +109,19 @@ fun ImportScreen(
     val majorDecks = remember(allDecks) {
         allDecks.filter { it.deck.isMainDeck || it.deck.parentDeckId == null }
     }
+
+    val tabChipColors = FilterChipDefaults.filterChipColors(
+        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+        selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+        labelColor = MaterialTheme.colorScheme.onBackground,
+        iconColor = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+    val subChipColors = FilterChipDefaults.filterChipColors(
+        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+        labelColor = MaterialTheme.colorScheme.onSurface
+    )
 
     Column(
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -113,26 +137,29 @@ fun ImportScreen(
             FilterChip(
                 selected = selectedTab == ImportTab.QUIZLET,
                 onClick = { selectedTab = ImportTab.QUIZLET },
-                leadingIcon = { Icon(Icons.Filled.Link, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                label = { Text("Quizlet") }
+                leadingIcon = { Icon(Icons.Rounded.Link, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                label = { Text("Quizlet") },
+                colors = tabChipColors
             )
             FilterChip(
                 selected = selectedTab == ImportTab.FILE,
                 onClick = { selectedTab = ImportTab.FILE },
-                leadingIcon = { Icon(Icons.Filled.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                label = { Text("File") }
+                leadingIcon = { Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                label = { Text("File") },
+                colors = tabChipColors
             )
             FilterChip(
                 selected = selectedTab == ImportTab.TEXT,
                 onClick = { selectedTab = ImportTab.TEXT },
-                leadingIcon = { Icon(Icons.Filled.TextFields, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                label = { Text("Text") }
+                leadingIcon = { Icon(Icons.Rounded.TextFields, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                label = { Text("Text") },
+                colors = tabChipColors
             )
         }
 
         when (selectedTab) {
             ImportTab.QUIZLET -> {
-                ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                RushModernCard(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -142,22 +169,25 @@ fun ImportScreen(
                             FilterChip(
                                 selected = quizletMode == QuizletMode.SINGLE,
                                 onClick = { quizletMode = QuizletMode.SINGLE },
-                                label = { Text("Single Link") }
+                                label = { Text("Single Link") },
+                                colors = subChipColors
                             )
                             FilterChip(
                                 selected = quizletMode == QuizletMode.FOLDER,
                                 onClick = { quizletMode = QuizletMode.FOLDER },
-                                label = { Text("Quizlet Folder") }
+                                label = { Text("Quizlet Folder") },
+                                colors = subChipColors
                             )
                             FilterChip(
                                 selected = quizletMode == QuizletMode.BULK,
                                 onClick = { quizletMode = QuizletMode.BULK },
-                                label = { Text("Multiple Links") }
+                                label = { Text("Multiple Links") },
+                                colors = subChipColors
                             )
                         }
 
                         if (quizletMode == QuizletMode.SINGLE) {
-                            Text("Quizlet Link", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Text("Quizlet Link", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
                             OutlinedTextField(
                                 value = quizletUrl,
                                 onValueChange = { quizletUrl = it },
@@ -182,7 +212,7 @@ fun ImportScreen(
                                     CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                                     Spacer(Modifier.width(8.dp))
                                 } else {
-                                    Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(8.dp))
                                 }
                                 Text(if (isImporting) "Importing..." else "Import")
@@ -207,7 +237,7 @@ fun ImportScreen(
                                         CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                                         Spacer(Modifier.width(8.dp))
                                     } else {
-                                        Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                                         Spacer(Modifier.width(6.dp))
                                     }
                                     Text(if (quizletFolderState.isLoading) "Loading..." else "Load Folder")
@@ -241,7 +271,7 @@ fun ImportScreen(
                                     enabled = quizletBulkText.isNotBlank() && !quizletBulkState.isRunning,
                                     modifier = Modifier.weight(1f)
                                 ) {
-                                    Icon(Icons.Filled.FactCheck, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Icon(Icons.Rounded.FactCheck, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(6.dp))
                                     Text("Validate Links")
                                 }
@@ -262,7 +292,7 @@ fun ImportScreen(
                 }
 
                 if (quizletMode == QuizletMode.FOLDER && quizletFolderState.sets.isNotEmpty()) {
-                    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                    RushModernCard(modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Text(
                                 "Folder Preview (${quizletFolderState.sets.size} sets)",
@@ -289,9 +319,8 @@ fun ImportScreen(
                             }
                             HorizontalDivider()
                             quizletFolderState.sets.forEach { item ->
-                                Surface(
-                                    tonalElevation = 1.dp,
-                                    shape = MaterialTheme.shapes.small,
+                                RushGlassSubSurface(
+                                    shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Row(
@@ -306,7 +335,12 @@ fun ImportScreen(
                                             }
                                         )
                                         Column(modifier = Modifier.weight(1f)) {
-                                            Text(item.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                            Text(
+                                                item.title,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
                                             val meta = buildString {
                                                 append("Set #${item.setId}")
                                                 item.cardCount?.let { append(" • $it cards") }
@@ -337,7 +371,7 @@ fun ImportScreen(
                                 enabled = selectedFolderCount > 0 && !quizletFolderState.isImporting,
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(8.dp))
                                 Text(
                                     if (quizletFolderState.isImporting) "Importing Folder..."
@@ -353,7 +387,7 @@ fun ImportScreen(
                     val authCount = quizletFolderState.results.count { it.status == QuizletBatchItemStatus.AUTH_REQUIRED }
                     val failCount = quizletFolderState.results.count { it.status == QuizletBatchItemStatus.FAILED }
                     val dupCount = quizletFolderState.results.count { it.status == QuizletBatchItemStatus.SKIPPED_DUPLICATE }
-                    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                    RushModernCard(modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("Folder Import Results", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                             Text(
@@ -363,7 +397,7 @@ fun ImportScreen(
                             )
                             quizletFolderState.createdMainDeckId?.let { mainId ->
                                 FilledTonalButton(onClick = { onOpenDeck(mainId) }, modifier = Modifier.fillMaxWidth()) {
-                                    Icon(Icons.Filled.Folder, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Icon(Icons.Rounded.Folder, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(6.dp))
                                     Text("Open Folder Main Deck")
                                 }
@@ -376,10 +410,10 @@ fun ImportScreen(
                                     modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
                                 ) {
                                     val icon = when (res.status) {
-                                        QuizletBatchItemStatus.SUCCESS -> Icons.Filled.CheckCircle
-                                        QuizletBatchItemStatus.AUTH_REQUIRED -> Icons.Filled.Language
-                                        QuizletBatchItemStatus.FAILED -> Icons.Filled.Error
-                                        QuizletBatchItemStatus.SKIPPED_DUPLICATE -> Icons.Filled.ContentCopy
+                                        QuizletBatchItemStatus.SUCCESS -> Icons.Rounded.CheckCircle
+                                        QuizletBatchItemStatus.AUTH_REQUIRED -> Icons.Rounded.Language
+                                        QuizletBatchItemStatus.FAILED -> Icons.Rounded.Error
+                                        QuizletBatchItemStatus.SKIPPED_DUPLICATE -> Icons.Rounded.ContentCopy
                                     }
                                     val tint = when (res.status) {
                                         QuizletBatchItemStatus.SUCCESS -> MaterialTheme.colorScheme.primary
@@ -412,7 +446,7 @@ fun ImportScreen(
                 }
 
                 if (quizletMode == QuizletMode.BULK && quizletBulkState.drafts.isNotEmpty()) {
-                    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                    RushModernCard(modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Text(
                                 "Validated Sets (${quizletBulkState.drafts.size})",
@@ -427,13 +461,15 @@ fun ImportScreen(
                                 FilterChip(
                                     selected = quizletBulkState.destinationMainDeckId == null,
                                     onClick = { onSetQuizletBulkDestination(null) },
-                                    label = { Text("Top-Level (Separate Decks)") }
+                                    label = { Text("Top-Level (Separate Decks)") },
+                                    colors = subChipColors
                                 )
                                 majorDecks.forEach { d ->
                                     FilterChip(
                                         selected = quizletBulkState.destinationMainDeckId == d.deck.id,
                                         onClick = { onSetQuizletBulkDestination(d.deck.id) },
-                                        label = { Text(d.deck.title) }
+                                        label = { Text(d.deck.title) },
+                                        colors = subChipColors
                                     )
                                 }
                             }
@@ -441,9 +477,8 @@ fun ImportScreen(
                             HorizontalDivider()
 
                             quizletBulkState.drafts.forEach { draft ->
-                                Surface(
-                                    tonalElevation = 1.dp,
-                                    shape = MaterialTheme.shapes.small,
+                                RushGlassSubSurface(
+                                    shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Column(
@@ -514,7 +549,7 @@ fun ImportScreen(
                                 enabled = selectedCount > 0 && !quizletBulkState.isRunning,
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(8.dp))
                                 Text(
                                     if (quizletBulkState.isRunning) "Importing..."
@@ -531,7 +566,7 @@ fun ImportScreen(
                     val failCount = quizletBulkState.results.count { it.status == QuizletBatchItemStatus.FAILED }
                     val dupCount = quizletBulkState.results.count { it.status == QuizletBatchItemStatus.SKIPPED_DUPLICATE }
 
-                    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                    RushModernCard(modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("Import Results", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                             Text(
@@ -547,10 +582,10 @@ fun ImportScreen(
                                     modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
                                 ) {
                                     val icon = when (res.status) {
-                                        QuizletBatchItemStatus.SUCCESS -> Icons.Filled.CheckCircle
-                                        QuizletBatchItemStatus.AUTH_REQUIRED -> Icons.Filled.Language
-                                        QuizletBatchItemStatus.FAILED -> Icons.Filled.Error
-                                        QuizletBatchItemStatus.SKIPPED_DUPLICATE -> Icons.Filled.ContentCopy
+                                        QuizletBatchItemStatus.SUCCESS -> Icons.Rounded.CheckCircle
+                                        QuizletBatchItemStatus.AUTH_REQUIRED -> Icons.Rounded.Language
+                                        QuizletBatchItemStatus.FAILED -> Icons.Rounded.Error
+                                        QuizletBatchItemStatus.SKIPPED_DUPLICATE -> Icons.Rounded.ContentCopy
                                     }
                                     val tint = when (res.status) {
                                         QuizletBatchItemStatus.SUCCESS -> MaterialTheme.colorScheme.primary
@@ -584,7 +619,7 @@ fun ImportScreen(
             }
 
             ImportTab.FILE -> {
-                ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                RushModernCard(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text("Import File", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         Text(
@@ -602,7 +637,7 @@ fun ImportScreen(
                                 Spacer(Modifier.width(8.dp))
                                 Text("Importing...")
                             } else {
-                                Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(8.dp))
                                 Text("Choose File")
                             }
@@ -612,7 +647,7 @@ fun ImportScreen(
             }
 
             ImportTab.TEXT -> {
-                ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                RushModernCard(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text("Bulk Paste", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         OutlinedTextField(
@@ -630,7 +665,7 @@ fun ImportScreen(
                             enabled = pastedText.isNotBlank(),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Icon(Icons.Filled.Preview, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Rounded.Preview, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
                             Text("Preview Cards")
                         }
@@ -640,7 +675,7 @@ fun ImportScreen(
         }
 
         if (bulkParseResult != null && (selectedTab == ImportTab.FILE || selectedTab == ImportTab.TEXT)) {
-            ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+            RushModernCard(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -649,7 +684,7 @@ fun ImportScreen(
                     ) {
                         Text("Preview (${bulkParseResult.previewCards.size} cards)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         IconButton(onClick = onClearBulkPreview) {
-                            Icon(Icons.Filled.Close, contentDescription = "Clear")
+                            Icon(Icons.Rounded.Close, contentDescription = "Clear")
                         }
                     }
 
@@ -667,10 +702,11 @@ fun ImportScreen(
                         )
                     }
                     if (bulkParseResult.duplicateCount > 0) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(checked = skipDuplicates, onCheckedChange = { skipDuplicates = it })
-                            Text("Skip ${bulkParseResult.duplicateCount} duplicate(s)", style = MaterialTheme.typography.bodySmall)
-                        }
+                        Text(
+                            "${bulkParseResult.duplicateCount} likely duplicate(s). Review each match below and choose which duplicates to keep.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.tertiary
+                        )
                     }
 
                     Row(
@@ -684,7 +720,8 @@ fun ImportScreen(
                                     sepOverride = opt
                                     onParseBulkText(pastedText, formatOverride, opt, frontCol, backCol, null, hasHeader)
                                 },
-                                label = { Text(opt.label) }
+                                label = { Text(opt.label) },
+                                colors = subChipColors
                             )
                         }
                     }
@@ -697,7 +734,7 @@ fun ImportScreen(
                                 onParseBulkText(pastedText, formatOverride, sepOverride, frontCol, backCol, null, it)
                             }
                         )
-                        Text("First row is header", style = MaterialTheme.typography.bodySmall)
+                        Text("First row is header", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
                     }
 
                     if (bulkParseResult.columnCount >= 2) {
@@ -732,13 +769,15 @@ fun ImportScreen(
                         FilterChip(
                             selected = targetDeckId == null,
                             onClick = { targetDeckId = null },
-                            label = { Text("+ New Deck") }
+                            label = { Text("+ New Deck") },
+                            colors = subChipColors
                         )
                         allDecks.forEach { d ->
                             FilterChip(
                                 selected = targetDeckId == d.deck.id,
                                 onClick = { targetDeckId = d.deck.id },
-                                label = { Text(d.deck.title) }
+                                label = { Text(d.deck.title) },
+                                colors = subChipColors
                             )
                         }
                     }
@@ -759,13 +798,15 @@ fun ImportScreen(
                                 FilterChip(
                                     selected = selectedCatId == null,
                                     onClick = { selectedCatId = null },
-                                    label = { Text("No Category") }
+                                    label = { Text("No Category") },
+                                    colors = subChipColors
                                 )
                                 categories.forEach { c ->
                                     FilterChip(
                                         selected = selectedCatId == c.id,
                                         onClick = { selectedCatId = c.id },
-                                        label = { Text(c.name) }
+                                        label = { Text(c.name) },
+                                        colors = subChipColors
                                     )
                                 }
                             }
@@ -797,6 +838,37 @@ fun ImportScreen(
                         )
                     }
 
+                    bulkParseResult.previewCards.filter { it.isDuplicate }.forEach { row ->
+                        val match = row.duplicateMatch
+                        RushModernCard(modifier = Modifier.fillMaxWidth()) {
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.padding(10.dp)
+                            ) {
+                                Text("Possible duplicate • ${match?.similarityPercent ?: 80}% similar", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("Import", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                        Text(row.front, style = MaterialTheme.typography.bodySmall, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                                        Text(row.back, style = MaterialTheme.typography.bodySmall, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("Existing / earlier card", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.tertiary)
+                                        Text(match?.matchedFront ?: "—", style = MaterialTheme.typography.bodySmall, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                                        Text(match?.matchedBack ?: "—", style = MaterialTheme.typography.bodySmall, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Checkbox(
+                                        checked = row.keepDuplicate,
+                                        onCheckedChange = { onToggleBulkDuplicate(row.rowNumber, it) }
+                                    )
+                                    Text("Keep this duplicate and import it", style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                        }
+                    }
+
                     Button(
                         onClick = {
                             onConfirmBulkImport(targetDeckId, newDeckTitle, selectedCatId, skipDuplicates)
@@ -804,7 +876,8 @@ fun ImportScreen(
                         enabled = bulkParseResult.previewCards.isNotEmpty() && !isImporting,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("Import ${if (skipDuplicates) bulkParseResult.previewCards.count { !it.isDuplicate } else bulkParseResult.previewCards.size} Cards")
+                        val importCount = bulkParseResult.previewCards.count { !it.isDuplicate || it.keepDuplicate }
+                        Text("Import $importCount Cards")
                     }
                 }
             }
@@ -814,9 +887,19 @@ fun ImportScreen(
     pendingApkgImport?.let { pending ->
         var includeProgress by remember(pending.uri) { mutableStateOf(true) }
         var duplicateStrategy by remember(pending.uri) { mutableStateOf(ApkgDuplicateStrategy.KEEP_EXISTING) }
+        var includeCategorization by remember(pending.uri) { mutableStateOf(true) }
+        val hasCatMetadata = pending.preview?.hasCategorizationMetadata == true
         AlertDialog(
             onDismissRequest = onCancelApkgImport,
-            title = { Text("APKG Import Options") },
+            title = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    RushApkgIconBadge(size = 30.dp)
+                    Text("APKG Import Options")
+                }
+            },
             text = {
                 Column(
                     modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -836,11 +919,46 @@ fun ImportScreen(
                         )
                     } else {
                         pending.preview?.let { preview ->
+                            val notesLabel = if (preview.noteCount > 0) " • ${preview.noteCount} note(s)" else ""
                             Text(
-                                "${preview.totalCards} card(s) in ${preview.deckCount} deck(s) • ${preview.duplicateCount} duplicate(s) found",
+                                "${preview.totalCards} card(s) in ${preview.deckCount} deck(s)$notesLabel • ${preview.duplicateCount} duplicate(s) found",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = if (preview.duplicateCount > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                            if (preview.duplicates.isNotEmpty()) {
+                                Text(
+                                    "Review each match. Unchecked duplicates are skipped; checked duplicates import as separate cards.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.tertiary
+                                )
+                                preview.duplicates.forEach { duplicate ->
+                                    RushModernCard(modifier = Modifier.fillMaxWidth()) {
+                                        Column(
+                                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                            modifier = Modifier.padding(10.dp)
+                                        ) {
+                                            Text("Possible duplicate • ${duplicate.similarityPercent}% similar", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text("Import", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                                    Text(duplicate.front, style = MaterialTheme.typography.bodySmall, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                                                    Text(duplicate.back, style = MaterialTheme.typography.bodySmall, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                                                }
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text("Existing / earlier card", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.tertiary)
+                                                    Text(duplicate.matchedFront, style = MaterialTheme.typography.bodySmall, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                                                    Text(duplicate.matchedBack, style = MaterialTheme.typography.bodySmall, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                                                }
+                                            }
+                                            val keep = duplicate.key in pending.keepDuplicateKeys
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Checkbox(checked = keep, onCheckedChange = { onToggleApkgDuplicate(duplicate.key, it) })
+                                                Text("Keep and import this duplicate separately", style = MaterialTheme.typography.bodySmall)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
 
@@ -875,6 +993,49 @@ fun ImportScreen(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                        }
+                    }
+
+                    if (hasCatMetadata) {
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                        Text(
+                            "RUSH Categorization",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Row(
+                            verticalAlignment = Alignment.Top,
+                            modifier = Modifier.fillMaxWidth().clickable { includeCategorization = true }
+                        ) {
+                            RadioButton(
+                                selected = includeCategorization,
+                                onClick = { includeCategorization = true }
+                            )
+                            Column {
+                                Text("Include Categorization", fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    "Applies bundled RUSH deck and card categories using case-insensitive matching without altering unrelated categories.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Row(
+                            verticalAlignment = Alignment.Top,
+                            modifier = Modifier.fillMaxWidth().clickable { includeCategorization = false }
+                        ) {
+                            RadioButton(
+                                selected = !includeCategorization,
+                                onClick = { includeCategorization = false }
+                            )
+                            Column {
+                                Text("Skip Categorization", fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    "Imports cards and decks without applying bundled RUSH category assignments.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                     }
 
@@ -916,7 +1077,13 @@ fun ImportScreen(
             confirmButton = {
                 Button(
                     enabled = !pending.isScanning,
-                    onClick = { onConfirmApkgImport(includeProgress, duplicateStrategy) }
+                    onClick = {
+                        onConfirmApkgImport(
+                            includeProgress,
+                            duplicateStrategy,
+                            if (hasCatMetadata) includeCategorization else true
+                        )
+                    }
                 ) {
                     Text("Import")
                 }
@@ -929,10 +1096,68 @@ fun ImportScreen(
         )
     }
 
+    if (importDuplicateReview.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = onCancelDuplicateImportReview,
+            title = { Text("Review Possible Duplicates (${importDuplicateReview.size})") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text("Each card matched at least 80% on both question and answer. Choose which flagged cards to keep.")
+                    importDuplicateReview.forEach { duplicate ->
+                        RushModernCard(modifier = Modifier.fillMaxWidth()) {
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.padding(10.dp)
+                            ) {
+                                Text("${duplicate.similarityPercent}% similar", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("Import", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                        Text(duplicate.importedFront, style = MaterialTheme.typography.bodySmall, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                                        Text(duplicate.importedBack, style = MaterialTheme.typography.bodySmall, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("Matching card", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.tertiary)
+                                        Text(duplicate.matchedFront, style = MaterialTheme.typography.bodySmall, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                                        Text(duplicate.matchedBack, style = MaterialTheme.typography.bodySmall, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Checkbox(
+                                        checked = duplicate.keep,
+                                        onCheckedChange = { onSetImportDuplicateKeep(duplicate.id, it) }
+                                    )
+                                    Text("Keep and import this duplicate", style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = onConfirmDuplicateImportReview) { Text("Continue Import") }
+            },
+            dismissButton = {
+                TextButton(onClick = onCancelDuplicateImportReview) { Text("Cancel") }
+            }
+        )
+    }
+
     apkgImportSummary?.let { summary ->
         AlertDialog(
             onDismissRequest = onDismissApkgSummary,
-            title = { Text("APKG Import Complete") },
+            title = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    RushApkgIconBadge(size = 28.dp)
+                    Text("APKG Import Complete")
+                }
+            },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Decks added: ${summary.decksAdded}")
@@ -945,6 +1170,12 @@ fun ImportScreen(
                     }
                     if (summary.reviewsImported > 0) {
                         Text("Reviews imported: ${summary.reviewsImported}")
+                    }
+                    if (summary.categoriesRestored > 0) {
+                        Text("Categories restored: ${summary.categoriesRestored}")
+                    }
+                    if (summary.notesRestored > 0) {
+                        Text("Deck notes restored: ${summary.notesRestored}")
                     }
                     summary.progressNote?.let { note ->
                         Text(

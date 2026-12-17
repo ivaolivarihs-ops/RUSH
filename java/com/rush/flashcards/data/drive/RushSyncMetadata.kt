@@ -6,6 +6,9 @@ import com.rush.flashcards.data.local.entity.CardEntity
 import com.rush.flashcards.data.local.entity.CardImageEntity
 import com.rush.flashcards.data.local.entity.CategoryEntity
 import com.rush.flashcards.data.local.entity.DeckEntity
+import com.rush.flashcards.data.local.entity.DeckNoteEntity
+import com.rush.flashcards.data.local.entity.DiagnosticAssessmentEntity
+import com.rush.flashcards.data.local.entity.DiagnosticQuestionResultEntity
 import com.rush.flashcards.data.local.entity.ReviewHistoryEntity
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -22,7 +25,10 @@ data class RushSyncPayload(
     val cardImages: List<CardImageEntity> = emptyList(),
     val reviewHistory: List<ReviewHistoryEntity> = emptyList(),
     val settings: List<AppSettingsEntity> = emptyList(),
-    val activityLogs: List<ActivityLogEntity> = emptyList()
+    val activityLogs: List<ActivityLogEntity> = emptyList(),
+    val diagnosticAssessments: List<DiagnosticAssessmentEntity> = emptyList(),
+    val diagnosticQuestionResults: List<DiagnosticQuestionResultEntity> = emptyList(),
+    val deckNotes: List<DeckNoteEntity> = emptyList()
 )
 
 @Serializable

@@ -18,9 +18,12 @@ import com.rush.flashcards.data.local.entity.*
         CardImageEntity::class,
         ReviewHistoryEntity::class,
         AppSettingsEntity::class,
-        ActivityLogEntity::class
+        ActivityLogEntity::class,
+        DiagnosticAssessmentEntity::class,
+        DiagnosticQuestionResultEntity::class,
+        DeckNoteEntity::class
     ],
-    version = 9,
+    version = 11,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
@@ -32,6 +35,8 @@ abstract class RushDatabase : RoomDatabase() {
     abstract fun reviewHistoryDao(): ReviewHistoryDao
     abstract fun settingsDao(): SettingsDao
     abstract fun activityLogDao(): ActivityLogDao
+    abstract fun diagnosticDao(): DiagnosticDao
+    abstract fun noteDao(): NoteDao
 
     companion object {
         @Volatile
@@ -104,6 +109,116 @@ abstract class RushDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Ensure categories.parentCategoryId exists even on older DBs migrated through v8->v9
+                val hasParentCategoryId = db.query("PRAGMA table_info(categories)").use { cursor ->
+                    val nameIdx = cursor.getColumnIndex("name")
+                    var found = false
+                    while (cursor.moveToNext()) {
+                        if (nameIdx >= 0 && cursor.getString(nameIdx) == "parentCategoryId") {
+                            found = true
+                            break
+                        }
+                    }
+                    found
+                }
+                if (!hasParentCategoryId) {
+                    db.execSQL("ALTER TABLE categories ADD COLUMN parentCategoryId TEXT")
+                }
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_categories_parentCategoryId ON categories(parentCategoryId)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS diagnostic_assessments (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        startedAt INTEGER NOT NULL,
+                        completedAt INTEGER,
+                        status TEXT NOT NULL,
+                        currentQuestionIndex INTEGER NOT NULL,
+                        totalQuestions INTEGER NOT NULL,
+                        correctCount INTEGER NOT NULL,
+                        incorrectCount INTEGER NOT NULL,
+                        unansweredCount INTEGER NOT NULL,
+                        accuracyPercent INTEGER NOT NULL,
+                        difficultCount INTEGER NOT NULL,
+                        moderateCount INTEGER NOT NULL,
+                        neverTakenCount INTEGER NOT NULL,
+                        discoveredCategorizedCount INTEGER NOT NULL,
+                        discoveredUncategorizedCount INTEGER NOT NULL,
+                        totalDurationMs INTEGER NOT NULL,
+                        updatedAt INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_diagnostic_assessments_status ON diagnostic_assessments(status)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_diagnostic_assessments_completedAt ON diagnostic_assessments(completedAt)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_diagnostic_assessments_startedAt ON diagnostic_assessments(startedAt)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS diagnostic_question_results (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        assessmentId TEXT NOT NULL,
+                        orderIndex INTEGER NOT NULL,
+                        cardId TEXT NOT NULL,
+                        sourceDeckId TEXT NOT NULL,
+                        sourceDeckTitleSnapshot TEXT NOT NULL,
+                        questionTextSnapshot TEXT NOT NULL,
+                        choicesJsonSnapshot TEXT NOT NULL,
+                        correctAnswerSnapshot TEXT NOT NULL,
+                        rationaleSnapshot TEXT NOT NULL,
+                        selectedAnswer TEXT,
+                        isCorrect INTEGER NOT NULL,
+                        isUnanswered INTEGER NOT NULL,
+                        responseTimeMs INTEGER NOT NULL,
+                        classificationSnapshot TEXT NOT NULL,
+                        categoryIdSnapshot TEXT,
+                        categoryNameSnapshot TEXT,
+                        wasPreviouslyAttempted INTEGER NOT NULL,
+                        previousDiagnosticAppearances INTEGER NOT NULL,
+                        wasAutoCategorized INTEGER NOT NULL,
+                        needsManualCategorization INTEGER NOT NULL,
+                        questionStartedAt INTEGER,
+                        questionDeadlineAt INTEGER,
+                        answeredAt INTEGER,
+                        FOREIGN KEY(assessmentId) REFERENCES diagnostic_assessments(id) ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_diagnostic_question_results_assessmentId ON diagnostic_question_results(assessmentId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_diagnostic_question_results_cardId ON diagnostic_question_results(cardId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_diagnostic_question_results_sourceDeckId ON diagnostic_question_results(sourceDeckId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_diagnostic_question_results_categoryIdSnapshot ON diagnostic_question_results(categoryIdSnapshot)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_diagnostic_question_results_assessmentId_orderIndex ON diagnostic_question_results(assessmentId, orderIndex)")
+            }
+        }
+
+        val MIGRATION_10_11 = object : Migration(10, 11) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS deck_notes (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        deckId TEXT NOT NULL,
+                        title TEXT NOT NULL,
+                        contentJson TEXT NOT NULL,
+                        plainTextPreview TEXT NOT NULL DEFAULT '',
+                        contentHash TEXT NOT NULL DEFAULT '',
+                        sortOrder INTEGER NOT NULL DEFAULT 0,
+                        createdAt INTEGER NOT NULL,
+                        updatedAt INTEGER NOT NULL,
+                        deletedAt INTEGER,
+                        FOREIGN KEY(deckId) REFERENCES decks(id) ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_deck_notes_deckId ON deck_notes(deckId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_deck_notes_deckId_deletedAt ON deck_notes(deckId, deletedAt)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_deck_notes_contentHash ON deck_notes(contentHash)")
+            }
+        }
+
         fun getInstance(context: Context): RushDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -118,7 +233,9 @@ abstract class RushDatabase : RoomDatabase() {
                         MIGRATION_5_6,
                         MIGRATION_6_7,
                         MIGRATION_7_8,
-                        MIGRATION_8_9
+                        MIGRATION_8_9,
+                        MIGRATION_9_10,
+                        MIGRATION_10_11
                     )
                     .fallbackToDestructiveMigration()
                     .build()

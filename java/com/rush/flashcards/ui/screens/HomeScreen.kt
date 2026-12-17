@@ -1,5 +1,6 @@
 package com.rush.flashcards.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.horizontalScroll
@@ -11,24 +12,32 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import com.rush.flashcards.data.local.dao.DeckWithStats
 import com.rush.flashcards.data.local.entity.DeckEntity
 import com.rush.flashcards.domain.DeckOrganizer
+import com.rush.flashcards.domain.HomeDiagnosticState
 import com.rush.flashcards.ui.components.MainDeckGridTile
+import com.rush.flashcards.ui.components.RushModernCard
 import com.rush.flashcards.ui.components.StudyHeatmap
+import com.rush.flashcards.ui.theme.LocalRushThemeTokens
 import java.time.LocalDate
 
 @Composable
@@ -53,7 +62,9 @@ fun HomeScreen(
     blockedDeckIds: Set<String> = emptySet(),
     onStartMoveDecks: ((Set<String>) -> Unit)? = null,
     onOpenMoveDecksPicker: ((Set<String>) -> Unit)? = null,
-    onDeleteDecksBatch: (List<String>) -> Unit = {}
+    onDeleteDecksBatch: (List<String>) -> Unit = {},
+    diagnosticState: HomeDiagnosticState = HomeDiagnosticState(),
+    onOpenDiagnostic: () -> Unit = {}
 ) {
     var editingDeck by remember { mutableStateOf<DeckWithStats?>(null) }
     var deletingDeck by remember { mutableStateOf<DeckWithStats?>(null) }
@@ -71,11 +82,14 @@ fun HomeScreen(
     var dragOffsetY by remember { mutableFloatStateOf(0f) }
     val gridRows = remember(localOrderedDecks) { localOrderedDecks.chunked(2) }
 
+    val themeTokens = LocalRushThemeTokens.current
+
     Column(modifier = Modifier.fillMaxSize()) {
         if (isDeckSelectionMode) {
             Surface(
                 tonalElevation = 3.dp,
                 color = MaterialTheme.colorScheme.secondaryContainer,
+                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
@@ -87,7 +101,7 @@ fun HomeScreen(
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         IconButton(onClick = { selectedDeckIds = emptySet() }) {
-                            Icon(Icons.Filled.Close, contentDescription = "Cancel Selection")
+                            Icon(Icons.Rounded.Close, contentDescription = "Cancel Selection")
                         }
                         Text(
                             "${selectedDeckIds.size} selected",
@@ -102,10 +116,10 @@ fun HomeScreen(
                             val handler = onStartMoveDecks ?: onOpenMoveDecksPicker
                             if (handler != null) handler(chosen) else showBulkMoveDialog = true
                         }) {
-                            Icon(Icons.Filled.DriveFileMove, contentDescription = "Move Selected")
+                            Icon(Icons.Rounded.DriveFileMove, contentDescription = "Move Selected")
                         }
                         IconButton(onClick = { showBulkDeleteDialog = true }) {
-                            Icon(Icons.Filled.Delete, contentDescription = "Delete Selected", tint = MaterialTheme.colorScheme.error)
+                            Icon(Icons.Rounded.Delete, contentDescription = "Delete Selected", tint = MaterialTheme.colorScheme.error)
                         }
                     }
                 }
@@ -124,9 +138,16 @@ fun HomeScreen(
             )
         }
 
+        item {
+            SmartWeeklyDiagnosticCard(
+                state = diagnosticState,
+                onClick = onOpenDiagnostic
+            )
+        }
+
         if (favoriteDecks.isNotEmpty()) {
             item {
-                ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                RushModernCard(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -134,8 +155,13 @@ fun HomeScreen(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Icon(Icons.Filled.Star, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
-                                Text("Favorites", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                Icon(Icons.Rounded.Star, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                                Text(
+                                    "Favorites",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
                             }
                             TextButton(onClick = onNavigateFavorites) {
                                 Text("View All")
@@ -149,9 +175,18 @@ fun HomeScreen(
                             favoriteDecks.forEach { fav ->
                                 ElevatedSuggestionChip(
                                     onClick = { onOpenDeck(fav.deck.id) },
+                                    colors = SuggestionChipDefaults.elevatedSuggestionChipColors(
+                                        containerColor = if (themeTokens.isGlossy && themeTokens.isDark) {
+                                            Color(0x28FFFFFF)
+                                        } else {
+                                            MaterialTheme.colorScheme.surfaceContainerHigh
+                                        },
+                                        labelColor = MaterialTheme.colorScheme.onSurface,
+                                        iconContentColor = MaterialTheme.colorScheme.primary
+                                    ),
                                     icon = {
                                         Icon(
-                                            if (fav.deck.isMainDeck) Icons.Filled.Folder else Icons.Filled.Star,
+                                            if (fav.deck.isMainDeck) Icons.Rounded.Folder else Icons.Rounded.Star,
                                             contentDescription = null,
                                             modifier = Modifier.size(16.dp)
                                         )
@@ -169,19 +204,36 @@ fun HomeScreen(
         }
 
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                Button(onClick = onNavigateImport, modifier = Modifier.weight(1f)) {
-                    Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+            val actionShape = RoundedCornerShape(14.dp)
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                Button(
+                    onClick = onNavigateImport,
+                    shape = actionShape,
+                    modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                ) {
+                    Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(4.dp))
                     Text("Import")
                 }
-                FilledTonalButton(onClick = onNavigateCreate, modifier = Modifier.weight(1f)) {
-                    Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                FilledTonalButton(
+                    onClick = onNavigateCreate,
+                    shape = actionShape,
+                    modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(4.dp))
                     Text("Create")
                 }
-                OutlinedButton(onClick = onNavigateExport, modifier = Modifier.weight(1f)) {
-                    Icon(Icons.Filled.Upload, contentDescription = null, modifier = Modifier.size(18.dp))
+                OutlinedButton(
+                    onClick = onNavigateExport,
+                    shape = actionShape,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = MaterialTheme.colorScheme.onBackground
+                    ),
+                    modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                ) {
+                    Icon(Icons.Rounded.Upload, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(4.dp))
                     Text("Export")
                 }
@@ -194,15 +246,25 @@ fun HomeScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text("Decks", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(
+                    "Decks",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onBackground
+                )
             }
         }
 
         if (topLevelDecks.isEmpty()) {
             item {
-                Card(modifier = Modifier.fillMaxWidth()) {
+                RushModernCard(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(20.dp)) {
-                        Text("No decks yet", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text(
+                            "No decks yet",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
                     }
                 }
             }
@@ -435,7 +497,7 @@ fun HomeScreen(
                         value = searchQuery,
                         onValueChange = { searchQuery = it },
                         label = { Text("Search destination deck") },
-                        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -519,3 +581,107 @@ fun HomeScreen(
 }
 
 private data class DestinationDeckOption(val id: String, val path: String, val lowerPath: String)
+
+private val DiagnosticDueBorderRed = Color(0xFFE53935)
+
+@Composable
+private fun SmartWeeklyDiagnosticCard(
+    state: HomeDiagnosticState,
+    onClick: () -> Unit
+) {
+    val cardShape = RoundedCornerShape(18.dp)
+    val dueGlowModifier = if (state.highlightRedBorder) {
+        Modifier
+            .fillMaxWidth()
+            .shadow(
+                elevation = 8.dp,
+                shape = cardShape,
+                ambientColor = DiagnosticDueBorderRed,
+                spotColor = DiagnosticDueBorderRed
+            )
+            .border(
+                width = 1.75.dp,
+                color = DiagnosticDueBorderRed,
+                shape = cardShape
+            )
+    } else {
+        Modifier.fillMaxWidth()
+    }
+
+    RushModernCard(
+        shape = cardShape,
+        modifier = dueGlowModifier
+            .clip(cardShape)
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp)
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Assessment,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text(
+                        text = "Smart Weekly Diagnostic Assessment",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+                Text(
+                    text = "Discover your weak areas and track your learning progress.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp)
+                ) {
+                    Text(
+                        text = state.statusBadgeText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = state.actionLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

@@ -6,8 +6,8 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.DragHandle
-import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.rounded.DragHandle
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -42,6 +42,7 @@ fun SelectableDeckRow(
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = containerColor,
+        contentColor = MaterialTheme.colorScheme.onSurface,
         border = BorderStroke(if (isSelected) 1.5.dp else 1.dp, borderColor),
         modifier = modifier
             .fillMaxWidth()
@@ -68,7 +69,7 @@ fun SelectableDeckRow(
                 )
             } else {
                 Icon(
-                    imageVector = Icons.Default.Folder,
+                    imageVector = Icons.Rounded.Folder,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary
                 )
@@ -79,6 +80,7 @@ fun SelectableDeckRow(
                     text = title,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -93,7 +95,7 @@ fun SelectableDeckRow(
 
             if (!isMoveModeActive) {
                 Icon(
-                    imageVector = Icons.Default.DragHandle,
+                    imageVector = Icons.Rounded.DragHandle,
                     contentDescription = "Reorder visually",
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = dragHandleModifier.size(24.dp)
@@ -124,6 +126,7 @@ fun SelectableCardRow(
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = containerColor,
+        contentColor = MaterialTheme.colorScheme.onSurface,
         border = BorderStroke(if (isSelected) 1.5.dp else 1.dp, borderColor),
         modifier = modifier
             .fillMaxWidth()
@@ -154,6 +157,7 @@ fun SelectableCardRow(
             Text(
                 text = frontPreview,
                 style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)

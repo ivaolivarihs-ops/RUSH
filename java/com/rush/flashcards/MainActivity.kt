@@ -2,6 +2,8 @@ package com.rush.flashcards
 
 import android.accounts.AccountManager
 import android.app.Activity
+import android.content.res.Configuration
+import android.graphics.drawable.ColorDrawable
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -9,19 +11,22 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Redo
-import androidx.compose.material.icons.automirrored.filled.Undo
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.automirrored.rounded.Redo
+import androidx.compose.material.icons.automirrored.rounded.Undo
+import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -44,29 +49,61 @@ import java.text.DateFormat
 import java.util.Date
 import com.rush.flashcards.data.local.entity.CardEntity
 import com.rush.flashcards.data.local.entity.CramDifficulty
+import com.rush.flashcards.data.local.entity.StudyCardFilter
 import com.rush.flashcards.data.local.entity.StudyMode
 import com.rush.flashcards.ui.RushViewModel
 import com.rush.flashcards.ui.components.InteractiveMoveBottomBar
 import com.rush.flashcards.ui.components.InteractiveMoveTopBanner
 import com.rush.flashcards.ui.components.QuickJumpDeckSheet
-import com.rush.flashcards.domain.StudyContentType
-import com.rush.flashcards.domain.StudyTypeFilter
-import com.rush.flashcards.domain.StudyTypeOption
+import com.rush.flashcards.ui.components.RushAmbientBackdrop
+import com.rush.flashcards.ui.components.RushBrandIcon
 import com.rush.flashcards.ui.navigation.RushRoutes
-import com.rush.flashcards.ui.screens.StudyTypeSelectionScreen
 import com.rush.flashcards.ui.screens.*
+import com.rush.flashcards.ui.theme.LocalRushThemeTokens
 import com.rush.flashcards.ui.theme.RushTheme
+import com.rush.flashcards.ui.theme.RushThemePreferences
+import com.rush.flashcards.ui.theme.colorSchemeFor
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val savedMode = RushThemePreferences.getSavedThemeMode(this)
+        val systemDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+        val initialTheme = savedMode?.let {
+            RushThemePreferences.resolveThemeForStartup(savedMode = it, systemDark = systemDark)
+        }
+        val initialBackground = if (initialTheme != null) {
+            colorSchemeFor(initialTheme).background
+        } else if (systemDark) {
+            Color(0xFF0E1117)
+        } else {
+            Color(0xFFF6F6F8)
+        }
+        window.setBackgroundDrawable(ColorDrawable(initialBackground.toArgb()))
+        if (initialTheme != null) {
+            WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightStatusBars = !initialTheme.isDark
+        }
         enableEdgeToEdge()
         setContent {
             val vm: RushViewModel = viewModel()
+            val isThemeReady by vm.isThemeReady.collectAsState()
             val themeMode by vm.themeMode.collectAsState()
             val textScale by vm.textScale.collectAsState()
-            RushTheme(themeMode = themeMode, textScale = textScale) { RushAppShell(vm) }
+            if (!isThemeReady) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(initialBackground)
+                )
+            } else {
+                RushTheme(themeMode = themeMode, textScale = textScale) {
+                    RushAmbientBackdrop {
+                        RushAppShell(vm)
+                    }
+                }
+            }
         }
     }
 }
@@ -98,6 +135,7 @@ fun RushAppShell(vm: RushViewModel) {
     val activityLogs by vm.activityLogs.collectAsState()
     val pendingApkgImport by vm.pendingApkgImport.collectAsState()
     val apkgImportSummary by vm.apkgImportSummary.collectAsState()
+    val importDuplicateReview by vm.importDuplicateReview.collectAsState()
     val quizletBulkState by vm.quizletBulkState.collectAsState()
     val heatmapCounts by vm.heatmapCounts.collectAsState()
     val totalReviews by vm.totalReviews.collectAsState()
@@ -121,6 +159,12 @@ fun RushAppShell(vm: RushViewModel) {
     val canUndo by vm.canUndo.collectAsState()
     val canRedo by vm.canRedo.collectAsState()
     val driveStatus by vm.driveBackupStatus.collectAsState()
+    val homeDiagnosticState by vm.homeDiagnosticState.collectAsState()
+    val completedDiagnostics by vm.completedDiagnostics.collectAsState()
+    val diagnosticPoolPreview by vm.diagnosticPoolPreview.collectAsState()
+    val activeDiagnosticSession by vm.activeDiagnosticSession.collectAsState()
+    val diagnosticResultsReport by vm.diagnosticResultsReport.collectAsState()
+    val isLoadingDiagnosticResults by vm.isLoadingDiagnosticResults.collectAsState()
 
     val googleAccountLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -188,17 +232,17 @@ fun RushAppShell(vm: RushViewModel) {
     }
 
     val drawerItems = listOf(
-        Triple(RushRoutes.HOME, "Home", Icons.Filled.Home),
-        Triple(RushRoutes.ALL_DECKS, "Decks", Icons.Filled.Style),
-        Triple(RushRoutes.CATEGORIES, "Categories", Icons.Filled.Folder),
-        Triple(RushRoutes.FAVORITES, "Favorites", Icons.Filled.Star),
-        Triple(RushRoutes.RECENTLY_STUDIED, "Recent Activity", Icons.Filled.History),
-        Triple(RushRoutes.HISTORY, "Stats", Icons.Filled.Insights),
-        Triple(RushRoutes.IMPORT, "Import", Icons.Filled.Download),
-        Triple(RushRoutes.CREATE, "Create", Icons.Filled.AddCircleOutline),
-        Triple(RushRoutes.EXPORT, "Export", Icons.Filled.Upload),
-        Triple(RushRoutes.TRASH, "Trash", Icons.Filled.Delete),
-        Triple(RushRoutes.SETTINGS, "Settings", Icons.Filled.Settings)
+        Triple(RushRoutes.HOME, "Home", Icons.Rounded.Home),
+        Triple(RushRoutes.ALL_DECKS, "Decks", Icons.Rounded.Style),
+        Triple(RushRoutes.CATEGORIES, "Categories", Icons.Rounded.Folder),
+        Triple(RushRoutes.FAVORITES, "Favorites", Icons.Rounded.Star),
+        Triple(RushRoutes.RECENTLY_STUDIED, "Recent Activity", Icons.Rounded.History),
+        Triple(RushRoutes.HISTORY, "Stats", Icons.Rounded.Insights),
+        Triple(RushRoutes.IMPORT, "Import", Icons.Rounded.Download),
+        Triple(RushRoutes.CREATE, "Create", Icons.Rounded.AddCircleOutline),
+        Triple(RushRoutes.EXPORT, "Export", Icons.Rounded.Upload),
+        Triple(RushRoutes.TRASH, "Trash", Icons.Rounded.Delete),
+        Triple(RushRoutes.SETTINGS, "Settings", Icons.Rounded.Settings)
     )
 
     val currentBackStack by navController.currentBackStackEntryAsState()
@@ -222,26 +266,51 @@ fun RushAppShell(vm: RushViewModel) {
         vm.cancelMoveSession()
     }
 
+    val themeTokens = LocalRushThemeTokens.current
+
     ModalNavigationDrawer(
         drawerState = drawerState,
         drawerContent = {
-            ModalDrawerSheet {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(16.dp)) {
-                    Image(
-                        painter = painterResource(id = R.drawable.ic_rush_logo),
-                        contentDescription = "RUSH Logo",
-                        modifier = Modifier.size(40.dp)
-                    )
+            ModalDrawerSheet(
+                drawerContainerColor = themeTokens.drawerContainer,
+                drawerContentColor = MaterialTheme.colorScheme.onSurface
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 18.dp)
+                ) {
+                    RushBrandIcon(size = 44.dp)
                     Spacer(Modifier.width(12.dp))
-                    Text("RUSH", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    Column {
+                        Text(
+                            "RUSH",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            themeTokens.theme.displayName,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
-                HorizontalDivider()
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
                 Spacer(Modifier.height(8.dp))
                 drawerItems.forEach { (route, label, icon) ->
                     NavigationDrawerItem(
                         icon = { Icon(icon, contentDescription = null) },
                         label = { Text(label) },
                         selected = currentRoute == route,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = NavigationDrawerItemDefaults.colors(
+                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer.copy(
+                                alpha = if (themeTokens.isGlossy) 0.72f else 0.90f
+                            ),
+                            selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            selectedTextColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            unselectedTextColor = MaterialTheme.colorScheme.onSurface
+                        ),
                         onClick = {
                             scope.launch { drawerState.close() }
                             navController.navigate(route) { launchSingleTop = true }
@@ -253,19 +322,43 @@ fun RushAppShell(vm: RushViewModel) {
         }
     ) {
         Scaffold(
+            containerColor = Color.Transparent,
+            contentColor = MaterialTheme.colorScheme.onBackground,
             snackbarHost = { SnackbarHost(snackbarHostState) },
             topBar = {
                 Column {
                     TopAppBar(
+                        colors = TopAppBarDefaults.topAppBarColors(
+                            containerColor = themeTokens.topBarContainer,
+                            titleContentColor = MaterialTheme.colorScheme.onBackground,
+                            navigationIconContentColor = MaterialTheme.colorScheme.onBackground,
+                            actionIconContentColor = MaterialTheme.colorScheme.onBackground
+                        ),
                         title = {
-                            Text(
-                                drawerItems.firstOrNull { it.first == currentRoute }?.second
-                                    ?: if (currentRoute == RushRoutes.SEARCH) "Search" else "RUSH"
-                            )
+                            val titleText = drawerItems.firstOrNull { it.first == currentRoute }?.second
+                                ?: when (currentRoute) {
+                                    RushRoutes.SEARCH -> "Search"
+                                    RushRoutes.DECK_NOTES -> "Deck Notes"
+                                    RushRoutes.DIAGNOSTIC_INTRO,
+                                    RushRoutes.DIAGNOSTIC_SESSION -> "Weekly Diagnostic"
+                                    RushRoutes.DIAGNOSTIC_RESULTS -> "Diagnostic Results"
+                                    else -> "RUSH"
+                                }
+                            if (currentRoute == RushRoutes.HOME) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    RushBrandIcon(size = 28.dp)
+                                    Text("RUSH", fontWeight = FontWeight.Bold)
+                                }
+                            } else {
+                                Text(titleText, fontWeight = FontWeight.SemiBold)
+                            }
                         },
                         navigationIcon = {
                             IconButton(onClick = { scope.launch { drawerState.open() } }) {
-                                Icon(Icons.Filled.Menu, contentDescription = "Menu")
+                                Icon(Icons.Rounded.Menu, contentDescription = "Menu")
                             }
                         },
                         actions = {
@@ -274,13 +367,13 @@ fun RushAppShell(vm: RushViewModel) {
                                 onClick = { showSyncStatusDialog = true }
                             )
                             IconButton(onClick = vm::undo, enabled = canUndo) {
-                                Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo")
+                                Icon(Icons.AutoMirrored.Rounded.Undo, contentDescription = "Undo")
                             }
                             IconButton(onClick = vm::redo, enabled = canRedo) {
-                                Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo")
+                                Icon(Icons.AutoMirrored.Rounded.Redo, contentDescription = "Redo")
                             }
                             IconButton(onClick = { navController.navigate(RushRoutes.SEARCH) }) {
-                                Icon(Icons.Filled.Search, contentDescription = "Search")
+                                Icon(Icons.Rounded.Search, contentDescription = "Search")
                             }
                         }
                     )
@@ -336,7 +429,20 @@ fun RushAppShell(vm: RushViewModel) {
                         isMoveModeActive = isMoveModeActive,
                         blockedDeckIds = blockedDeckIdsInMove,
                         onStartMoveDecks = { vm.startMoveDecks(it, initialBrowsingDeckId = null) },
-                        onDeleteDecksBatch = vm::deleteDecksBatch
+                        onDeleteDecksBatch = vm::deleteDecksBatch,
+                        diagnosticState = homeDiagnosticState,
+                        onOpenDiagnostic = {
+                            if (!homeDiagnosticState.isDue &&
+                                !homeDiagnosticState.hasInProgressSession &&
+                                homeDiagnosticState.latestCompletedAssessmentId != null
+                            ) {
+                                navController.navigate(
+                                    RushRoutes.diagnosticResults(homeDiagnosticState.latestCompletedAssessmentId)
+                                ) { launchSingleTop = true }
+                            } else {
+                                navController.navigate(RushRoutes.DIAGNOSTIC_INTRO) { launchSingleTop = true }
+                            }
+                        }
                     )
                 }
                 composable(RushRoutes.ALL_DECKS) {
@@ -347,8 +453,12 @@ fun RushAppShell(vm: RushViewModel) {
                         onCreateDeck = { title, desc, catId -> vm.createDeck(title, desc, catId) },
                         onOpenDeck = { navController.navigate(RushRoutes.deckDetail(it)) },
                         onStudyDeck = { id ->
-                            // Main decks and regular decks share the same combined queue; both go through type selection.
-                            navController.navigate(RushRoutes.studyType(id, StudyMode.RECALL))
+                            val item = allDecks.firstOrNull { it.deck.id == id }
+                            if (item?.deck?.isMainDeck == true) {
+                                navController.navigate(RushRoutes.reviewMainDeck(id))
+                            } else {
+                                navController.navigate(RushRoutes.reviewer(id))
+                            }
                         },
                         onToggleFavorite = vm::toggleDeckFavorite,
                         isMoveModeActive = isMoveModeActive,
@@ -379,7 +489,7 @@ fun RushAppShell(vm: RushViewModel) {
                         onRenameCategory = vm::renameCategory,
                         onDeleteCategory = vm::deleteCategory,
                         onOpenDeck = { navController.navigate(RushRoutes.deckDetail(it)) },
-                        onStudyDeck = { navController.navigate(RushRoutes.studyType(it, StudyMode.RECALL)) },
+                        onStudyDeck = { navController.navigate(RushRoutes.reviewer(it)) },
                         onToggleFavorite = vm::toggleDeckFavorite,
                         isMoveModeActive = isMoveModeActive,
                         blockedDeckIds = blockedDeckIdsInMove,
@@ -403,7 +513,7 @@ fun RushAppShell(vm: RushViewModel) {
                         recentDecks = recentDecks,
                         activityLogs = activityLogs,
                         onOpenDeck = { navController.navigate(RushRoutes.deckDetail(it)) },
-                        onStudyDeck = { navController.navigate(RushRoutes.studyType(it, StudyMode.RECALL)) },
+                        onStudyDeck = { navController.navigate(RushRoutes.reviewer(it)) },
                         onToggleFavorite = vm::toggleDeckFavorite,
                         onClearActivity = vm::clearStudyActivity,
                         isMoveModeActive = isMoveModeActive,
@@ -438,6 +548,11 @@ fun RushAppShell(vm: RushViewModel) {
                         bulkParseResult = bulkParseResult,
                         pendingApkgImport = pendingApkgImport,
                         apkgImportSummary = apkgImportSummary,
+                        importDuplicateReview = importDuplicateReview,
+                        onSetImportDuplicateKeep = vm::setImportDuplicateKeep,
+                        onConfirmDuplicateImportReview = vm::confirmDuplicateImportReview,
+                        onCancelDuplicateImportReview = vm::cancelDuplicateImportReview,
+                        onToggleApkgDuplicate = vm::toggleApkgDuplicate,
                         onConfirmApkgImport = vm::confirmApkgImport,
                         onCancelApkgImport = vm::cancelApkgImport,
                         onDismissApkgSummary = vm::dismissApkgSummary,
@@ -469,6 +584,7 @@ fun RushAppShell(vm: RushViewModel) {
                                 navController.navigate(RushRoutes.deckDetail(deckId))
                             }
                         },
+                        onToggleBulkDuplicate = vm::setBulkDuplicateKeep,
                         onClearBulkPreview = vm::clearBulkPreview,
                         onLoadQuizletFolder = vm::loadQuizletFolder,
                         onQuizletFolderWebViewExtracted = vm::onQuizletFolderWebViewExtracted,
@@ -541,7 +657,7 @@ fun RushAppShell(vm: RushViewModel) {
                         results = searchResults,
                         onQueryChange = vm::updateSearchQuery,
                         onOpenDeck = { navController.navigate(RushRoutes.deckDetail(it)) },
-                        onStudyDeck = { navController.navigate(RushRoutes.studyType(it, StudyMode.RECALL)) },
+                        onStudyDeck = { navController.navigate(RushRoutes.reviewer(it)) },
                         onToggleDeckFavorite = vm::toggleDeckFavorite,
                         isMoveModeActive = isMoveModeActive,
                         blockedDeckIds = blockedDeckIdsInMove,
@@ -561,6 +677,7 @@ fun RushAppShell(vm: RushViewModel) {
                     val deckCardsState by vm.activeDeckCards.collectAsState()
                     val scopedCardsState = if (deckCardsState.deckId == deckId) deckCardsState else null
                     val modeStats by remember(deckId) { vm.observeDeckModeStats(deckId) }.collectAsState(initial = com.rush.flashcards.domain.DeckModeStats())
+                    val notesCount by remember(deckId) { vm.observeDeckNoteCount(deckId) }.collectAsState(initial = 0)
                     DeckDetailScreen(
                         deck = deck,
                         subdecks = subdecks,
@@ -579,13 +696,15 @@ fun RushAppShell(vm: RushViewModel) {
                         onNavigateHome = {
                             navController.popBackStack(RushRoutes.HOME, inclusive = false)
                         },
-                        onStudyRecall = { navController.navigate(RushRoutes.studyType(deckId, StudyMode.RECALL)) },
-                        onStudyCram = { filters ->
+                        onStudyRecall = { cardFilter ->
+                            navController.navigate(RushRoutes.reviewMainDeck(deckId, cardFilter))
+                        },
+                        onStudyCram = { filters, cardFilter ->
                             val filterArg = if (filters.isEmpty()) "ALL" else filters.joinToString(",") { it.name }
-                            navController.navigate(RushRoutes.studyType(deckId, StudyMode.CRAM, filterArg))
+                            navController.navigate(RushRoutes.reviewCram(deckId, filterArg, cardFilter))
                         },
                         onOpenSubdeck = { subId -> navController.navigate(RushRoutes.deckDetail(subId)) },
-                        onStudySubdeck = { subId -> navController.navigate(RushRoutes.studyType(subId, StudyMode.RECALL)) },
+                        onStudySubdeck = { subId -> navController.navigate(RushRoutes.reviewMainDeck(subId)) },
                         onCreateSubdeck = { subTitle, subDesc ->
                             vm.createDeck(
                                 title = subTitle,
@@ -621,7 +740,6 @@ fun RushAppShell(vm: RushViewModel) {
                         onReorderSubdecks = vm::reorderDecks,
                         onSwapCardImages = vm::swapCardImages,
                         onBulkSwapCards = vm::swapCardsFrontAndBack,
-                        onBulkSetCardType = vm::classifyCards,
                         onBulkSwapDeckTree = vm::swapDeckTreeFrontAndBack,
                         onMoveDecksBatch = vm::moveDecksToParent,
                         onDeleteDecksBatch = vm::deleteDecksBatch,
@@ -630,44 +748,65 @@ fun RushAppShell(vm: RushViewModel) {
                         blockedDeckIds = blockedDeckIdsInMove,
                         onStartMoveDecks = { vm.startMoveDecks(it, initialBrowsingDeckId = deckId) },
                         onStartMoveCards = { ids, src -> vm.startMoveCards(ids, src, initialBrowsingDeckId = deckId) },
-                        onDeleteCardsBatch = vm::deleteCardsBatch
-                    )
-                }
-                composable(RushRoutes.STUDY_TYPE) { entry ->
-                    val deckId = entry.arguments?.getString("deckId") ?: return@composable
-                    val studyMode = if (entry.arguments?.getString("mode") == StudyMode.CRAM.name) StudyMode.CRAM else StudyMode.RECALL
-                    val filterStr = entry.arguments?.getString("filter") ?: "ALL"
-                    val deck by remember(deckId) { vm.observeDeck(deckId) }.collectAsState(initial = null)
-                    val options by produceState<List<StudyTypeOption>?>(initialValue = null, key1 = deckId, key2 = filterStr) {
-                        value = vm.loadStudyTypeOptions(deckId, StudyTypeFilter.parseCramFilter(filterStr))
-                    }
-                    StudyTypeSelectionScreen(
-                        deckTitle = deck?.title ?: "",
-                        mode = studyMode,
-                        options = options,
-                        onSelect = { selected ->
-                            if (studyMode == StudyMode.CRAM) {
-                                navController.navigate(RushRoutes.reviewCram(deckId, filterStr, selected))
-                            } else {
-                                navController.navigate(RushRoutes.reviewMainDeck(deckId, selected))
+                        onDeleteCardsBatch = vm::deleteCardsBatch,
+                        notesCount = notesCount,
+                        onOpenNotes = {
+                            navController.navigate(RushRoutes.deckNotes(deckId)) {
+                                launchSingleTop = true
                             }
-                        },
-                        onBack = { navController.popBackStack() }
+                        }
                     )
                 }
                 composable(
-                    RushRoutes.REVIEWER,
-                    arguments = listOf(navArgument(RushRoutes.ARG_TYPE) { type = NavType.StringType; defaultValue = StudyContentType.ALL_ROUTE_ARG })
+                    route = RushRoutes.DECK_NOTES,
+                    arguments = listOf(
+                        navArgument("deckId") { type = NavType.StringType }
+                    )
                 ) { entry ->
                     val deckId = entry.arguments?.getString("deckId") ?: return@composable
-                    val typeFilter = StudyContentType.fromRouteArg(entry.arguments?.getString(RushRoutes.ARG_TYPE))
+                    val deck by remember(deckId) { vm.observeDeck(deckId) }.collectAsState(initial = null)
+                    val deckNotes by remember(deckId) { vm.observeDeckNotes(deckId) }.collectAsState(initial = emptyList())
+                    DeckNotesScreen(
+                        deckTitle = deck?.title ?: "Deck",
+                        notes = deckNotes,
+                        noteFileProvider = vm::getNoteAttachmentFile,
+                        onNavigateBack = { navController.popBackStack() },
+                        onCreateBlankNote = { title, onCreated ->
+                            vm.createBlankNote(deckId, title, onCreated)
+                        },
+                        onSaveNote = vm::saveNoteDocument,
+                        onRenameNote = vm::renameNote,
+                        onDeleteNote = vm::deleteNote,
+                        onAddImageFromUri = vm::createImageBlockFromUri,
+                        onPasteBitmapImage = vm::createImageBlockFromBitmap,
+                        onImportDocumentAsNewNote = { uri, onImported ->
+                            vm.importDocumentAsNewNote(deckId, uri, onImported)
+                        },
+                        onExtractDocumentBlocksForUri = vm::extractDocumentBlocksForUri,
+                        onOpenDocumentExternally = vm::openNoteAttachment
+                    )
+                }
+                composable(
+                    route = RushRoutes.REVIEWER,
+                    arguments = listOf(
+                        navArgument("deckId") { type = NavType.StringType },
+                        navArgument("cardType") {
+                            type = NavType.StringType
+                            nullable = true
+                            defaultValue = null
+                        }
+                    )
+                ) { entry ->
+                    val deckId = entry.arguments?.getString("deckId") ?: return@composable
+                    val cardFilter = parseStudyCardFilter(entry.arguments?.getString("cardType"))
                     var refreshTick by remember { mutableIntStateOf(0) }
                     val queueResult by produceState<Pair<List<CardEntity>, Long?>?>(
                         initialValue = null,
                         key1 = deckId,
-                        key2 = refreshTick
+                        key2 = cardFilter,
+                        key3 = refreshTick
                     ) {
-                        value = vm.loadCombinedMainDeckQueueWithNextDue(deckId, typeFilter)
+                        value = vm.loadCombinedMainDeckQueueWithNextDue(deckId, cardFilter)
                     }
                     if (queueResult == null) {
                         Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
@@ -699,18 +838,26 @@ fun RushAppShell(vm: RushViewModel) {
                     }
                 }
                 composable(
-                    RushRoutes.REVIEW_MAIN_DECK,
-                    arguments = listOf(navArgument(RushRoutes.ARG_TYPE) { type = NavType.StringType; defaultValue = StudyContentType.ALL_ROUTE_ARG })
+                    route = RushRoutes.REVIEW_MAIN_DECK,
+                    arguments = listOf(
+                        navArgument("deckId") { type = NavType.StringType },
+                        navArgument("cardType") {
+                            type = NavType.StringType
+                            nullable = true
+                            defaultValue = null
+                        }
+                    )
                 ) { entry ->
                     val mainDeckId = entry.arguments?.getString("deckId") ?: return@composable
-                    val typeFilter = StudyContentType.fromRouteArg(entry.arguments?.getString(RushRoutes.ARG_TYPE))
+                    val cardFilter = parseStudyCardFilter(entry.arguments?.getString("cardType"))
                     var refreshTick by remember { mutableIntStateOf(0) }
                     val queueResult by produceState<Pair<List<CardEntity>, Long?>?>(
                         initialValue = null,
                         key1 = mainDeckId,
-                        key2 = refreshTick
+                        key2 = cardFilter,
+                        key3 = refreshTick
                     ) {
-                        value = vm.loadCombinedMainDeckQueueWithNextDue(mainDeckId, typeFilter)
+                        value = vm.loadCombinedMainDeckQueueWithNextDue(mainDeckId, cardFilter)
                     }
                     if (queueResult == null) {
                         Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
@@ -737,17 +884,25 @@ fun RushAppShell(vm: RushViewModel) {
                             onSelectTimerDuration = vm::setTimerDurationSec,
                             onRecordReview = vm::recordReview,
                             onRecordCramPractice = { c -> vm.recordCramPractice(c.id) },
-                                onFinish = { navController.popBackStack() }
+                            onFinish = { navController.popBackStack() }
                         )
                     }
                 }
                 composable(
-                    RushRoutes.REVIEW_CRAM,
-                    arguments = listOf(navArgument(RushRoutes.ARG_TYPE) { type = NavType.StringType; defaultValue = StudyContentType.ALL_ROUTE_ARG })
+                    route = RushRoutes.REVIEW_CRAM,
+                    arguments = listOf(
+                        navArgument("deckId") { type = NavType.StringType },
+                        navArgument("filter") { type = NavType.StringType },
+                        navArgument("cardType") {
+                            type = NavType.StringType
+                            nullable = true
+                            defaultValue = null
+                        }
+                    )
                 ) { entry ->
                     val deckId = entry.arguments?.getString("deckId") ?: return@composable
-                    val typeFilter = StudyContentType.fromRouteArg(entry.arguments?.getString(RushRoutes.ARG_TYPE))
                     val filterStr = entry.arguments?.getString("filter") ?: "ALL"
+                    val cardFilter = parseStudyCardFilter(entry.arguments?.getString("cardType"))
                     val filterSet = if (filterStr == "ALL") {
                         emptySet()
                     } else {
@@ -755,8 +910,13 @@ fun RushAppShell(vm: RushViewModel) {
                             .mapNotNull { token -> runCatching { CramDifficulty.valueOf(token.trim()) }.getOrNull() }
                             .toSet()
                     }
-                    val queue by produceState<List<CardEntity>?>(initialValue = null, key1 = deckId, key2 = filterStr) {
-                        value = vm.loadCombinedCramQueue(deckId, filterSet, typeFilter)
+                    val queue by produceState<List<CardEntity>?>(
+                        initialValue = null,
+                        key1 = deckId,
+                        key2 = filterStr,
+                        key3 = cardFilter
+                    ) {
+                        value = vm.loadCombinedCramQueue(deckId, filterSet, cardFilter)
                     }
                     if (queue == null) {
                         Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
@@ -784,6 +944,96 @@ fun RushAppShell(vm: RushViewModel) {
                                 onFinish = { navController.popBackStack() }
                         )
                     }
+                }
+                composable(RushRoutes.DIAGNOSTIC_INTRO) {
+                    DiagnosticIntroScreen(
+                        homeState = homeDiagnosticState,
+                        poolPreview = diagnosticPoolPreview,
+                        completedHistory = completedDiagnostics,
+                        isStarting = activeDiagnosticSession.isLoading,
+                        onRefreshPreview = vm::refreshDiagnosticPoolPreview,
+                        onStartOrResume = {
+                            vm.startOrResumeDiagnostic(
+                                onStarted = { assessmentId ->
+                                    navController.navigate(RushRoutes.diagnosticSession(assessmentId)) {
+                                        launchSingleTop = true
+                                    }
+                                }
+                            )
+                        },
+                        onOpenResults = { assessmentId ->
+                            navController.navigate(RushRoutes.diagnosticResults(assessmentId)) {
+                                launchSingleTop = true
+                            }
+                        },
+                        onNavigateBack = { navController.popBackStack() }
+                    )
+                }
+                composable(
+                    route = RushRoutes.DIAGNOSTIC_SESSION,
+                    arguments = listOf(
+                        navArgument("assessmentId") { type = NavType.StringType }
+                    )
+                ) { entry ->
+                    val assessmentId = entry.arguments?.getString("assessmentId") ?: return@composable
+                    val navigateToResults: (String) -> Unit = { completedId ->
+                        navController.navigate(RushRoutes.diagnosticResults(completedId)) {
+                            popUpTo(RushRoutes.DIAGNOSTIC_SESSION) { inclusive = true }
+                            launchSingleTop = true
+                        }
+                    }
+                    DiagnosticAssessmentScreen(
+                        assessmentId = assessmentId,
+                        sessionState = activeDiagnosticSession,
+                        imageFileProvider = vm::getImageFile,
+                        onLoadSession = { id ->
+                            vm.loadDiagnosticSession(id, onCompleted = navigateToResults)
+                        },
+                        onSyncClock = { id ->
+                            vm.syncDiagnosticSessionClock(id, onCompleted = navigateToResults)
+                        },
+                        onSubmitAnswer = { id, qId, choice ->
+                            vm.submitDiagnosticAnswer(id, qId, choice, onCompleted = navigateToResults)
+                        },
+                        onExpireQuestion = { id, qId ->
+                            vm.expireDiagnosticQuestion(id, qId, onCompleted = navigateToResults)
+                        },
+                        onAssessmentCompleted = navigateToResults,
+                        onExitSession = { navController.popBackStack() }
+                    )
+                }
+                composable(
+                    route = RushRoutes.DIAGNOSTIC_RESULTS,
+                    arguments = listOf(
+                        navArgument("assessmentId") {
+                            type = NavType.StringType
+                            nullable = true
+                            defaultValue = null
+                        }
+                    )
+                ) { entry ->
+                    val assessmentId = entry.arguments?.getString("assessmentId")
+                    DiagnosticResultsScreen(
+                        initialAssessmentId = assessmentId,
+                        report = diagnosticResultsReport,
+                        isLoading = isLoadingDiagnosticResults,
+                        categories = categories,
+                        onLoadReport = vm::loadDiagnosticResults,
+                        onAssignCategory = vm::assignCategoryFromDiagnostic,
+                        onOpenDeck = { deckId ->
+                            navController.navigate(RushRoutes.deckDetail(deckId)) {
+                                launchSingleTop = true
+                            }
+                        },
+                        onRetakeOrOpenIntro = {
+                            navController.navigate(RushRoutes.DIAGNOSTIC_INTRO) {
+                                launchSingleTop = true
+                            }
+                        },
+                        onNavigateHome = {
+                            navController.popBackStack(RushRoutes.HOME, inclusive = false)
+                        }
+                    )
                 }
             }
         }
@@ -876,11 +1126,11 @@ private fun SyncStatusTopBarButton(
         label = "sync_angle"
     )
     val (icon, tint) = when (syncState) {
-        SyncState.SAVED -> Icons.Filled.CloudQueue to MaterialTheme.colorScheme.onSurfaceVariant
-        SyncState.SYNCING -> Icons.Filled.Sync to MaterialTheme.colorScheme.primary
-        SyncState.SYNCED -> Icons.Filled.CloudDone to MaterialTheme.colorScheme.primary
-        SyncState.PENDING -> Icons.Filled.CloudOff to MaterialTheme.colorScheme.tertiary
-        SyncState.ERROR -> Icons.Filled.ErrorOutline to MaterialTheme.colorScheme.error
+        SyncState.SAVED -> Icons.Rounded.CloudQueue to MaterialTheme.colorScheme.onSurfaceVariant
+        SyncState.SYNCING -> Icons.Rounded.Sync to MaterialTheme.colorScheme.primary
+        SyncState.SYNCED -> Icons.Rounded.CloudDone to MaterialTheme.colorScheme.primary
+        SyncState.PENDING -> Icons.Rounded.CloudOff to MaterialTheme.colorScheme.tertiary
+        SyncState.ERROR -> Icons.Rounded.ErrorOutline to MaterialTheme.colorScheme.error
     }
     IconButton(onClick = onClick) {
         Icon(
@@ -891,4 +1141,9 @@ private fun SyncStatusTopBarButton(
         )
     }
 
+}
+
+internal fun parseStudyCardFilter(raw: String?): StudyCardFilter? {
+    if (raw.isNullOrBlank()) return null
+    return runCatching { StudyCardFilter.valueOf(raw.trim().uppercase()) }.getOrNull()
 }

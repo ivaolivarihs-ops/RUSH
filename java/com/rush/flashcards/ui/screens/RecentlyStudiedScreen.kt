@@ -6,7 +6,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -14,10 +14,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.draw.clip
 import com.rush.flashcards.data.local.dao.DeckWithStats
 import com.rush.flashcards.data.local.entity.ActivityLogEntity
 import com.rush.flashcards.data.local.entity.ActivityType
 import com.rush.flashcards.ui.components.DeckCard
+import com.rush.flashcards.ui.components.RushGlassSubSurface
+import com.rush.flashcards.ui.components.RushModernCard
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -48,15 +51,19 @@ fun RecentlyStudiedScreen(
                     .padding(horizontal = 16.dp, vertical = 10.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(Icons.Filled.History, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Icon(Icons.Rounded.History, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                     Text(
                         "Recent Activity",
                         style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onBackground
                     )
                 }
-                OutlinedButton(onClick = { showConfirmClear = true }) {
-                    Icon(Icons.Filled.CleaningServices, contentDescription = null, modifier = Modifier.size(16.dp))
+                OutlinedButton(
+                    onClick = { showConfirmClear = true },
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onBackground)
+                ) {
+                    Icon(Icons.Rounded.CleaningServices, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("Clear Activity")
                 }
@@ -93,7 +100,8 @@ fun RecentlyStudiedScreen(
                         Text(
                             "Recently Studied Decks (${recentDecks.size})",
                             style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onBackground
                         )
                     }
                     items(recentDecks, key = { "rd_${it.deck.id}" }) { item ->
@@ -144,23 +152,26 @@ private fun ActivityLogCard(
     onOpenDeck: (() -> Unit)?
 ) {
     val (icon, typeLabel) = when (log.type) {
-        ActivityType.CARD_ADDED -> Icons.Filled.AddBox to "Card Added"
-        ActivityType.CARD_EDITED -> Icons.Filled.Edit to "Card Edited"
-        ActivityType.CARD_DELETED -> Icons.Filled.Delete to "Card Deleted"
-        ActivityType.CARD_MOVED -> Icons.Filled.DriveFileMove to "Card Moved"
-        ActivityType.DECK_CREATED -> Icons.Filled.CreateNewFolder to "Deck Created"
-        ActivityType.SUBDECK_CREATED -> Icons.Filled.FolderCopy to "Subdeck Created"
-        ActivityType.DECK_MOVED -> Icons.Filled.DriveFileMove to "Deck Moved"
-        ActivityType.DECK_RENAMED -> Icons.Filled.DriveFileRenameOutline to "Deck Renamed"
-        ActivityType.IMPORTED -> Icons.Filled.Download to "Imported"
-        ActivityType.APKG_IMPORTED -> Icons.Filled.Archive to "APKG Imported"
-        ActivityType.APKG_EXPORTED -> Icons.Filled.UploadFile to "APKG Exported"
-        ActivityType.BACKUP_SYNCED -> Icons.Filled.CloudDone to "Backup Synced"
+        ActivityType.CARD_ADDED -> Icons.Rounded.AddBox to "Card Added"
+        ActivityType.CARD_EDITED -> Icons.Rounded.Edit to "Card Edited"
+        ActivityType.CARD_DELETED -> Icons.Rounded.Delete to "Card Deleted"
+        ActivityType.CARD_MOVED -> Icons.Rounded.DriveFileMove to "Card Moved"
+        ActivityType.DECK_CREATED -> Icons.Rounded.CreateNewFolder to "Deck Created"
+        ActivityType.SUBDECK_CREATED -> Icons.Rounded.FolderCopy to "Subdeck Created"
+        ActivityType.DECK_MOVED -> Icons.Rounded.DriveFileMove to "Deck Moved"
+        ActivityType.DECK_RENAMED -> Icons.Rounded.DriveFileRenameOutline to "Deck Renamed"
+        ActivityType.IMPORTED -> Icons.Rounded.Download to "Imported"
+        ActivityType.APKG_IMPORTED -> Icons.Rounded.Archive to "APKG Imported"
+        ActivityType.APKG_EXPORTED -> Icons.Rounded.UploadFile to "APKG Exported"
+        ActivityType.BACKUP_SYNCED -> Icons.Rounded.CloudDone to "Backup Synced"
     }
 
-    ElevatedCard(
+    val cardShape = RoundedCornerShape(18.dp)
+    RushModernCard(
+        shape = cardShape,
         modifier = Modifier
             .fillMaxWidth()
+            .clip(cardShape)
             .then(if (onOpenDeck != null) Modifier.clickable(onClick = onOpenDeck) else Modifier)
     ) {
         Row(
@@ -168,16 +179,16 @@ private fun ActivityLogCard(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier.padding(12.dp)
         ) {
-            Surface(
-                color = MaterialTheme.colorScheme.primaryContainer,
-                shape = RoundedCornerShape(8.dp),
+            RushGlassSubSurface(
+                shape = RoundedCornerShape(10.dp),
+                highlighted = true,
                 modifier = Modifier.size(36.dp)
             ) {
-                Box(contentAlignment = Alignment.Center) {
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
                     Icon(
                         imageVector = icon,
                         contentDescription = typeLabel,
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(20.dp)
                     )
                 }
@@ -208,6 +219,7 @@ private fun ActivityLogCard(
                     text = log.itemName,
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )

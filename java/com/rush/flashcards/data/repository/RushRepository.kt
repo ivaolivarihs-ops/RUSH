@@ -6,14 +6,18 @@ import com.rush.flashcards.data.backup.*
 import com.rush.flashcards.data.drive.RushSyncMetadata
 import com.rush.flashcards.data.drive.RushSyncPayload
 import com.rush.flashcards.data.export.ApkgArchiveInspection
+import com.rush.flashcards.data.export.ApkgCategoryDefinition
 import com.rush.flashcards.data.export.ApkgExportSummary
 import com.rush.flashcards.data.export.ApkgPackageManager
 import com.rush.flashcards.data.export.DeckExporter
 import com.rush.flashcards.data.export.DetectedPackageType
 import com.rush.flashcards.data.export.ExportFormat
 import com.rush.flashcards.data.importer.BulkRowPreview
+import com.rush.flashcards.data.importer.ImportDuplicateDetector
 import com.rush.flashcards.data.importer.ImportedStudySet
+import com.rush.flashcards.data.importer.NoteDocumentParser
 import com.rush.flashcards.data.local.CardImageStorage
+import com.rush.flashcards.data.local.NoteAttachmentStorage
 import com.rush.flashcards.data.local.RushDatabase
 import com.rush.flashcards.data.local.dao.CardSearchHit
 import com.rush.flashcards.data.local.dao.DeckWithStats
@@ -55,7 +59,21 @@ enum class ApkgDuplicateStrategy(val label: String, val description: String) {
 data class ApkgDuplicatePreview(
     val totalCards: Int,
     val duplicateCount: Int,
-    val deckCount: Int
+    val deckCount: Int,
+    val duplicates: List<ApkgDuplicateCard> = emptyList(),
+    val hasCategorizationMetadata: Boolean = false,
+    val categorizedDeckCount: Int = 0,
+    val categorizedCardCount: Int = 0,
+    val noteCount: Int = 0
+)
+
+data class ApkgDuplicateCard(
+    val key: String,
+    val front: String,
+    val back: String,
+    val matchedFront: String,
+    val matchedBack: String,
+    val similarityPercent: Int
 )
 
 data class ApkgImportSummary(
@@ -64,10 +82,10 @@ data class ApkgImportSummary(
     val duplicatesSkipped: Int,
     val reviewsImported: Int,
     val progressNote: String? = null,
-    val cardsUpdated: Int = 0
+    val cardsUpdated: Int = 0,
+    val categoriesRestored: Int = 0,
+    val notesImported: Int = 0
 )
-
-private const val UNDO_CHUNK = 500
 
 class RushRepository(
     private val db: RushDatabase,
@@ -76,7 +94,9 @@ class RushRepository(
     private val deckExporter: DeckExporter = DeckExporter(),
     private val imageStorage: CardImageStorage? = null,
     private val cacheDir: File? = null,
-    private val studyHook: StudyEventHook = NoOpStudyEventHook
+    private val studyHook: StudyEventHook = NoOpStudyEventHook,
+    private val noteAttachmentStorage: NoteAttachmentStorage? = null,
+    private val apkgIconBytesProvider: (() -> ByteArray?)? = null
 ) {
     private val categoryDao = db.categoryDao()
     private val deckDao = db.deckDao()
@@ -85,6 +105,8 @@ class RushRepository(
     private val historyDao = db.reviewHistoryDao()
     private val settingsDao = db.settingsDao()
     private val activityLogDao = db.activityLogDao()
+    private val diagnosticDao = db.diagnosticDao()
+    private val noteDao = db.noteDao()
 
     @Volatile
     var onDataMutated: (() -> Unit)? = null
@@ -122,11 +144,39 @@ class RushRepository(
         cardDao.getCardIdsByDeckOnce(deckId)
     }
 
+    suspend fun getCardById(cardId: String): CardEntity? = withContext(Dispatchers.IO) {
+        cardDao.getById(cardId)
+    }
+
+    suspend fun getCardsByIds(cardIds: List<String>): List<CardEntity> = withContext(Dispatchers.IO) {
+        if (cardIds.isEmpty()) return@withContext emptyList()
+        cardIds.distinct().chunked(900).flatMap { cardDao.getByIdsIncludingDeleted(it) }
+    }
+
+    suspend fun getDeckById(deckId: String): DeckEntity? = withContext(Dispatchers.IO) {
+        deckDao.getById(deckId)
+    }
+
+    suspend fun getDecksByIds(deckIds: List<String>): List<DeckEntity> = withContext(Dispatchers.IO) {
+        if (deckIds.isEmpty()) return@withContext emptyList()
+        deckIds.distinct().chunked(900).flatMap { deckDao.getByIds(it) }
+    }
+
+    suspend fun getCategoryById(categoryId: String): CategoryEntity? = withContext(Dispatchers.IO) {
+        categoryDao.getById(categoryId)
+    }
+
     fun observeDeckModeStats(deckId: String): Flow<DeckModeStats> = combine(
         deckDao.observeAllNonDeletedRaw(),
-        cardDao.observeDeckCardAggregates()
-    ) { allDecks, aggregates ->
-        DeckOrganizer.computeDeckModeStatsFromAggregates(deckId, allDecks, aggregates)
+        cardDao.observeDeckCardAggregates(),
+        cardDao.observeLegacyBasicMcqCandidates()
+    ) { allDecks, aggregates, legacyCandidates ->
+        DeckOrganizer.computeDeckModeStatsFromAggregates(
+            rootDeckId = deckId,
+            allDecks = allDecks,
+            aggregates = aggregates,
+            legacyBasicCards = legacyCandidates
+        )
     }
         .flowOn(Dispatchers.Default)
         .distinctUntilChanged()
@@ -234,6 +284,7 @@ class RushRepository(
     fun observeDeletedCategories(): Flow<List<CategoryEntity>> = categoryDao.observeDeleted()
     fun observeDeck(deckId: String): Flow<DeckEntity?> = deckDao.observeById(deckId)
     fun observeAllCards(): Flow<List<CardEntity>> = cardDao.observeAll()
+    suspend fun getAllCardsOnce(): List<CardEntity> = withContext(Dispatchers.IO) { cardDao.getAllOnce() }
     fun observeCards(deckId: String): Flow<List<CardEntity>> = cardDao.observeByDeck(deckId)
     fun observeAllCardImages(): Flow<List<CardImageEntity>> = cardImageDao.observeAll()
     fun observeFavoriteCards(query: String = ""): Flow<List<CardSearchHit>> = cardDao.observeFavoriteHits(query)
@@ -328,11 +379,18 @@ class RushRepository(
     }
 
     suspend fun moveDecksToParent(deckIds: List<String>, newParentDeckId: String?): Int {
+        return moveDecksToParentTracked(deckIds, newParentDeckId)?.beforeDecks?.size ?: 0
+    }
+
+    suspend fun moveDecksToParentTracked(
+        deckIds: List<String>,
+        newParentDeckId: String?
+    ): UndoableAction.UpdateDecks? {
         val distinctIds = deckIds.distinct()
-        if (distinctIds.isEmpty()) return 0
+        if (distinctIds.isEmpty()) return null
         val allDecks = deckDao.getAllOnce()
         val byId = allDecks.associateBy { it.id }
-        if (newParentDeckId != null && !byId.containsKey(newParentDeckId)) return 0
+        if (newParentDeckId != null && !byId.containsKey(newParentDeckId)) return null
         val childrenByParent = allDecks.groupBy { it.parentDeckId }
         val validIds = distinctIds.filter { id ->
             val deck = byId[id] ?: return@filter false
@@ -342,47 +400,87 @@ class RushRepository(
             val descendants = DeckOrganizer.collectDescendantDeckIdsIndexed(id, childrenByParent)
             newParentDeckId !in descendants
         }
-        if (validIds.isEmpty()) return 0
+        if (validIds.isEmpty()) return null
+        val beforeDecks = validIds.mapNotNull { byId[it] }
         val now = System.currentTimeMillis()
         db.withTransaction {
             validIds.forEach { id ->
                 deckDao.setParentDeck(id, newParentDeckId, now)
             }
         }
+        val afterDecks = beforeDecks.map { it.copy(parentDeckId = newParentDeckId, updatedAt = now) }
         notifyMutated()
-        return validIds.size
+        return UndoableAction.UpdateDecks(
+            description = if (beforeDecks.size == 1) "Move deck" else "Move ${beforeDecks.size} decks",
+            beforeDecks = beforeDecks,
+            afterDecks = afterDecks
+        )
     }
 
     suspend fun softDeleteDecks(deckIds: List<String>): Long {
+        val tracked = softDeleteDecksTracked(deckIds)
+        return tracked?.afterDecks?.firstOrNull()?.deletedAt ?: System.currentTimeMillis()
+    }
+
+    suspend fun softDeleteDecksTracked(deckIds: List<String>): UndoableAction.SoftDeleteDecksBatch? {
         val distinctIds = deckIds.distinct()
+        if (distinctIds.isEmpty()) return null
         val now = System.currentTimeMillis()
-        if (distinctIds.isEmpty()) return now
-        db.withTransaction {
+        val action = db.withTransaction {
             val allDecks = deckDao.getAllOnce()
             val allScopeIds = LinkedHashSet<String>()
             distinctIds.forEach { rootId ->
                 allScopeIds.addAll(DeckOrganizer.collectDescendantDeckIds(rootId, allDecks))
             }
-            allScopeIds.forEach { id ->
+            if (allScopeIds.isEmpty()) return@withTransaction null
+            val scopeList = allScopeIds.toList()
+            val beforeDecks = scopeList.chunked(900).flatMap { deckDao.getByIds(it) }
+            if (beforeDecks.isEmpty()) return@withTransaction null
+            val beforeCards = scopeList.chunked(900).flatMap { cardDao.getByDeckIdsOnce(it) }
+            scopeList.forEach { id ->
                 deckDao.setDeletedAt(id, now)
                 cardDao.setDeletedAtForDeck(id, now)
+                noteDao.setDeletedAtForDeck(id, now)
             }
+            val afterDecks = beforeDecks.map { it.copy(deletedAt = now) }
+            val afterCards = beforeCards.map { it.copy(deletedAt = now) }
+            UndoableAction.SoftDeleteDecksBatch(
+                beforeDecks = beforeDecks,
+                afterDecks = afterDecks,
+                beforeCards = beforeCards,
+                afterCards = afterCards
+            )
         }
-        notifyMutated()
-        return now
+        if (action != null) notifyMutated()
+        return action
     }
 
     suspend fun softDeleteCardsBatch(cardIds: List<String>): Long {
+        val tracked = softDeleteCardsBatchTracked(cardIds)
+        return tracked?.afterCards?.firstOrNull()?.deletedAt ?: System.currentTimeMillis()
+    }
+
+    suspend fun softDeleteCardsBatchTracked(cardIds: List<String>): UndoableAction.SoftDeleteCardsBatch? {
         val distinctIds = cardIds.distinct()
+        if (distinctIds.isEmpty()) return null
         val now = System.currentTimeMillis()
-        if (distinctIds.isEmpty()) return now
-        db.withTransaction {
-            distinctIds.chunked(500).forEach { chunk ->
+        val action = db.withTransaction {
+            val beforeCards = distinctIds.chunked(900)
+                .flatMap { cardDao.getByIdsIncludingDeleted(it) }
+                .filter { it.deletedAt == null }
+            if (beforeCards.isEmpty()) return@withTransaction null
+            val targetIds = beforeCards.map { it.id }
+            targetIds.chunked(500).forEach { chunk ->
                 cardDao.softDeleteCards(chunk, now)
             }
+            val afterCards = beforeCards.map { it.copy(deletedAt = now) }
+            UndoableAction.SoftDeleteCardsBatch(
+                beforeCards = beforeCards,
+                afterCards = afterCards
+            )
         }
-        notifyMutated()
-        return now
+        if (action != null) notifyMutated()
+        return action
     }
 
     suspend fun saveImportedStudySet(
@@ -391,10 +489,10 @@ class RushRepository(
         categoryId: String? = null,
         parentDeckId: String? = null
     ): DeckEntity {
-        val uniquePairs = studySet.cards.distinctBy { it.front.trim().lowercase() to it.back.trim().lowercase() }
+        val importPairs = studySet.cards
         val downloadedImages = mutableMapOf<Int, String>()
         if (imageStorage != null) {
-            uniquePairs.forEachIndexed { idx, pair ->
+            importPairs.forEachIndexed { idx, pair ->
                 val imgUrl = pair.imageUrl?.takeIf { it.isNotBlank() }
                 if (imgUrl != null) {
                     imageStorage.saveFromUrl(imgUrl)?.let { fileName ->
@@ -420,7 +518,7 @@ class RushRepository(
             deckDao.upsert(deck)
             val cards = mutableListOf<CardEntity>()
             val imageEntities = mutableListOf<CardImageEntity>()
-            uniquePairs.forEachIndexed { idx, pair ->
+            importPairs.forEachIndexed { idx, pair ->
                 val cardId = UUID.randomUUID().toString()
                 val detectedType = CardTypeDetector.detect(
                     front = pair.front,
@@ -462,6 +560,14 @@ class RushRepository(
             deck
         }
         notifyMutated()
+        if (importPairs.isNotEmpty()) {
+            logActivity(
+                type = ActivityType.IMPORTED,
+                itemName = saved.title,
+                deckId = saved.id,
+                details = "${if (studySet.sourceUrl != null) "Quizlet" else "Study set"} import • ${importPairs.size} cards"
+            )
+        }
         return saved
     }
 
@@ -471,10 +577,11 @@ class RushRepository(
         newDeckTitle: String,
         categoryId: String?,
         parentDeckId: String? = null,
-        skipDuplicates: Boolean
+        skipDuplicates: Boolean,
+        sourceLabel: String = "Text/file"
     ): Pair<DeckEntity, Int> {
-        val filtered = if (skipDuplicates) rows.filterNot { it.isDuplicate } else rows
-        return db.withTransaction {
+        val filtered = rows.filter { !skipDuplicates || !it.isDuplicate || it.keepDuplicate }
+        val saved = db.withTransaction {
             val now = System.currentTimeMillis()
             val deck = if (targetDeckId != null) {
                 deckDao.getById(targetDeckId) ?: createDeck(
@@ -523,68 +630,84 @@ class RushRepository(
             }
             deck to entities.size
         }
+        if (saved.second > 0) {
+            logActivity(
+                type = ActivityType.IMPORTED,
+                itemName = saved.first.title,
+                deckId = saved.first.id,
+                details = "$sourceLabel import • ${saved.second} cards"
+            )
+        }
+        return saved
     }
 
     suspend fun previewApkgDuplicates(inputStream: InputStream): ApkgDuplicatePreview {
         val dir = cacheDir ?: error("Cache directory unavailable")
-        val importedDecks = apkgManager.importFromApkg(
+        val packageResult = apkgManager.importApkgPackage(
             inputStream = inputStream,
             imageStorage = null,
             cacheDir = dir,
-            includeProgress = false
+            includeProgress = false,
+            noteAttachmentStorage = null
         )
+        val importedDecks = packageResult.decks
         if (importedDecks.isEmpty()) return ApkgDuplicatePreview(0, 0, 0)
 
-        val existingDecks = deckDao.getAllOnce()
         var totalCards = 0
-        var duplicateCount = 0
+        val duplicateRows = mutableListOf<ApkgDuplicateCard>()
+        val existingCards = cardDao.getAllOnce()
+        val duplicateIndex = ImportDuplicateDetector.index(existingCards.map { it.front to it.back })
 
         importedDecks.forEach { impDeck ->
-            val segments = impDeck.pathSegments.ifEmpty {
-                listOfNotNull(impDeck.mainDeckTitle, impDeck.title)
-            }
-            var currentParentId: String? = null
-            var matchedLeaf: DeckEntity? = null
-            segments.forEachIndexed { segIdx, segTitle ->
-                val match = existingDecks.firstOrNull {
-                    it.parentDeckId == currentParentId && it.title.equals(segTitle, ignoreCase = true)
-                }
-                if (match == null) {
-                    currentParentId = null
-                    matchedLeaf = null
-                    return@forEachIndexed
-                }
-                currentParentId = match.id
-                if (segIdx == segments.lastIndex) matchedLeaf = match
-            }
             totalCards += impDeck.cards.size
-            val leaf = matchedLeaf ?: return@forEach
-            val existingKeys = cardDao.getByDeckOnce(leaf.id)
-                .map { it.front.trim().lowercase() to it.back.trim().lowercase() }
-                .toMutableSet()
-            impDeck.cards.forEach { c ->
-                val key = c.front.trim().lowercase() to c.back.trim().lowercase()
-                if (!existingKeys.add(key)) {
-                    duplicateCount++
+            impDeck.cards.forEachIndexed { idx, c ->
+                val match = duplicateIndex.findMatch(c.front, c.back)
+                if (match != null) {
+                    duplicateRows.add(
+                        ApkgDuplicateCard(
+                            key = "${impDeck.fullPathName}#$idx",
+                            front = c.front,
+                            back = c.back,
+                            matchedFront = match.matchedFront,
+                            matchedBack = match.matchedBack,
+                            similarityPercent = match.similarityPercent
+                        )
+                    )
                 }
+                duplicateIndex.add(c.front, c.back)
             }
         }
         return ApkgDuplicatePreview(
             totalCards = totalCards,
-            duplicateCount = duplicateCount,
-            deckCount = importedDecks.size
+            duplicateCount = duplicateRows.size,
+            deckCount = importedDecks.size,
+            duplicates = duplicateRows,
+            hasCategorizationMetadata = packageResult.categoryMetadata.hasCategorization,
+            categorizedDeckCount = packageResult.categoryMetadata.deckCategories.size,
+            categorizedCardCount = packageResult.categoryMetadata.cardCategories.size,
+            noteCount = packageResult.notes.size
         )
     }
 
     suspend fun importApkg(
         inputStream: InputStream,
         includeProgress: Boolean = true,
-        duplicateStrategy: ApkgDuplicateStrategy = ApkgDuplicateStrategy.KEEP_EXISTING
+        duplicateStrategy: ApkgDuplicateStrategy = ApkgDuplicateStrategy.KEEP_EXISTING,
+        duplicateReviewKeys: Set<String>? = null,
+        keepDuplicateKeys: Set<String> = emptySet(),
+        includeCategorization: Boolean = true
     ): ApkgImportSummary {
         val dir = cacheDir ?: error("Cache directory unavailable")
-        val importedDecks = apkgManager.importFromApkg(inputStream, imageStorage, dir, includeProgress = includeProgress)
+        val packageResult = apkgManager.importApkgPackage(
+            inputStream = inputStream,
+            imageStorage = imageStorage,
+            cacheDir = dir,
+            includeProgress = includeProgress,
+            noteAttachmentStorage = noteAttachmentStorage
+        )
+        val importedDecks = packageResult.decks
         if (importedDecks.isEmpty()) {
-            return ApkgImportSummary(0, 0, 0, 0, null, 0)
+            return ApkgImportSummary(0, 0, 0, 0, null, 0, 0, 0)
         }
 
         var totalDecks = 0
@@ -592,6 +715,8 @@ class RushRepository(
         var cardsUpdated = 0
         var duplicatesSkipped = 0
         var reviewsImported = 0
+        var categoriesRestored = 0
+        var notesImported = 0
         var firstDeckId: String? = null
         var firstDeckTitle = "Anki Package"
 
@@ -600,28 +725,55 @@ class RushRepository(
             val existingDecks = deckDao.getAllOnce().toMutableList()
             val existingCategories = categoryDao.getAllOnce().toMutableList()
             val createdByPath = mutableMapOf<String, DeckEntity>()
+            val categoryDefByLowerName = packageResult.categoryMetadata.categories
+                .associateBy { it.name.trim().lowercase() }
 
-            importedDecks.forEach { impDeck ->
-                val resolvedCategoryId: String? = impDeck.categoryName
+            fun resolveOrCreateCategoryId(rawName: String?): String? {
+                if (!includeCategorization) return null
+                val cleanName = rawName
                     ?.trim()
                     ?.takeIf { it.isNotBlank() && !it.equals("Uncategorized", ignoreCase = true) }
-                    ?.let { catName ->
-                        val existingCat = existingCategories.firstOrNull { it.name.equals(catName, ignoreCase = true) }
-                        if (existingCat != null) {
-                            existingCat.id
-                        } else {
-                            val createdCat = CategoryEntity(
-                                id = UUID.randomUUID().toString(),
-                                name = catName,
-                                sortOrder = existingCategories.size,
-                                createdAt = now,
-                                updatedAt = now
-                            )
-                            categoryDao.upsert(createdCat)
-                            existingCategories.add(createdCat)
-                            createdCat.id
-                        }
-                    }
+                    ?: return null
+                val existingCat = existingCategories.firstOrNull { it.name.equals(cleanName, ignoreCase = true) }
+                if (existingCat != null) return existingCat.id
+
+                val def = categoryDefByLowerName[cleanName.lowercase()]
+                val parentId = def?.parentName?.let { pName ->
+                    if (!pName.equals(cleanName, ignoreCase = true)) resolveOrCreateCategoryId(pName) else null
+                }
+                val createdCat = CategoryEntity(
+                    id = UUID.randomUUID().toString(),
+                    name = cleanName,
+                    parentCategoryId = parentId,
+                    description = def?.description.orEmpty(),
+                    colorHex = def?.colorHex?.takeIf { it.isNotBlank() } ?: "#7C4DFF",
+                    sortOrder = existingCategories.size,
+                    createdAt = now,
+                    updatedAt = now
+                )
+                categoryDao.upsert(createdCat)
+                existingCategories.add(createdCat)
+                categoriesRestored++
+                return createdCat.id
+            }
+
+            if (includeCategorization) {
+                packageResult.categoryMetadata.categories.forEach { def ->
+                    resolveOrCreateCategoryId(def.name)
+                }
+            }
+
+            val cardCategoryByKey = packageResult.categoryMetadata.cardCategories
+                .associate { entry ->
+                    Triple(
+                        entry.deckPath.trim(),
+                        entry.front.trim().lowercase(),
+                        entry.back.trim().lowercase()
+                    ) to entry.categoryName
+                }
+
+            importedDecks.forEach { impDeck ->
+                val resolvedCategoryId = resolveOrCreateCategoryId(impDeck.categoryName)
 
                 val segments = impDeck.pathSegments.ifEmpty {
                     listOfNotNull(impDeck.mainDeckTitle, impDeck.title)
@@ -641,7 +793,7 @@ class RushRepository(
                             it.parentDeckId == currentParentId && it.title.equals(segTitle, ignoreCase = true)
                         }
                         if (matchingExisting != null) {
-                            val updatedLeaf = if (isLeaf && matchingExisting.categoryId == null && resolvedCategoryId != null) {
+                            val updatedLeaf = if (includeCategorization && isLeaf && matchingExisting.categoryId == null && resolvedCategoryId != null) {
                                 matchingExisting.copy(categoryId = resolvedCategoryId, updatedAt = now).also {
                                     deckDao.upsert(it)
                                 }
@@ -656,7 +808,7 @@ class RushRepository(
                                 id = UUID.randomUUID().toString(),
                                 title = segTitle,
                                 description = if (isLeaf) "Imported from Anki (.apkg)" else "Imported Anki Deck",
-                                categoryId = if (isLeaf) resolvedCategoryId else null,
+                                categoryId = if (includeCategorization && isLeaf) resolvedCategoryId else null,
                                 parentDeckId = currentParentId,
                                 isMainDeck = !isLeaf,
                                 sourceType = DeckSourceType.LOCAL,
@@ -688,12 +840,27 @@ class RushRepository(
                 val historyEntities = mutableListOf<ReviewHistoryEntity>()
 
                 impDeck.cards.forEachIndexed { idx, c ->
+                    val reviewKey = "${impDeck.fullPathName}#$idx"
+                    if (duplicateReviewKeys?.contains(reviewKey) == true && reviewKey !in keepDuplicateKeys) {
+                        duplicatesSkipped++
+                        return@forEachIndexed
+                    }
                     val key = c.front.trim().lowercase() to c.back.trim().lowercase()
+                    val cardCatId = if (includeCategorization) {
+                        val cardCatName = cardCategoryByKey[Triple(impDeck.fullPathName.trim(), key.first, key.second)]
+                        resolveOrCreateCategoryId(cardCatName)
+                    } else null
                     val existingCard = existingCardsByKey[key]
 
                     if (existingCard != null) {
-                        when (duplicateStrategy) {
+                        val effectiveDuplicateStrategy = if (reviewKey in keepDuplicateKeys) {
+                            ApkgDuplicateStrategy.IMPORT_SEPARATE
+                        } else duplicateStrategy
+                        when (effectiveDuplicateStrategy) {
                             ApkgDuplicateStrategy.KEEP_EXISTING -> {
+                                if (includeCategorization && existingCard.categoryId == null && cardCatId != null) {
+                                    cardDao.setCategory(existingCard.id, cardCatId, now)
+                                }
                                 duplicatesSkipped++
                                 return@forEachIndexed
                             }
@@ -716,6 +883,7 @@ class RushRepository(
                                 val updatedCard = existingCard.copy(
                                     front = c.front,
                                     back = c.back,
+                                    categoryId = existingCard.categoryId ?: cardCatId,
                                     cardType = detectedImport.cardType,
                                     typeMetadataJson = detectedImport.metadataJson,
                                     cramDifficulty = if (shouldUpdateProgress) c.cramDifficulty else existingCard.cramDifficulty,
@@ -807,6 +975,7 @@ class RushRepository(
                         deckId = deck.id,
                         front = c.front,
                         back = c.back,
+                        categoryId = cardCatId,
                         cardType = detectedNew.cardType,
                         typeMetadataJson = detectedNew.metadataJson,
                         cramDifficulty = if (includeProgress) c.cramDifficulty else CramDifficulty.NONE,
@@ -883,13 +1052,58 @@ class RushRepository(
                     historyEntities.chunked(500).forEach { historyDao.upsertAll(it) }
                 }
             }
+
+            if (packageResult.notes.isNotEmpty()) {
+                val existingHashesByDeck = mutableMapOf<String, MutableSet<String>>()
+                val existingCountByDeck = mutableMapOf<String, Int>()
+                val notesToInsert = mutableListOf<DeckNoteEntity>()
+
+                packageResult.notes.forEach { impNote ->
+                    val targetDeck = createdByPath[impNote.deckPath]
+                        ?: existingDecks.firstOrNull { it.title.equals(impNote.deckPath.substringAfterLast("::").trim(), ignoreCase = true) }
+                        ?: return@forEach
+
+                    val hashSet = existingHashesByDeck.getOrPut(targetDeck.id) {
+                        val currentNotes = noteDao.getByDeckOnce(targetDeck.id)
+                        existingCountByDeck[targetDeck.id] = currentNotes.size
+                        currentNotes.map { n ->
+                            n.contentHash.ifBlank { NoteRichCodec.computeContentHash(n.title, NoteRichCodec.decode(n.contentJson)) }
+                        }.toMutableSet()
+                    }
+
+                    val doc = NoteRichCodec.decode(impNote.contentJson)
+                    val cleanTitle = impNote.title.trim().ifBlank { "Untitled Note" }
+                    val computedHash = impNote.contentHash.ifBlank { NoteRichCodec.computeContentHash(cleanTitle, doc) }
+                    if (hashSet.add(computedHash)) {
+                        val nextOrder = existingCountByDeck[targetDeck.id] ?: 0
+                        existingCountByDeck[targetDeck.id] = nextOrder + 1
+                        notesToInsert.add(
+                            DeckNoteEntity(
+                                id = UUID.randomUUID().toString(),
+                                deckId = targetDeck.id,
+                                title = cleanTitle,
+                                contentJson = NoteRichCodec.encode(doc),
+                                plainTextPreview = NoteRichCodec.buildPlainTextPreview(doc),
+                                contentHash = computedHash,
+                                sortOrder = nextOrder,
+                                createdAt = impNote.createdAt.takeIf { it > 0L } ?: now,
+                                updatedAt = impNote.updatedAt.takeIf { it > 0L } ?: now
+                            )
+                        )
+                        notesImported++
+                    }
+                }
+                if (notesToInsert.isNotEmpty()) {
+                    notesToInsert.chunked(200).forEach { noteDao.upsertAll(it) }
+                }
+            }
         }
         val modeLabel = if (includeProgress) "with progress" else "without progress"
         logActivity(
             type = ActivityType.APKG_IMPORTED,
             itemName = firstDeckTitle,
             deckId = firstDeckId,
-            details = "$totalCards added, $cardsUpdated updated ($modeLabel)"
+            details = "APKG import • $totalCards cards imported • $duplicatesSkipped duplicates skipped • $cardsUpdated updated ($modeLabel)"
         )
         notifyMutated()
         val note = if (includeProgress && reviewsImported == 0 && (totalCards > 0 || cardsUpdated > 0)) {
@@ -903,7 +1117,9 @@ class RushRepository(
             duplicatesSkipped = duplicatesSkipped,
             reviewsImported = reviewsImported,
             progressNote = note,
-            cardsUpdated = cardsUpdated
+            cardsUpdated = cardsUpdated,
+            categoriesRestored = categoriesRestored,
+            notesImported = notesImported
         )
     }
 
@@ -939,6 +1155,7 @@ class RushRepository(
             scopeIds.forEach { id ->
                 deckDao.setDeletedAt(id, now)
                 cardDao.setDeletedAtForDeck(id, now)
+                noteDao.setDeletedAtForDeck(id, now)
             }
         }
         notifyMutated()
@@ -955,6 +1172,7 @@ class RushRepository(
                 val id = queue.removeFirst()
                 deckDao.setDeletedAt(id, null)
                 cardDao.setDeletedAtForDeck(id, null)
+                noteDao.setDeletedAtForDeck(id, null)
                 deckDao.setDeletedAtForParent(id, null)
                 deckDao.getSubdecksOnce(id).forEach { child ->
                     if (visited.add(child.id)) queue.add(child.id)
@@ -967,12 +1185,14 @@ class RushRepository(
         deckDao.deleteById(deckId)
         val referenced = cardImageDao.getAllOnce().map { it.fileName }.toSet()
         imageStorage?.cleanupUnreferenced(referenced)
+        cleanupUnreferencedNoteAttachments()
         notifyMutated()
     }
 
     suspend fun emptyTrash(): EmptyTrashResult {
         val result = db.withTransaction {
             val cardsRemoved = cardDao.permanentlyDeleteAllTrashed()
+            noteDao.permanentlyDeleteAllTrashed()
             val decksRemoved = deckDao.permanentlyDeleteAllTrashed()
             val categoriesRemoved = categoryDao.permanentlyDeleteAllTrashed()
             EmptyTrashResult(
@@ -983,6 +1203,7 @@ class RushRepository(
         }
         val referenced = cardImageDao.getAllOnce().map { it.fileName }.toSet()
         imageStorage?.cleanupUnreferenced(referenced)
+        cleanupUnreferencedNoteAttachments()
         notifyMutated()
         return result
     }
@@ -1040,7 +1261,7 @@ class RushRepository(
         explicitCardType: CardType? = null,
         manualOverride: Boolean? = null,
         mcqMetadata: McqMetadata? = null
-    ) {
+    ): CardEntity {
         val now = System.currentTimeMillis()
         val trimmedFront = newFront.trim()
         val trimmedBack = newBack.trim()
@@ -1089,13 +1310,17 @@ class RushRepository(
                 updatedAt = now
             )
         }
-        cardDao.upsert(updated)
+        db.withTransaction {
+            cardDao.insertIgnore(listOf(updated))
+            cardDao.updateAll(listOf(updated))
+        }
         logActivity(ActivityType.CARD_EDITED, updated.front, deckId = newDeckId)
         notifyMutated()
+        return updated
     }
 
     suspend fun duplicateCard(card: CardEntity): CardEntity {
-        return db.withTransaction {
+        val created = db.withTransaction {
             val now = System.currentTimeMillis()
             val count = cardDao.getByDeckOnce(card.deckId).size
             val newId = UUID.randomUUID().toString()
@@ -1127,6 +1352,8 @@ class RushRepository(
             }
             copy
         }
+        notifyMutated()
+        return created
     }
 
     suspend fun attachImageToCard(cardId: String, side: CardSide, uri: Uri): CardImageEntity {
@@ -1147,10 +1374,6 @@ class RushRepository(
 
     suspend fun removeCardImage(image: CardImageEntity) {
         cardImageDao.deleteById(image.id)
-        val stillReferenced = cardImageDao.getAllOnce().any { it.fileName == image.fileName }
-        if (!stillReferenced) {
-            imageStorage?.deleteFile(image.fileName)
-        }
         notifyMutated()
     }
 
@@ -1163,29 +1386,45 @@ class RushRepository(
         notifyMutated()
     }
     suspend fun moveCardsToDeck(cardIds: List<String>, targetDeckId: String) {
+        moveCardsToDeckTracked(cardIds, targetDeckId)
+    }
+
+    suspend fun moveCardsToDeckTracked(
+        cardIds: List<String>,
+        targetDeckId: String
+    ): UndoableAction.MoveCards? {
         val distinctIds = cardIds.distinct()
-        if (distinctIds.isEmpty() || targetDeckId.isBlank()) return
-        val targetDeck = deckDao.getById(targetDeckId) ?: return
-        if (targetDeck.deletedAt != null) return
+        if (distinctIds.isEmpty() || targetDeckId.isBlank()) return null
+        val targetDeck = deckDao.getById(targetDeckId) ?: return null
+        if (targetDeck.deletedAt != null) return null
         val now = System.currentTimeMillis()
-        db.withTransaction {
-            distinctIds.chunked(500).forEach { chunk ->
+        val action = db.withTransaction {
+            val beforeCards = distinctIds.chunked(900)
+                .flatMap { cardDao.getByIdsIncludingDeleted(it) }
+                .filter { it.deletedAt == null && it.deckId != targetDeckId }
+            if (beforeCards.isEmpty()) return@withTransaction null
+            val movingIds = beforeCards.map { it.id }
+            val beforeHistory = movingIds.chunked(900)
+                .flatMap { historyDao.getByCardIdsIncludingDeleted(it) }
+            movingIds.chunked(500).forEach { chunk ->
                 cardDao.moveCardsToDeck(chunk, targetDeckId, now)
                 historyDao.moveCardsToDeck(chunk, targetDeckId)
             }
+            val afterCards = beforeCards.map { it.copy(deckId = targetDeckId, updatedAt = now) }
+            val afterHistory = beforeHistory.map { it.copy(deckId = targetDeckId) }
+            UndoableAction.MoveCards(
+                beforeCards = beforeCards,
+                afterCards = afterCards,
+                beforeHistory = beforeHistory,
+                afterHistory = afterHistory
+            )
         }
-        notifyMutated()
+        if (action != null) notifyMutated()
+        return action
     }
 
     suspend fun softDeleteCards(cardIds: List<String>) {
-        if (cardIds.isEmpty()) return
-        val now = System.currentTimeMillis()
-        db.withTransaction {
-            cardIds.chunked(500).forEach { chunk ->
-                cardDao.softDeleteCards(chunk, now)
-            }
-        }
-        notifyMutated()
+        softDeleteCardsBatchTracked(cardIds)
     }
 
     suspend fun softDeleteCard(cardId: String) {
@@ -1244,299 +1483,326 @@ class RushRepository(
         )
     }
 
-    /**
-     * Reverts [action] atomically. The whole action (including every child of a bulk [UndoableAction.Batch])
-     * runs in ONE database transaction: either all of it is reverted or none of it is.
-     */
-    suspend fun applyUndo(action: UndoableAction): UndoApplyResult = applyUndoRedo(action, isUndo = true)
-
-    /** Re-applies [action] atomically (see [applyUndo]). */
-    suspend fun applyRedo(action: UndoableAction): UndoApplyResult = applyUndoRedo(action, isUndo = false)
-
-    private suspend fun applyUndoRedo(action: UndoableAction, isUndo: Boolean): UndoApplyResult {
-        val result = try {
-            db.withTransaction {
-                if (isUndo) UndoActionApplier.undo(action, undoStore) else UndoActionApplier.redo(action, undoStore)
-            }
-            UndoApplyResult.Applied
-        } catch (e: UndoPreconditionException) {
-            // Thrown inside the transaction, so nothing was written.
-            UndoApplyResult.Failed(e.message ?: "This action can no longer be applied")
-        }
-        if (result is UndoApplyResult.Applied) notifyMutated()
-        return result
-    }
-
-    private val undoStore: UndoStore = object : UndoStore {
-        override suspend fun upsertCard(card: CardEntity) = cardDao.upsert(card)
-        override suspend fun setDeckLastStudied(deckId: String, timestamp: Long?) {
-            if (timestamp == null) deckDao.clearLastStudied(deckId) else deckDao.updateLastStudied(deckId, timestamp)
-        }
-        override suspend fun setHistoryDeletedAt(historyId: String, deletedAt: Long?) =
-            historyDao.setDeletedAt(historyId, deletedAt)
-        override suspend fun setDeckFavorite(deckId: String, favorite: Boolean) = deckDao.setFavorite(deckId, favorite)
-        override suspend fun setCardFavorite(cardId: String, favorite: Boolean) = cardDao.setFavorite(cardId, favorite)
-        override suspend fun restoreDeckTree(deckId: String) = restoreDeck(deckId)
-        override suspend fun softDeleteDeckTree(deckId: String) { softDeleteDeck(deckId) }
-        override suspend fun setCardDeletedAt(cardId: String, deletedAt: Long?) = cardDao.setDeletedAt(cardId, deletedAt)
-
-        override suspend fun loadCards(ids: List<String>): List<CardEntity> =
-            ids.chunked(UNDO_CHUNK).flatMap { cardDao.getByIdsOnce(it) }
-        override suspend fun loadDecks(ids: List<String>): List<DeckEntity> =
-            ids.chunked(UNDO_CHUNK).flatMap { deckDao.getByIds(it) }
-        override suspend fun loadCategories(ids: List<String>): List<CategoryEntity> =
-            ids.chunked(UNDO_CHUNK).flatMap { categoryDao.getByIdsOnce(it) }
-        override suspend fun saveCards(cards: List<CardEntity>) =
-            cards.chunked(UNDO_CHUNK).forEach { cardDao.upsertAll(it) }
-        override suspend fun saveDecks(decks: List<DeckEntity>) =
-            decks.chunked(UNDO_CHUNK).forEach { deckDao.upsertAll(it) }
-        override suspend fun saveCategories(categories: List<CategoryEntity>) =
-            categories.chunked(UNDO_CHUNK).forEach { categoryDao.upsertAll(it) }
-        override suspend fun setHistoryDeck(historyIds: List<String>, deckId: String) =
-            historyDao.setDeckForIds(historyIds, deckId)
-        override suspend fun setImageSide(imageIds: List<String>, side: CardSide) =
-            cardImageDao.setSideForIds(imageIds, side)
-        override suspend fun loadAllDecksIncludingDeleted(): List<DeckEntity> = deckDao.getAllIncludingDeletedOnce()
-    }
-
-    // ------------------------------------------------------------------------------------------------
-    // Undoable variants. Each one runs the EXISTING operation unchanged inside one outer transaction,
-    // reading the affected rows before and after, and returns one exact, reversible UndoableAction
-    // (or null when nothing changed). Callers record that action once, however many rows were touched.
-    // ------------------------------------------------------------------------------------------------
-
-    data class UndoCapture<T>(val result: T, val action: UndoableAction?)
-
-    private class UndoSnapshot(
-        val cards: List<CardEntity>,
-        val decks: List<DeckEntity>,
-        val categories: List<CategoryEntity>,
-        val historyDecks: Map<String, String>,
-        val imageSides: Map<String, CardSide>
-    )
-
-    private suspend fun loadUndoSnapshot(
-        cardIds: List<String>,
-        deckIds: List<String>,
-        categoryIds: List<String>,
-        trackLinks: Boolean
-    ): UndoSnapshot {
-        val cards = cardIds.chunked(UNDO_CHUNK).flatMap { cardDao.getByIdsOnce(it) }
-        val decks = deckIds.chunked(UNDO_CHUNK).flatMap { deckDao.getByIds(it) }
-        val categories = categoryIds.chunked(UNDO_CHUNK).flatMap { categoryDao.getByIdsOnce(it) }
-        val history = if (trackLinks) {
-            cardIds.chunked(UNDO_CHUNK).flatMap { historyDao.getDeckRefsForCardsOnce(it) }.associate { it.id to it.deckId }
-        } else emptyMap()
-        val images = if (trackLinks) {
-            cardIds.chunked(UNDO_CHUNK).flatMap { cardImageDao.getByCardIdsOnce(it) }.associate { it.id to it.side }
-        } else emptyMap()
-        return UndoSnapshot(cards, decks, categories, history, images)
-    }
-
-    private suspend fun <T> captureUndo(
-        description: String,
-        cardIds: Collection<String> = emptyList(),
-        deckIds: Collection<String> = emptyList(),
-        categoryIds: Collection<String> = emptyList(),
-        trackLinks: Boolean = false,
-        block: suspend () -> T
-    ): UndoCapture<T> = db.withTransaction {
-        val cIds = cardIds.distinct()
-        val dIds = deckIds.distinct()
-        val catIds = categoryIds.distinct()
-        val before = loadUndoSnapshot(cIds, dIds, catIds, trackLinks)
-        val result = block()
-        val after = loadUndoSnapshot(cIds, dIds, catIds, trackLinks)
-        UndoCapture(
-            result,
-            UndoChangeBuilder.build(
-                description = description,
-                cardsBefore = before.cards, cardsAfter = after.cards,
-                decksBefore = before.decks, decksAfter = after.decks,
-                categoriesBefore = before.categories, categoriesAfter = after.categories,
-                historyDeckBefore = before.historyDecks, historyDeckAfter = after.historyDecks,
-                imageSideBefore = before.imageSides, imageSideAfter = after.imageSides
-            )
-        )
-    }
-
-    suspend fun moveCardsToDeckUndoable(cardIds: List<String>, targetDeckId: String): UndoableAction? {
-        val ids = cardIds.distinct()
-        if (ids.isEmpty()) return null
-        return captureUndo(
-            description = "Move ${ids.size} flashcard${if (ids.size == 1) "" else "s"}",
-            cardIds = ids,
-            trackLinks = true
-        ) { moveCardsToDeck(ids, targetDeckId) }.action
-    }
-
-    suspend fun moveDecksToParentUndoable(deckIds: List<String>, newParentDeckId: String?): UndoCapture<Int> {
-        val ids = deckIds.distinct()
-        return captureUndo(
-            description = "Move ${ids.size} deck${if (ids.size == 1) "" else "s"}",
-            deckIds = ids
-        ) { moveDecksToParent(ids, newParentDeckId) }
-    }
-
-    suspend fun moveSubdeckUndoable(deckId: String, newParentDeckId: String?): UndoCapture<Boolean> =
-        captureUndo(description = "Move deck", deckIds = listOf(deckId)) { moveSubdeck(deckId, newParentDeckId) }
-
-    /** Soft-deletes the decks (and their subtrees and cards) and returns one exact undo step. */
-    suspend fun softDeleteDecksUndoable(deckIds: List<String>): UndoableAction? {
-        val roots = deckIds.distinct()
-        if (roots.isEmpty()) return null
-        return db.withTransaction {
-            val allDecks = deckDao.getAllOnce()
-            val scope = LinkedHashSet<String>()
-            roots.forEach { scope.addAll(DeckOrganizer.collectDescendantDeckIds(it, allDecks)) }
-            val cardIds = scope.toList().chunked(UNDO_CHUNK)
-                .flatMap { cardDao.getByDeckIdsIncludingDeletedOnce(it) }
-                .map { it.id }
-            captureUndo(
-                description = "Move ${roots.size} deck${if (roots.size == 1) "" else "s"} to Trash",
-                cardIds = cardIds,
-                deckIds = scope.toList()
-            ) { softDeleteDecks(roots) }.action
-        }
-    }
-
-    /** Soft-deletes the cards and returns one exact undo step. */
-    suspend fun softDeleteCardsUndoable(cardIds: List<String>): UndoableAction? {
-        val ids = cardIds.distinct()
-        if (ids.isEmpty()) return null
-        return captureUndo(
-            description = "Move ${ids.size} flashcard${if (ids.size == 1) "" else "s"} to Trash",
-            cardIds = ids
-        ) { softDeleteCardsBatch(ids) }.action
-    }
-
-    suspend fun swapCardsFrontAndBackUndoable(cardIds: List<String>): UndoCapture<Int> {
-        val ids = cardIds.distinct()
-        return captureUndo(
-            description = "Swap front & back of ${ids.size} flashcard${if (ids.size == 1) "" else "s"}",
-            cardIds = ids,
-            trackLinks = true
-        ) { swapCardsFrontAndBack(ids) }
-    }
-
-    suspend fun swapDeckTreeFrontAndBackUndoable(rootDeckId: String): UndoCapture<Int> = db.withTransaction {
-        val ids = getAllCardsInScope(rootDeckId).map { it.id }
-        captureUndo(
-            description = "Swap front & back of ${ids.size} flashcard${if (ids.size == 1) "" else "s"}",
-            cardIds = ids,
-            trackLinks = true
-        ) { swapCardsFrontAndBack(ids) }
-    }
-
-    suspend fun swapCardImagesSideUndoable(cardId: String): UndoableAction? =
-        captureUndo(description = "Swap card images", cardIds = listOf(cardId), trackLinks = true) {
-            swapCardImagesSide(cardId)
-        }.action
-
-    suspend fun updateCardContentUndoable(
-        card: CardEntity,
-        newFront: String,
-        newBack: String,
-        newNotes: String = card.notes,
-        newDeckId: String = card.deckId,
-        resetScheduling: Boolean = false,
-        explicitCardType: CardType? = null,
-        manualOverride: Boolean? = null,
-        mcqMetadata: McqMetadata? = null
-    ): UndoableAction? = captureUndo(
-        description = "Edit flashcard",
-        cardIds = listOf(card.id),
-        trackLinks = true
-    ) {
-        updateCardContent(card, newFront, newBack, newNotes, newDeckId, resetScheduling, explicitCardType, manualOverride, mcqMetadata)
-    }.action
-
-    suspend fun assignDeckCategoryUndoable(deckId: String, categoryId: String?): UndoableAction? =
-        captureUndo(description = "Change deck category", deckIds = listOf(deckId)) {
-            assignDeckCategory(deckId, categoryId)
-        }.action
-
-    suspend fun renameDeckUndoable(deckId: String, newTitle: String): UndoableAction? =
-        captureUndo(description = "Rename deck", deckIds = listOf(deckId)) { renameDeck(deckId, newTitle) }.action
-
-    suspend fun updateDeckOrdersUndoable(orderedDeckIds: List<String>): UndoableAction? =
-        captureUndo(description = "Reorder decks", deckIds = orderedDeckIds) { updateDeckOrders(orderedDeckIds) }.action
-
-    suspend fun renameCategoryUndoable(categoryId: String, newName: String): UndoableAction? =
-        captureUndo(description = "Rename category", categoryIds = listOf(categoryId)) {
-            renameCategory(categoryId, newName)
-        }.action
-
-    /** Soft-deletes a category (clearing it from its decks) as one exact undo step. */
-    suspend fun softDeleteCategoryUndoable(categoryId: String): UndoableAction? = db.withTransaction {
-        val deckIds = deckDao.getAllIncludingDeletedOnce().filter { it.categoryId == categoryId }.map { it.id }
-        captureUndo(
-            description = "Delete category",
-            deckIds = deckIds,
-            categoryIds = listOf(categoryId)
-        ) { softDeleteCategory(categoryId) }.action
-    }
-
-    /**
-     * Manually (re)classifies cards. [target] FLASHCARDS => BASIC (or CLOZE when the front has cloze
-     * syntax), MCQ => MULTIPLE_CHOICE, null => automatic detection (clears the manual override).
-     * Only the type fields change; FSRS state, review history, images and favorites are untouched.
-     */
-    suspend fun classifyCardsUndoable(cardIds: List<String>, target: StudyContentType?): UndoCapture<Int> {
-        val ids = cardIds.distinct()
-        val label = when (target) {
-            StudyContentType.FLASHCARDS -> "Flashcard"
-            StudyContentType.MCQ -> "MCQ"
-            null -> "Auto-detect"
-        }
-        return captureUndo(
-            description = "Set type to $label for ${ids.size} card${if (ids.size == 1) "" else "s"}",
-            cardIds = ids
-        ) { classifyCards(ids, target) }
-    }
-
-    private suspend fun classifyCards(cardIds: List<String>, target: StudyContentType?): Int {
-        var changed = 0
+    suspend fun applyUndo(action: UndoableAction) {
         db.withTransaction {
-            cardIds.distinct().chunked(UNDO_CHUNK).forEach { chunk ->
-                val cards = cardDao.getByIdsOnce(chunk).filter { it.deletedAt == null }
-                val reclassified = cards.map { card ->
-                    card to when (target) {
-                        StudyContentType.MCQ -> CardTypeDetector.classifyManually(card, CardType.MULTIPLE_CHOICE)
-                        StudyContentType.FLASHCARDS -> CardTypeDetector.classifyManually(
-                            card,
-                            if (ClozeParser.hasClozeSyntax(card.front)) CardType.CLOZE else CardType.BASIC
-                        )
-                        null -> {
-                            val detection = CardTypeDetector.detect(
-                                front = card.front,
-                                back = card.back,
-                                notes = card.notes,
-                                existingMetadataJson = card.typeMetadataJson,
-                                isClozeModel = ClozeParser.hasClozeSyntax(card.front),
-                                currentCardType = card.cardType,
-                                manualOverride = false
-                            )
-                            card.copy(
-                                cardType = detection.cardType,
-                                typeMetadataJson = detection.metadataJson,
-                                updatedAt = System.currentTimeMillis()
-                            )
+            when (action) {
+                is UndoableAction.ReviewAction -> {
+                    if (deckDao.getById(action.previousCardState.deckId) != null) {
+                        cardDao.insertIgnore(listOf(action.previousCardState))
+                        cardDao.updateAll(listOf(action.previousCardState))
+                    }
+                    deckDao.updateLastStudied(action.previousCardState.deckId, action.previousDeckLastStudied)
+                    action.parentDeckId?.let { parentId ->
+                        deckDao.updateLastStudied(parentId, action.previousParentDeckLastStudied)
+                    }
+                    historyDao.setDeletedAt(action.historyEntry.id, System.currentTimeMillis())
+                }
+                is UndoableAction.ToggleDeckFavorite -> deckDao.setFavorite(action.deckId, action.previousFavorite)
+                is UndoableAction.ToggleCardFavorite -> cardDao.setFavorite(action.cardId, action.previousFavorite)
+                is UndoableAction.SoftDeleteDeck -> restoreDeck(action.deckId)
+                is UndoableAction.SoftDeleteCard -> cardDao.setDeletedAt(action.cardId, null)
+                is UndoableAction.CreateCard -> {
+                    cardImageDao.deleteByCardId(action.card.id)
+                    cardDao.deleteById(action.card.id)
+                }
+                is UndoableAction.UpdateCards -> {
+                    restoreCardsSnapshot(
+                        targetCards = action.beforeCards,
+                        targetImages = action.beforeImages,
+                        otherCardIds = action.afterCards.map { it.id },
+                        includeImages = action.includeImages
+                    )
+                }
+                is UndoableAction.MoveCards -> {
+                    restoreMovedCardsSnapshot(
+                        targetCards = action.beforeCards,
+                        targetHistory = action.beforeHistory
+                    )
+                }
+                is UndoableAction.CreateDeck -> {
+                    val allDecks = deckDao.getAllOnce()
+                    val scopeIds = DeckOrganizer.collectDescendantDeckIds(action.deck.id, allDecks)
+                    scopeIds.forEach { dId ->
+                        val cIds = cardDao.getByDeckOnce(dId).map { it.id }
+                        if (cIds.isNotEmpty()) {
+                            cardImageDao.deleteByCardIds(cIds)
+                            cardDao.deleteByIds(cIds)
+                        }
+                    }
+                    deckDao.deleteByIds(scopeIds)
+                }
+                is UndoableAction.UpdateDecks -> {
+                    restoreDecksSnapshot(action.beforeDecks)
+                }
+                is UndoableAction.SoftDeleteDecksBatch -> {
+                    restoreSoftDeletedDecksBatch(
+                        targetDecks = action.beforeDecks,
+                        targetCards = action.beforeCards
+                    )
+                }
+                is UndoableAction.SoftDeleteCardsBatch -> {
+                    restoreCardsSnapshot(
+                        targetCards = action.beforeCards,
+                        targetImages = emptyList(),
+                        otherCardIds = emptyList(),
+                        includeImages = false
+                    )
+                }
+                is UndoableAction.CategoryMutation -> {
+                    applyCategoryMutationState(
+                        targetCategory = action.beforeCategory,
+                        removeCategoryId = action.afterCategory?.id,
+                        affectedDecks = action.beforeAffectedDecks
+                    )
+                }
+            }
+        }
+        notifyMutated()
+    }
+
+    suspend fun applyRedo(action: UndoableAction) {
+        db.withTransaction {
+            when (action) {
+                is UndoableAction.ReviewAction -> {
+                    if (deckDao.getById(action.updatedCardState.deckId) != null) {
+                        cardDao.insertIgnore(listOf(action.updatedCardState))
+                        cardDao.updateAll(listOf(action.updatedCardState))
+                    }
+                    deckDao.updateLastStudied(action.updatedCardState.deckId, action.newDeckLastStudied)
+                    action.parentDeckId?.let { parentId ->
+                        deckDao.updateLastStudied(parentId, action.newDeckLastStudied)
+                    }
+                    historyDao.setDeletedAt(action.historyEntry.id, null)
+                }
+                is UndoableAction.ToggleDeckFavorite -> deckDao.setFavorite(action.deckId, !action.previousFavorite)
+                is UndoableAction.ToggleCardFavorite -> cardDao.setFavorite(action.cardId, !action.previousFavorite)
+                is UndoableAction.SoftDeleteDeck -> softDeleteDeck(action.deckId)
+                is UndoableAction.SoftDeleteCard -> cardDao.setDeletedAt(action.cardId, action.deletedAt)
+                is UndoableAction.CreateCard -> {
+                    if (deckDao.getById(action.card.deckId) != null) {
+                        val validCategoryId = action.card.categoryId?.takeIf { categoryDao.getById(it) != null }
+                        val cardToRestore = action.card.copy(categoryId = validCategoryId)
+                        cardDao.insertIgnore(listOf(cardToRestore))
+                        cardDao.updateAll(listOf(cardToRestore))
+                        cardImageDao.deleteByCardId(cardToRestore.id)
+                        if (action.images.isNotEmpty()) {
+                            cardImageDao.insertIgnore(action.images)
+                            cardImageDao.updateAll(action.images)
                         }
                     }
                 }
-                // Only write cards whose type or type metadata actually changes.
-                val updated = reclassified
-                    .filter { (old, new) -> old.cardType != new.cardType || old.typeMetadataJson != new.typeMetadataJson }
-                    .map { it.second }
-                if (updated.isNotEmpty()) {
-                    cardDao.upsertAll(updated)
-                    changed += updated.size
+                is UndoableAction.UpdateCards -> {
+                    restoreCardsSnapshot(
+                        targetCards = action.afterCards,
+                        targetImages = action.afterImages,
+                        otherCardIds = action.beforeCards.map { it.id },
+                        includeImages = action.includeImages
+                    )
+                }
+                is UndoableAction.MoveCards -> {
+                    restoreMovedCardsSnapshot(
+                        targetCards = action.afterCards,
+                        targetHistory = action.afterHistory
+                    )
+                }
+                is UndoableAction.CreateDeck -> {
+                    val validParentId = action.deck.parentDeckId?.takeIf { deckDao.getById(it) != null }
+                    val validCategoryId = action.deck.categoryId?.takeIf { categoryDao.getById(it) != null }
+                    val deckToRestore = action.deck.copy(parentDeckId = validParentId, categoryId = validCategoryId)
+                    deckDao.insertIgnore(listOf(deckToRestore))
+                    deckDao.updateAll(listOf(deckToRestore))
+                }
+                is UndoableAction.UpdateDecks -> {
+                    restoreDecksSnapshot(action.afterDecks)
+                }
+                is UndoableAction.SoftDeleteDecksBatch -> {
+                    restoreSoftDeletedDecksBatch(
+                        targetDecks = action.afterDecks,
+                        targetCards = action.afterCards
+                    )
+                }
+                is UndoableAction.SoftDeleteCardsBatch -> {
+                    restoreCardsSnapshot(
+                        targetCards = action.afterCards,
+                        targetImages = emptyList(),
+                        otherCardIds = emptyList(),
+                        includeImages = false
+                    )
+                }
+                is UndoableAction.CategoryMutation -> {
+                    applyCategoryMutationState(
+                        targetCategory = action.afterCategory,
+                        removeCategoryId = action.beforeCategory?.id,
+                        affectedDecks = action.afterAffectedDecks
+                    )
                 }
             }
         }
-        if (changed > 0) notifyMutated()
-        return changed
+        notifyMutated()
+    }
+
+    private suspend fun restoreCardsSnapshot(
+        targetCards: List<CardEntity>,
+        targetImages: List<CardImageEntity>,
+        otherCardIds: List<String>,
+        includeImages: Boolean
+    ) {
+        if (targetCards.isNotEmpty()) {
+            val validDeckIds = deckDao.getByIds(targetCards.map { it.deckId }.distinct())
+                .map { it.id }
+                .toSet()
+            val existingCategoryIds = targetCards.mapNotNull { it.categoryId }
+                .distinct()
+                .filter { categoryDao.getById(it) != null }
+                .toSet()
+            val sanitizedCards = targetCards
+                .filter { it.deckId in validDeckIds }
+                .map { c ->
+                    if (c.categoryId != null && c.categoryId !in existingCategoryIds) {
+                        c.copy(categoryId = null)
+                    } else {
+                        c
+                    }
+                }
+            if (sanitizedCards.isNotEmpty()) {
+                cardDao.insertIgnore(sanitizedCards)
+                cardDao.updateAll(sanitizedCards)
+            }
+        }
+        if (includeImages) {
+            val allAffectedCardIds = (targetCards.map { it.id } + otherCardIds).distinct()
+            if (allAffectedCardIds.isNotEmpty()) {
+                allAffectedCardIds.chunked(500).forEach { chunk ->
+                    cardImageDao.deleteByCardIds(chunk)
+                }
+                val existingCardIds = allAffectedCardIds.chunked(900)
+                    .flatMap { cardDao.getByIdsIncludingDeleted(it) }
+                    .map { it.id }
+                    .toSet()
+                val validImages = targetImages.filter { it.cardId in existingCardIds }
+                if (validImages.isNotEmpty()) {
+                    cardImageDao.insertIgnore(validImages)
+                    cardImageDao.updateAll(validImages)
+                }
+            }
+        }
+    }
+
+    private suspend fun restoreMovedCardsSnapshot(
+        targetCards: List<CardEntity>,
+        targetHistory: List<ReviewHistoryEntity>
+    ) {
+        if (targetCards.isNotEmpty()) {
+            val validDeckIds = deckDao.getByIds(targetCards.map { it.deckId }.distinct())
+                .map { it.id }
+                .toSet()
+            val existingCategoryIds = targetCards.mapNotNull { it.categoryId }
+                .distinct()
+                .filter { categoryDao.getById(it) != null }
+                .toSet()
+            val sanitizedCards = targetCards
+                .filter { it.deckId in validDeckIds }
+                .map { c ->
+                    if (c.categoryId != null && c.categoryId !in existingCategoryIds) {
+                        c.copy(categoryId = null)
+                    } else {
+                        c
+                    }
+                }
+            if (sanitizedCards.isNotEmpty()) {
+                cardDao.insertIgnore(sanitizedCards)
+                cardDao.updateAll(sanitizedCards)
+            }
+        }
+        if (targetHistory.isNotEmpty()) {
+            val validCardIds = targetHistory.map { it.cardId }
+                .distinct()
+                .chunked(900)
+                .flatMap { cardDao.getByIdsIncludingDeleted(it) }
+                .map { it.id }
+                .toSet()
+            val validHistDeckIds = deckDao.getByIds(targetHistory.map { it.deckId }.distinct())
+                .map { it.id }
+                .toSet()
+            val sanitizedHistory = targetHistory.filter {
+                it.cardId in validCardIds && it.deckId in validHistDeckIds
+            }
+            if (sanitizedHistory.isNotEmpty()) {
+                historyDao.insertIgnore(sanitizedHistory)
+                historyDao.updateAll(sanitizedHistory)
+            }
+        }
+    }
+
+    private suspend fun restoreDecksSnapshot(targetDecks: List<DeckEntity>) {
+        if (targetDecks.isEmpty()) return
+        val batchIds = targetDecks.map { it.id }.toSet()
+        val externalParentIds = targetDecks.mapNotNull { it.parentDeckId }
+            .filter { it !in batchIds }
+            .distinct()
+        val existingExternalParents = if (externalParentIds.isEmpty()) {
+            emptySet()
+        } else {
+            deckDao.getByIds(externalParentIds).map { it.id }.toSet()
+        }
+        val existingCategoryIds = targetDecks.mapNotNull { it.categoryId }
+            .distinct()
+            .filter { categoryDao.getById(it) != null }
+            .toSet()
+        val sanitizedDecks = targetDecks.map { d ->
+            val validParent = when {
+                d.parentDeckId == null -> null
+                d.parentDeckId in batchIds -> d.parentDeckId
+                d.parentDeckId in existingExternalParents -> d.parentDeckId
+                else -> null
+            }
+            val validCat = if (d.categoryId != null && d.categoryId !in existingCategoryIds) {
+                null
+            } else {
+                d.categoryId
+            }
+            d.copy(parentDeckId = validParent, categoryId = validCat)
+        }
+        deckDao.insertIgnore(sanitizedDecks)
+        deckDao.updateAll(sanitizedDecks)
+    }
+
+    private suspend fun restoreSoftDeletedDecksBatch(
+        targetDecks: List<DeckEntity>,
+        targetCards: List<CardEntity>
+    ) {
+        restoreDecksSnapshot(targetDecks)
+        restoreCardsSnapshot(
+            targetCards = targetCards,
+            targetImages = emptyList(),
+            otherCardIds = emptyList(),
+            includeImages = false
+        )
+    }
+
+    private suspend fun applyCategoryMutationState(
+        targetCategory: CategoryEntity?,
+        removeCategoryId: String?,
+        affectedDecks: List<DeckEntity>
+    ) {
+        if (targetCategory != null) {
+            val validParentCat = targetCategory.parentCategoryId?.takeIf { categoryDao.getById(it) != null }
+            val sanitizedCat = targetCategory.copy(parentCategoryId = validParentCat)
+            categoryDao.insertIgnore(listOf(sanitizedCat))
+            categoryDao.updateAll(listOf(sanitizedCat))
+        } else if (removeCategoryId != null) {
+            deckDao.clearCategoryFromDecks(removeCategoryId, System.currentTimeMillis())
+            categoryDao.permanentlyDelete(removeCategoryId)
+        }
+        if (affectedDecks.isNotEmpty()) {
+            val existingDeckIds = deckDao.getByIds(affectedDecks.map { it.id }.distinct())
+                .map { it.id }
+                .toSet()
+            val decksToUpdate = affectedDecks.filter { it.id in existingDeckIds }
+            if (decksToUpdate.isNotEmpty()) {
+                restoreDecksSnapshot(decksToUpdate)
+            }
+        }
     }
 
     suspend fun clearReviewHistory(retainScheduling: Boolean) {
@@ -1584,12 +1850,29 @@ class RushRepository(
     }
 
     suspend fun softDeleteCategory(categoryId: String) {
+        softDeleteCategoryTracked(categoryId)
+    }
+
+    suspend fun softDeleteCategoryTracked(categoryId: String): UndoableAction.CategoryMutation? {
         val now = System.currentTimeMillis()
-        db.withTransaction {
+        val action = db.withTransaction {
+            val beforeCategory = categoryDao.getById(categoryId) ?: return@withTransaction null
+            if (beforeCategory.deletedAt != null) return@withTransaction null
+            val beforeAffectedDecks = deckDao.getAllOnce().filter { it.categoryId == categoryId }
             deckDao.clearCategoryFromDecks(categoryId, now)
             categoryDao.setDeletedAt(categoryId, now)
+            val afterCategory = beforeCategory.copy(deletedAt = now, updatedAt = now)
+            val afterAffectedDecks = beforeAffectedDecks.map { it.copy(categoryId = null, updatedAt = now) }
+            UndoableAction.CategoryMutation(
+                description = "Delete category '${beforeCategory.name}'",
+                beforeCategory = beforeCategory,
+                afterCategory = afterCategory,
+                beforeAffectedDecks = beforeAffectedDecks,
+                afterAffectedDecks = afterAffectedDecks
+            )
         }
-        notifyMutated()
+        if (action != null) notifyMutated()
+        return action
     }
     suspend fun restoreCategory(categoryId: String) {
         categoryDao.setDeletedAt(categoryId, null)
@@ -1662,10 +1945,15 @@ class RushRepository(
             val historyByCard = if (includeProgress && cardIds.isNotEmpty()) {
                 historyDao.getAllOnce().filter { it.cardId in cardIds.toSet() }.groupBy { it.cardId }
             } else emptyMap()
-            val catById = categoryDao.getAllOnce().associate { it.id to it.name }
+            val allCategories = categoryDao.getAllOnce()
+            val catById = allCategories.associate { it.id to it.name }
             val categoryNamesByDeckId = targetDecks.mapNotNull { d ->
                 d.categoryId?.let { cid -> catById[cid]?.let { name -> d.id to name } }
             }.toMap()
+            val cardsCategoryNamesByCardId = cards.mapNotNull { c ->
+                c.categoryId?.let { cid -> catById[cid]?.let { name -> c.id to name } }
+            }.toMap()
+            val scopedNotes = if (targetIds.isEmpty()) emptyList() else noteDao.getByDeckIdsOnce(targetIds)
             val summary = apkgManager.exportToApkg(
                 decks = targetDecks,
                 cardsByDeck = cardsByDeck,
@@ -1675,7 +1963,12 @@ class RushRepository(
                 outputStream = outputStream,
                 includeProgress = includeProgress,
                 historyByCard = historyByCard,
-                categoryNamesByDeckId = categoryNamesByDeckId
+                categoryNamesByDeckId = categoryNamesByDeckId,
+                categoryDefinitions = allCategories,
+                cardsCategoryNamesByCardId = cardsCategoryNamesByCardId,
+                deckNotes = scopedNotes,
+                noteAttachmentStorage = noteAttachmentStorage,
+                apkgIconBytes = apkgIconBytesProvider?.invoke()
             )
             val modeText = if (includeProgress) "with progress" else "without progress"
             logActivity(
@@ -1698,9 +1991,12 @@ class RushRepository(
             cards = cardDao.getAllOnce(),
             cardImages = cardImageDao.getAllOnce(),
             reviewHistory = historyDao.getAllOnce(),
-            settings = settingsDao.getAllOnce()
+            settings = settingsDao.getAllOnce(),
+            diagnosticAssessments = diagnosticDao.getAllAssessmentsOnce(),
+            diagnosticQuestionResults = diagnosticDao.getAllQuestionResultsOnce(),
+            deckNotes = noteDao.getAllOnce()
         )
-        return backupManager.writeArchive(payload, ExportScope.FULL, outputStream, imageStorage)
+        return backupManager.writeArchive(payload, ExportScope.FULL, outputStream, imageStorage, noteAttachmentStorage)
     }
 
     suspend fun exportDecksToApkj(deckIds: Set<String>, outputStream: OutputStream): ApkjManifest {
@@ -1716,13 +2012,14 @@ class RushRepository(
             cards = cards,
             cardImages = cardImageDao.getAllOnce().filter { it.cardId in cardIds },
             reviewHistory = historyDao.getByDeckIdsOnce(idList),
-            settings = emptyList()
+            settings = emptyList(),
+            deckNotes = noteDao.getByDeckIdsOnce(idList)
         )
-        return backupManager.writeArchive(payload, ExportScope.SELECTED_DECKS, outputStream, imageStorage)
+        return backupManager.writeArchive(payload, ExportScope.SELECTED_DECKS, outputStream, imageStorage, noteAttachmentStorage)
     }
 
     fun inspectApkj(inputStream: InputStream): ApkjInspectResult =
-        backupManager.readArchive(inputStream, imageStorage)
+        backupManager.readArchive(inputStream, imageStorage, noteAttachmentStorage)
 
     suspend fun restoreFromPayload(
         payload: ApkjPayload,
@@ -1756,8 +2053,18 @@ class RushRepository(
             val historyToInsert = scoped.reviewHistory.filter { it.deckId in newDeckIds }
             historyToInsert.chunked(500).forEach { historyDao.insertIgnore(it) }
 
+            val notesRestored = mergeNotesInTransaction(scoped.deckNotes)
+
             if (restoreSettings && scoped.settings.isNotEmpty()) {
                 settingsDao.insertIgnore(scoped.settings)
+            }
+
+            if (selectedDeckIds == null && scoped.diagnosticAssessments.isNotEmpty()) {
+                mergeDiagnosticBackupInTransaction(
+                    incomingAssessments = scoped.diagnosticAssessments,
+                    incomingResults = scoped.diagnosticQuestionResults,
+                    incomingSettings = scoped.settings
+                )
             }
 
             ApkjRestoreSummary(
@@ -1765,7 +2072,8 @@ class RushRepository(
                 decksSkippedDuplicate = skippedDecks,
                 cardsAdded = cardsToInsert.size,
                 historyEntriesRestored = historyToInsert.size,
-                categoriesAdded = newCats.size
+                categoriesAdded = newCats.size,
+                notesRestored = notesRestored
             )
         }
     }
@@ -1808,6 +2116,9 @@ class RushRepository(
         val reviewHistory = historyDao.getAllOnce()
         val settings = settingsDao.getAllOnce().filterNot { it.key.startsWith("gdrive_") }
         val activityLogs = activityLogDao.getAllOnce()
+        val diagnosticAssessments = diagnosticDao.getAllAssessmentsOnce()
+        val diagnosticQuestionResults = diagnosticDao.getAllQuestionResultsOnce()
+        val deckNotes = noteDao.getAllOnce()
 
         val payload = RushSyncPayload(
             categories = categories,
@@ -1816,7 +2127,10 @@ class RushRepository(
             cardImages = cardImages,
             reviewHistory = reviewHistory,
             settings = settings,
-            activityLogs = activityLogs
+            activityLogs = activityLogs,
+            diagnosticAssessments = diagnosticAssessments,
+            diagnosticQuestionResults = diagnosticQuestionResults,
+            deckNotes = deckNotes
         )
         val payloadSha = RushSyncMetadata.computePayloadSha256(payload)
         val embeddedMeta = RushSyncMetadata(
@@ -1840,6 +2154,9 @@ class RushRepository(
             val categoryNamesByDeckId = decks.mapNotNull { d ->
                 d.categoryId?.let { cid -> catById[cid]?.let { name -> d.id to name } }
             }.toMap()
+            val cardsCategoryNamesByCardId = cards.mapNotNull { c ->
+                c.categoryId?.let { cid -> catById[cid]?.let { name -> c.id to name } }
+            }.toMap()
             apkgManager.exportToApkg(
                 decks = decks,
                 cardsByDeck = cardsByDeck,
@@ -1850,7 +2167,12 @@ class RushRepository(
                 includeProgress = true,
                 historyByCard = historyByCard,
                 embeddedRushMetaJson = embeddedJson,
-                categoryNamesByDeckId = categoryNamesByDeckId
+                categoryNamesByDeckId = categoryNamesByDeckId,
+                categoryDefinitions = categories,
+                cardsCategoryNamesByCardId = cardsCategoryNamesByCardId,
+                deckNotes = deckNotes,
+                noteAttachmentStorage = noteAttachmentStorage,
+                apkgIconBytes = apkgIconBytesProvider?.invoke()
             )
         }
         val apkgSha = RushSyncMetadata.sha256Hex(tempApkg)
@@ -1911,7 +2233,7 @@ class RushRepository(
         if (rushMetadata != null) {
             imageStorage?.let { storage ->
                 java.io.BufferedInputStream(java.io.FileInputStream(apkgFile), 65_536).use {
-                    apkgManager.extractNamedMediaToStorage(it, storage, dir)
+                    apkgManager.extractNamedMediaToStorage(it, storage, dir, noteAttachmentStorage)
                 }
             }
             return restoreFromRushSyncPayload(rushMetadata.payload, replaceExisting = replaceExisting)
@@ -1924,7 +2246,8 @@ class RushRepository(
                 cardsAdded = summary.cardsAdded,
                 decksSkippedDuplicate = summary.duplicatesSkipped,
                 historyEntriesRestored = summary.reviewsImported,
-                categoriesAdded = 0
+                categoriesAdded = summary.categoriesRestored,
+                notesRestored = summary.notesImported
             )
         }
     }
@@ -1936,6 +2259,7 @@ class RushRepository(
         val summary = db.withTransaction {
             val userSettings = payload.settings.filterNot { it.key.startsWith("gdrive_") }
             if (replaceExisting) {
+                noteDao.deleteAll()
                 historyDao.deleteAll()
                 cardImageDao.deleteAll()
                 cardDao.deleteAll()
@@ -1948,19 +2272,30 @@ class RushRepository(
                 payload.cards.chunked(500).forEach { cardDao.upsertAll(it) }
                 payload.cardImages.chunked(500).forEach { cardImageDao.upsertAll(it) }
                 payload.reviewHistory.chunked(500).forEach { historyDao.upsertAll(it) }
+                payload.deckNotes.chunked(200).forEach { noteDao.upsertAll(it) }
                 if (userSettings.isNotEmpty()) {
                     settingsDao.upsertAll(userSettings)
                 }
                 if (payload.activityLogs.isNotEmpty()) {
                     payload.activityLogs.chunked(500).forEach { activityLogDao.upsertAll(it) }
                 }
+                diagnosticDao.deleteAllQuestionResults()
+                diagnosticDao.deleteAllAssessments()
+                if (payload.diagnosticAssessments.isNotEmpty()) {
+                    payload.diagnosticAssessments.chunked(500).forEach { diagnosticDao.upsertAssessments(it) }
+                }
+                if (payload.diagnosticQuestionResults.isNotEmpty()) {
+                    payload.diagnosticQuestionResults.chunked(500).forEach { diagnosticDao.upsertQuestionResults(it) }
+                }
+                reconcileDiagnosticLastCompletedAtSetting(userSettings)
 
                 ApkjRestoreSummary(
                     decksAdded = payload.decks.size,
                     decksSkippedDuplicate = 0,
                     cardsAdded = payload.cards.size,
                     historyEntriesRestored = payload.reviewHistory.size,
-                    categoriesAdded = payload.categories.size
+                    categoriesAdded = payload.categories.size,
+                    notesRestored = payload.deckNotes.size
                 )
             } else {
                 val existingCats = categoryDao.getAllOnce().map { it.id }.toSet()
@@ -1968,7 +2303,7 @@ class RushRepository(
                 val existingCards = cardDao.getAllOnce().associateBy { it.id }
                 val existingHistoryIds = historyDao.getAllOnce().map { it.id }.toSet()
 
-                val newCats = payload.categories.filter { it.id !in existingCats }
+                val newCats = payload.categories.filter { it.id !in existingCatIds(existingCats) }
                 categoryDao.insertIgnore(payload.categories)
 
                 val decksToInsert = payload.decks.filter { it.id !in existingDecks }
@@ -1992,24 +2327,34 @@ class RushRepository(
                 val newHistory = payload.reviewHistory.filter { it.id !in existingHistoryIds }
                 newHistory.chunked(500).forEach { historyDao.insertIgnore(it) }
 
+                val notesRestored = mergeNotesInTransaction(payload.deckNotes)
+
                 if (userSettings.isNotEmpty()) {
                     settingsDao.insertIgnore(userSettings)
                 }
                 if (payload.activityLogs.isNotEmpty()) {
                     payload.activityLogs.chunked(500).forEach { activityLogDao.insertIgnore(it) }
                 }
+                mergeDiagnosticBackupInTransaction(
+                    incomingAssessments = payload.diagnosticAssessments,
+                    incomingResults = payload.diagnosticQuestionResults,
+                    incomingSettings = userSettings
+                )
 
                 ApkjRestoreSummary(
                     decksAdded = decksToInsert.size,
                     decksSkippedDuplicate = payload.decks.size - decksToInsert.size,
                     cardsAdded = cardsToInsert.size,
                     historyEntriesRestored = newHistory.size,
-                    categoriesAdded = newCats.size
+                    categoriesAdded = newCats.size,
+                    notesRestored = notesRestored
                 )
             }
         }
         return summary
     }
+
+    private fun existingCatIds(ids: Set<String>): Set<String> = ids
 
     suspend fun exportAllToApkjFile(targetFile: File): ApkjManifest {
         val tempFile = File(targetFile.parentFile ?: cacheDir, "${targetFile.name}.tmp")
@@ -2019,10 +2364,13 @@ class RushRepository(
             cards = cardDao.getAllOnce(),
             cardImages = cardImageDao.getAllOnce(),
             reviewHistory = historyDao.getAllOnce(),
-            settings = settingsDao.getAllOnce().filterNot { it.key.startsWith("gdrive_") }
+            settings = settingsDao.getAllOnce().filterNot { it.key.startsWith("gdrive_") },
+            diagnosticAssessments = diagnosticDao.getAllAssessmentsOnce(),
+            diagnosticQuestionResults = diagnosticDao.getAllQuestionResultsOnce(),
+            deckNotes = noteDao.getAllOnce()
         )
         val manifest = FileOutputStream(tempFile).use { fos ->
-            backupManager.writeArchive(payload, ExportScope.FULL, fos, imageStorage)
+            backupManager.writeArchive(payload, ExportScope.FULL, fos, imageStorage, noteAttachmentStorage)
         }
         if (targetFile.exists()) targetFile.delete()
         if (!tempFile.renameTo(targetFile)) {
@@ -2075,13 +2423,15 @@ class RushRepository(
                     updatedAt = now
                 )
             }
-            cardDao.upsertAll(updatedCards)
+            cardDao.insertIgnore(updatedCards)
+            cardDao.updateAll(updatedCards)
             val imgs = cardImageDao.getByCardIdsOnce(cards.map { it.id })
             if (imgs.isNotEmpty()) {
                 val flippedImgs = imgs.map { img ->
                     img.copy(side = if (img.side == CardSide.FRONT) CardSide.BACK else CardSide.FRONT)
                 }
-                cardImageDao.upsertAll(flippedImgs)
+                cardImageDao.insertIgnore(flippedImgs)
+                cardImageDao.updateAll(flippedImgs)
             }
             swappedCount = updatedCards.size
         }
@@ -2101,6 +2451,7 @@ class RushRepository(
         return db.withTransaction {
             val userSettings = payload.settings.filterNot { it.key.startsWith("gdrive_") }
             if (replaceExisting) {
+                noteDao.deleteAll()
                 historyDao.deleteAll()
                 cardImageDao.deleteAll()
                 cardDao.deleteAll()
@@ -2112,16 +2463,27 @@ class RushRepository(
                 payload.cards.chunked(500).forEach { cardDao.upsertAll(it) }
                 payload.cardImages.chunked(500).forEach { cardImageDao.upsertAll(it) }
                 payload.reviewHistory.chunked(500).forEach { historyDao.upsertAll(it) }
+                payload.deckNotes.chunked(200).forEach { noteDao.upsertAll(it) }
                 if (userSettings.isNotEmpty()) {
                     settingsDao.upsertAll(userSettings)
                 }
+                diagnosticDao.deleteAllQuestionResults()
+                diagnosticDao.deleteAllAssessments()
+                if (payload.diagnosticAssessments.isNotEmpty()) {
+                    payload.diagnosticAssessments.chunked(500).forEach { diagnosticDao.upsertAssessments(it) }
+                }
+                if (payload.diagnosticQuestionResults.isNotEmpty()) {
+                    payload.diagnosticQuestionResults.chunked(500).forEach { diagnosticDao.upsertQuestionResults(it) }
+                }
+                reconcileDiagnosticLastCompletedAtSetting(userSettings)
 
                 ApkjRestoreSummary(
                     decksAdded = payload.decks.size,
                     decksSkippedDuplicate = 0,
                     cardsAdded = payload.cards.size,
                     historyEntriesRestored = payload.reviewHistory.size,
-                    categoriesAdded = payload.categories.size
+                    categoriesAdded = payload.categories.size,
+                    notesRestored = payload.deckNotes.size
                 )
             } else {
                 val existingCats = categoryDao.getAllOnce().map { it.id }.toSet()
@@ -2153,19 +2515,582 @@ class RushRepository(
                 val newHistory = payload.reviewHistory.filter { it.id !in existingHistoryIds }
                 newHistory.chunked(500).forEach { historyDao.insertIgnore(it) }
 
+                val notesRestored = mergeNotesInTransaction(payload.deckNotes)
+
                 if (userSettings.isNotEmpty()) {
                     settingsDao.insertIgnore(userSettings)
                 }
+                mergeDiagnosticBackupInTransaction(
+                    incomingAssessments = payload.diagnosticAssessments,
+                    incomingResults = payload.diagnosticQuestionResults,
+                    incomingSettings = userSettings
+                )
 
                 ApkjRestoreSummary(
                     decksAdded = decksToInsert.size,
                     decksSkippedDuplicate = payload.decks.size - decksToInsert.size,
                     cardsAdded = cardsToInsert.size,
                     historyEntriesRestored = newHistory.size,
-                    categoriesAdded = newCats.size
+                    categoriesAdded = newCats.size,
+                    notesRestored = notesRestored
                 )
             }
         }
+    }
+
+    // --- Smart Weekly Diagnostic Assessment ---
+
+    fun observeHomeDiagnosticState(): Flow<HomeDiagnosticState> = combine(
+        diagnosticDao.observeCompletedAssessments(),
+        diagnosticDao.observeInProgressAssessment(),
+        settingsDao.observeAll(),
+        cardDao.observeStatProjections()
+    ) { completed, inProgress, settings, projections ->
+        val inProgressResults = if (inProgress != null) {
+            diagnosticDao.getQuestionResultsForAssessmentOnce(inProgress.id)
+        } else {
+            emptyList()
+        }
+        val persistedLastCompletedAt = settings
+            .firstOrNull { it.key == DiagnosticEngine.SETTINGS_LAST_COMPLETED_KEY }
+            ?.value
+            ?.toLongOrNull()
+        val nowMs = System.currentTimeMillis()
+        val eligibleMcqApprox = projections.count {
+            it.cardType == CardType.MULTIPLE_CHOICE && it.cramDifficulty != CramDifficulty.EASY
+        }
+        DiagnosticEngine.buildHomeDiagnosticState(
+            completedAssessments = completed,
+            inProgressAssessment = inProgress,
+            inProgressResults = inProgressResults,
+            persistedLastCompletedAt = persistedLastCompletedAt,
+            eligibleMcqCount = eligibleMcqApprox,
+            nowMs = nowMs
+        )
+    }.flowOn(Dispatchers.IO)
+
+    fun observeCompletedDiagnostics(): Flow<List<DiagnosticAssessmentEntity>> =
+        diagnosticDao.observeCompletedAssessments()
+
+    fun observeInProgressDiagnostic(): Flow<DiagnosticAssessmentEntity?> =
+        diagnosticDao.observeInProgressAssessment()
+
+    fun observeDiagnosticQuestionResults(assessmentId: String): Flow<List<DiagnosticQuestionResultEntity>> =
+        diagnosticDao.observeQuestionResultsForAssessment(assessmentId)
+
+    suspend fun getDiagnosticPoolPreview(): DiagnosticPoolPreview = withContext(Dispatchers.Default) {
+        val cards = cardDao.getAllOnce()
+        val decks = deckDao.getAllOnce()
+        val categories = categoryDao.getAllOnce()
+        val pastAssessments = diagnosticDao.getCompletedAssessmentsOnce()
+        val pastResults = diagnosticDao.getCompletedQuestionResultsOnce()
+        DiagnosticEngine.buildPoolPreview(
+            cards = cards,
+            decks = decks,
+            categories = categories,
+            pastCompletedAssessments = pastAssessments,
+            pastCompletedResults = pastResults
+        )
+    }
+
+    suspend fun startOrResumeDiagnosticAssessment(
+        nowMs: Long = System.currentTimeMillis()
+    ): Pair<DiagnosticAssessmentEntity, List<DiagnosticQuestionResultEntity>>? = withContext(Dispatchers.IO) {
+        val existing = diagnosticDao.getInProgressAssessmentOnce()
+        if (existing != null) {
+            val existingResults = diagnosticDao.getQuestionResultsForAssessmentOnce(existing.id)
+            if (existingResults.isNotEmpty()) {
+                val synced = DiagnosticEngine.syncSessionClock(existing, existingResults, nowMs)
+                db.withTransaction {
+                    diagnosticDao.upsertAssessment(synced.updatedAssessment)
+                    diagnosticDao.upsertQuestionResults(synced.updatedResults)
+                    if (synced.newlyCompleted) {
+                        persistDiagnosticCompletedTimestamp(synced.updatedAssessment.completedAt ?: nowMs)
+                    }
+                }
+                if (!synced.newlyCompleted) {
+                    return@withContext synced.updatedAssessment to synced.updatedResults
+                }
+            } else {
+                diagnosticDao.upsertAssessment(
+                    existing.copy(status = DiagnosticAssessmentStatus.ABANDONED, updatedAt = nowMs)
+                )
+            }
+        }
+
+        val cards = cardDao.getAllOnce()
+        val decks = deckDao.getAllOnce()
+        val categories = categoryDao.getAllOnce()
+        val pastAssessments = diagnosticDao.getCompletedAssessmentsOnce()
+        val pastResults = diagnosticDao.getCompletedQuestionResultsOnce()
+
+        val (candidates, _) = DiagnosticEngine.buildEligibleCandidates(
+            cards = cards,
+            decks = decks,
+            categories = categories,
+            pastCompletedAssessments = pastAssessments,
+            pastCompletedResults = pastResults
+        )
+        val selected = DiagnosticEngine.selectDiagnosticQuestions(
+            candidates = candidates,
+            pastCompletedAssessments = pastAssessments,
+            pastCompletedResults = pastResults,
+            targetTotal = DiagnosticEngine.TARGET_TOTAL_QUESTIONS
+        )
+        if (selected.isEmpty()) return@withContext null
+
+        val assessmentId = UUID.randomUUID().toString()
+        val (assessment, results) = DiagnosticEngine.createAssessmentAndResults(
+            assessmentId = assessmentId,
+            selected = selected,
+            nowMs = nowMs
+        ) { UUID.randomUUID().toString() }
+
+        db.withTransaction {
+            diagnosticDao.upsertAssessment(assessment)
+            diagnosticDao.upsertQuestionResults(results)
+        }
+        assessment to results
+    }
+
+    suspend fun syncDiagnosticSessionClock(
+        assessmentId: String,
+        nowMs: Long = System.currentTimeMillis()
+    ): DiagnosticClockSyncResult? = withContext(Dispatchers.IO) {
+        val assessment = diagnosticDao.getAssessmentById(assessmentId) ?: return@withContext null
+        val results = diagnosticDao.getQuestionResultsForAssessmentOnce(assessmentId)
+        val synced = DiagnosticEngine.syncSessionClock(assessment, results, nowMs)
+        if (synced.updatedAssessment != assessment || synced.updatedResults != results) {
+            db.withTransaction {
+                diagnosticDao.upsertAssessment(synced.updatedAssessment)
+                diagnosticDao.upsertQuestionResults(synced.updatedResults)
+                if (synced.newlyCompleted) {
+                    persistDiagnosticCompletedTimestamp(synced.updatedAssessment.completedAt ?: nowMs)
+                }
+            }
+            if (synced.newlyCompleted) {
+                notifyMutated()
+            }
+        }
+        synced
+    }
+
+    suspend fun submitDiagnosticAnswer(
+        assessmentId: String,
+        questionResultId: String,
+        selectedChoiceLabel: String,
+        nowMs: Long = System.currentTimeMillis()
+    ): DiagnosticClockSyncResult? = withContext(Dispatchers.IO) {
+        var didComplete = false
+        val syncResult = db.withTransaction {
+            val assessment = diagnosticDao.getAssessmentById(assessmentId) ?: return@withTransaction null
+            val results = diagnosticDao.getQuestionResultsForAssessmentOnce(assessmentId)
+            val preSynced = DiagnosticEngine.syncSessionClock(assessment, results, nowMs)
+            val currentList = preSynced.updatedResults.toMutableList()
+            val targetIdx = currentList.indexOfFirst { it.id == questionResultId }
+            if (targetIdx >= 0) {
+                val target = currentList[targetIdx]
+                // Duplicate submission and expired-question late-input guard
+                if (target.selectedAnswer == null && !target.isUnanswered) {
+                    val deadline = target.questionDeadlineAt
+                    if (deadline == null || nowMs < deadline) {
+                        val choices = DiagnosticEngine.decodeChoices(target.choicesJsonSnapshot)
+                        val correct = DiagnosticEngine.isChoiceCorrect(
+                            selectedLabel = selectedChoiceLabel,
+                            correctAnswerSnapshot = target.correctAnswerSnapshot,
+                            choices = choices
+                        )
+                        val startedAt = target.questionStartedAt ?: nowMs
+                        val elapsed = (nowMs - startedAt).coerceIn(0L, DiagnosticEngine.QUESTION_DURATION_MS)
+                        currentList[targetIdx] = target.copy(
+                            selectedAnswer = selectedChoiceLabel.trim().uppercase(),
+                            isCorrect = correct,
+                            isUnanswered = false,
+                            responseTimeMs = elapsed,
+                            answeredAt = nowMs
+                        )
+                    } else {
+                        val startedAt = target.questionStartedAt ?: (deadline - DiagnosticEngine.QUESTION_DURATION_MS)
+                        currentList[targetIdx] = target.copy(
+                            selectedAnswer = null,
+                            isCorrect = false,
+                            isUnanswered = true,
+                            responseTimeMs = (deadline - startedAt).coerceIn(0L, DiagnosticEngine.QUESTION_DURATION_MS),
+                            answeredAt = deadline
+                        )
+                    }
+                }
+            }
+
+            val postSync = DiagnosticEngine.syncSessionClock(
+                preSynced.updatedAssessment,
+                currentList,
+                nowMs
+            )
+            diagnosticDao.upsertAssessment(postSync.updatedAssessment)
+            diagnosticDao.upsertQuestionResults(postSync.updatedResults)
+            if (postSync.newlyCompleted ||
+                (postSync.updatedAssessment.status == DiagnosticAssessmentStatus.COMPLETED && preSynced.updatedAssessment.status != DiagnosticAssessmentStatus.COMPLETED)
+            ) {
+                persistDiagnosticCompletedTimestamp(postSync.updatedAssessment.completedAt ?: nowMs)
+                didComplete = true
+            }
+            postSync
+        }
+        if (didComplete) {
+            notifyMutated()
+        }
+        syncResult
+    }
+
+    suspend fun expireDiagnosticQuestion(
+        assessmentId: String,
+        questionResultId: String,
+        nowMs: Long = System.currentTimeMillis()
+    ): DiagnosticClockSyncResult? = withContext(Dispatchers.IO) {
+        var didComplete = false
+        val syncResult = db.withTransaction {
+            val assessment = diagnosticDao.getAssessmentById(assessmentId) ?: return@withTransaction null
+            val results = diagnosticDao.getQuestionResultsForAssessmentOnce(assessmentId).toMutableList()
+            val targetIdx = results.indexOfFirst { it.id == questionResultId }
+            if (targetIdx >= 0) {
+                val target = results[targetIdx]
+                if (target.selectedAnswer == null && !target.isUnanswered) {
+                    val effectiveDeadline = target.questionDeadlineAt ?: nowMs
+                    val startedAt = target.questionStartedAt ?: (effectiveDeadline - DiagnosticEngine.QUESTION_DURATION_MS)
+                    results[targetIdx] = target.copy(
+                        selectedAnswer = null,
+                        isCorrect = false,
+                        isUnanswered = true,
+                        responseTimeMs = (effectiveDeadline - startedAt).coerceIn(0L, DiagnosticEngine.QUESTION_DURATION_MS),
+                        answeredAt = effectiveDeadline
+                    )
+                }
+            }
+            val postSync = DiagnosticEngine.syncSessionClock(assessment, results, nowMs)
+            diagnosticDao.upsertAssessment(postSync.updatedAssessment)
+            diagnosticDao.upsertQuestionResults(postSync.updatedResults)
+            if (postSync.newlyCompleted) {
+                persistDiagnosticCompletedTimestamp(postSync.updatedAssessment.completedAt ?: nowMs)
+                didComplete = true
+            }
+            postSync
+        }
+        if (didComplete) {
+            notifyMutated()
+        }
+        syncResult
+    }
+
+    suspend fun loadDiagnosticResultsReport(assessmentId: String? = null): DiagnosticResultsReport? = withContext(Dispatchers.Default) {
+        val completed = diagnosticDao.getCompletedAssessmentsOnce()
+        val targetAssessment = if (!assessmentId.isNullOrBlank()) {
+            diagnosticDao.getAssessmentById(assessmentId)
+        } else {
+            completed.firstOrNull()
+        } ?: return@withContext null
+
+        val targetResults = diagnosticDao.getQuestionResultsForAssessmentOnce(targetAssessment.id)
+        val allCompletedResults = diagnosticDao.getCompletedQuestionResultsOnce()
+        DiagnosticEngine.buildResultsReport(
+            assessment = targetAssessment,
+            results = targetResults,
+            allCompletedAssessments = completed,
+            allCompletedResults = allCompletedResults
+        )
+    }
+
+    suspend fun assignCategoryFromDiagnostic(
+        assessmentId: String,
+        cardId: String,
+        categoryId: String
+    ): DiagnosticResultsReport? = withContext(Dispatchers.IO) {
+        val category = categoryDao.getById(categoryId) ?: return@withContext loadDiagnosticResultsReport(assessmentId)
+        val now = System.currentTimeMillis()
+        db.withTransaction {
+            cardDao.setCategory(cardId, category.id, now)
+            diagnosticDao.updateQuestionResultCategoryForCard(
+                assessmentId = assessmentId,
+                cardId = cardId,
+                categoryId = category.id,
+                categoryName = category.name
+            )
+            val assessment = diagnosticDao.getAssessmentById(assessmentId)
+            val results = diagnosticDao.getQuestionResultsForAssessmentOnce(assessmentId)
+            if (assessment != null && assessment.status == DiagnosticAssessmentStatus.COMPLETED) {
+                val recomputed = DiagnosticEngine.computeFinalizedAssessment(
+                    assessment = assessment,
+                    results = results,
+                    completedAt = assessment.completedAt ?: now
+                ).copy(updatedAt = now)
+                diagnosticDao.upsertAssessment(recomputed)
+            }
+        }
+        notifyMutated()
+        loadDiagnosticResultsReport(assessmentId)
+    }
+
+    suspend fun abandonInProgressDiagnostic(assessmentId: String) = withContext(Dispatchers.IO) {
+        val existing = diagnosticDao.getAssessmentById(assessmentId) ?: return@withContext
+        if (existing.status == DiagnosticAssessmentStatus.IN_PROGRESS) {
+            diagnosticDao.upsertAssessment(
+                existing.copy(
+                    status = DiagnosticAssessmentStatus.ABANDONED,
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
+            notifyMutated()
+        }
+    }
+
+    private suspend fun persistDiagnosticCompletedTimestamp(completedAt: Long) {
+        val existing = settingsDao.getValue(DiagnosticEngine.SETTINGS_LAST_COMPLETED_KEY)?.toLongOrNull() ?: 0L
+        if (completedAt >= existing) {
+            settingsDao.set(AppSettingsEntity(DiagnosticEngine.SETTINGS_LAST_COMPLETED_KEY, completedAt.toString()))
+        }
+    }
+
+    private suspend fun mergeDiagnosticBackupInTransaction(
+        incomingAssessments: List<DiagnosticAssessmentEntity>,
+        incomingResults: List<DiagnosticQuestionResultEntity>,
+        incomingSettings: List<AppSettingsEntity>
+    ) {
+        if (incomingAssessments.isNotEmpty()) {
+            val existingById = diagnosticDao.getAllAssessmentsOnce().associateBy { it.id }
+            val toInsert = incomingAssessments.filter { it.id !in existingById }
+            val toUpdate = incomingAssessments.filter { incoming ->
+                val cur = existingById[incoming.id]
+                cur != null && incoming.updatedAt > cur.updatedAt
+            }
+            if (toInsert.isNotEmpty()) toInsert.chunked(500).forEach { diagnosticDao.insertIgnoreAssessments(it) }
+            if (toUpdate.isNotEmpty()) toUpdate.chunked(500).forEach { diagnosticDao.upsertAssessments(it) }
+        }
+        if (incomingResults.isNotEmpty()) {
+            val validAssessmentIds = diagnosticDao.getAllAssessmentsOnce().map { it.id }.toSet()
+            val existingResultsById = diagnosticDao.getAllQuestionResultsOnce().associateBy { it.id }
+            val scopedIncoming = incomingResults.filter { it.assessmentId in validAssessmentIds }
+            val toInsert = scopedIncoming.filter { it.id !in existingResultsById }
+            val toUpdate = scopedIncoming.filter { incoming ->
+                val cur = existingResultsById[incoming.id] ?: return@filter false
+                val localResolved = cur.selectedAnswer != null || cur.isUnanswered
+                val incomingResolved = incoming.selectedAnswer != null || incoming.isUnanswered
+                (!localResolved && incomingResolved) ||
+                    ((incoming.answeredAt ?: 0L) > (cur.answeredAt ?: 0L))
+            }
+            if (toInsert.isNotEmpty()) toInsert.chunked(500).forEach { diagnosticDao.insertIgnoreQuestionResults(it) }
+            if (toUpdate.isNotEmpty()) toUpdate.chunked(500).forEach { diagnosticDao.upsertQuestionResults(it) }
+        }
+        reconcileDiagnosticLastCompletedAtSetting(incomingSettings)
+    }
+
+    private suspend fun reconcileDiagnosticLastCompletedAtSetting(incomingSettings: List<AppSettingsEntity>) {
+        val localCompleted = diagnosticDao.getLatestCompletedAtOnce() ?: 0L
+        val localSetting = settingsDao.getValue(DiagnosticEngine.SETTINGS_LAST_COMPLETED_KEY)?.toLongOrNull() ?: 0L
+        val incomingSetting = incomingSettings
+            .firstOrNull { it.key == DiagnosticEngine.SETTINGS_LAST_COMPLETED_KEY }
+            ?.value?.toLongOrNull() ?: 0L
+        val newest = maxOf(localCompleted, localSetting, incomingSetting)
+        if (newest > 0L) {
+            settingsDao.set(AppSettingsEntity(DiagnosticEngine.SETTINGS_LAST_COMPLETED_KEY, newest.toString()))
+        }
+    }
+
+    // --- Offline Deck Notes ---
+
+    fun observeDeckNoteCount(deckId: String): Flow<Int> = noteDao.observeCountByDeck(deckId)
+
+    fun observeDeckNotes(deckId: String): Flow<List<DeckNoteEntity>> = noteDao.observeByDeck(deckId)
+
+    suspend fun getDeckNoteById(noteId: String): DeckNoteEntity? = withContext(Dispatchers.IO) {
+        noteDao.getById(noteId)
+    }
+
+    suspend fun createDeckNote(
+        deckId: String,
+        title: String,
+        document: NoteRichDocument = NoteRichCodec.emptyDocument()
+    ): DeckNoteEntity = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val existingCount = noteDao.getByDeckOnce(deckId).size
+        val cleanTitle = title.trim().ifBlank { "Untitled Note" }
+        val normalizedDoc = if (document.blocks.isEmpty()) NoteRichCodec.emptyDocument() else document
+        val entity = DeckNoteEntity(
+            id = UUID.randomUUID().toString(),
+            deckId = deckId,
+            title = cleanTitle,
+            contentJson = NoteRichCodec.encode(normalizedDoc),
+            plainTextPreview = NoteRichCodec.buildPlainTextPreview(normalizedDoc),
+            contentHash = NoteRichCodec.computeContentHash(cleanTitle, normalizedDoc),
+            sortOrder = existingCount,
+            createdAt = now,
+            updatedAt = now
+        )
+        noteDao.upsert(entity)
+        notifyMutated()
+        entity
+    }
+
+    suspend fun updateDeckNote(
+        noteId: String,
+        title: String,
+        document: NoteRichDocument
+    ): DeckNoteEntity? = withContext(Dispatchers.IO) {
+        val existing = noteDao.getById(noteId) ?: return@withContext null
+        val cleanTitle = title.trim().ifBlank { "Untitled Note" }
+        val normalizedDoc = if (document.blocks.isEmpty()) NoteRichCodec.emptyDocument() else document
+        val updated = existing.copy(
+            title = cleanTitle,
+            contentJson = NoteRichCodec.encode(normalizedDoc),
+            plainTextPreview = NoteRichCodec.buildPlainTextPreview(normalizedDoc),
+            contentHash = NoteRichCodec.computeContentHash(cleanTitle, normalizedDoc),
+            updatedAt = System.currentTimeMillis()
+        )
+        noteDao.upsert(updated)
+        notifyMutated()
+        updated
+    }
+
+    suspend fun renameDeckNote(noteId: String, newTitle: String): DeckNoteEntity? = withContext(Dispatchers.IO) {
+        val existing = noteDao.getById(noteId) ?: return@withContext null
+        val cleanTitle = newTitle.trim().ifBlank { return@withContext existing }
+        val doc = NoteRichCodec.decode(existing.contentJson)
+        val updated = existing.copy(
+            title = cleanTitle,
+            contentHash = NoteRichCodec.computeContentHash(cleanTitle, doc),
+            updatedAt = System.currentTimeMillis()
+        )
+        noteDao.upsert(updated)
+        notifyMutated()
+        updated
+    }
+
+    suspend fun softDeleteDeckNote(noteId: String) = withContext(Dispatchers.IO) {
+        noteDao.setDeletedAt(noteId, System.currentTimeMillis())
+        notifyMutated()
+    }
+
+    suspend fun permanentlyDeleteDeckNote(noteId: String) = withContext(Dispatchers.IO) {
+        noteDao.deleteById(noteId)
+        cleanupUnreferencedNoteAttachments()
+        notifyMutated()
+    }
+
+    suspend fun saveNoteImageFromUri(uri: Uri): NoteBlock = withContext(Dispatchers.IO) {
+        val storage = noteAttachmentStorage ?: error("Note attachment storage unavailable")
+        val stored = storage.saveImageFromUri(uri)
+        NoteBlock(
+            type = NoteBlockType.IMAGE,
+            attachmentFileName = stored.fileName,
+            attachmentDisplayName = stored.displayName,
+            attachmentMimeType = stored.mimeType,
+            attachmentSizeBytes = stored.sizeBytes,
+            attachmentSha256 = stored.sha256,
+            imageWidth = stored.imageWidth,
+            imageHeight = stored.imageHeight
+        )
+    }
+
+    suspend fun saveNoteBitmap(
+        bitmap: android.graphics.Bitmap,
+        displayName: String = "pasted_image.webp"
+    ): NoteBlock = withContext(Dispatchers.IO) {
+        val storage = noteAttachmentStorage ?: error("Note attachment storage unavailable")
+        val stored = storage.saveBitmap(bitmap, displayName)
+        NoteBlock(
+            type = NoteBlockType.IMAGE,
+            attachmentFileName = stored.fileName,
+            attachmentDisplayName = stored.displayName,
+            attachmentMimeType = stored.mimeType,
+            attachmentSizeBytes = stored.sizeBytes,
+            attachmentSha256 = stored.sha256,
+            imageWidth = stored.imageWidth,
+            imageHeight = stored.imageHeight
+        )
+    }
+
+    suspend fun extractDocumentBlocksForUri(uri: Uri): Pair<String, List<NoteBlock>> = withContext(Dispatchers.IO) {
+        val storage = noteAttachmentStorage ?: error("Note attachment storage unavailable")
+        val storedDoc = storage.saveDocumentFromUri(uri)
+        val attachmentFile = storage.getFile(storedDoc.fileName)
+        val parsed = NoteDocumentParser.parseImportedDocument(
+            attachmentFile = attachmentFile,
+            displayName = storedDoc.displayName,
+            mimeType = storedDoc.mimeType,
+            sizeBytes = storedDoc.sizeBytes,
+            sha256 = storedDoc.sha256,
+            storedFileName = storedDoc.fileName,
+            imageSaver = { imgBytes, entryName ->
+                runCatching {
+                    val savedImg = storage.saveImageBytes(imgBytes, entryName)
+                    NoteBlock(
+                        type = NoteBlockType.IMAGE,
+                        attachmentFileName = savedImg.fileName,
+                        attachmentDisplayName = savedImg.displayName,
+                        attachmentMimeType = savedImg.mimeType,
+                        attachmentSizeBytes = savedImg.sizeBytes,
+                        attachmentSha256 = savedImg.sha256,
+                        imageWidth = savedImg.imageWidth,
+                        imageHeight = savedImg.imageHeight
+                    )
+                }.getOrNull()
+            }
+        )
+        parsed.suggestedTitle to parsed.document.blocks
+    }
+
+    suspend fun importDocumentAsNote(deckId: String, uri: Uri): DeckNoteEntity = withContext(Dispatchers.IO) {
+        val (title, blocks) = extractDocumentBlocksForUri(uri)
+        createDeckNote(
+            deckId = deckId,
+            title = title,
+            document = NoteRichDocument(version = 1, blocks = blocks)
+        )
+    }
+
+    fun getNoteAttachmentFile(fileName: String): File? = noteAttachmentStorage?.getFile(fileName)
+
+    fun openNoteAttachmentExternally(fileName: String, mimeType: String): Boolean =
+        noteAttachmentStorage?.openExternally(fileName, mimeType) ?: false
+
+    private suspend fun cleanupUnreferencedNoteAttachments() {
+        val storage = noteAttachmentStorage ?: return
+        val referenced = noteDao.getAllIncludingDeletedOnce()
+            .flatMap { note ->
+                NoteRichCodec.extractAttachmentFileNames(NoteRichCodec.decode(note.contentJson))
+            }
+            .toSet()
+        storage.cleanupUnreferenced(referenced)
+    }
+
+    private suspend fun mergeNotesInTransaction(incomingNotes: List<DeckNoteEntity>): Int {
+        if (incomingNotes.isEmpty()) return 0
+        val validDeckIds = deckDao.getAllOnce().map { it.id }.toSet()
+        val existingByDeck = noteDao.getAllOnce().groupBy { it.deckId }
+        val existingIds = noteDao.getAllIncludingDeletedOnce().map { it.id }.toSet()
+        val hashSetsByDeck = existingByDeck.mapValues { (_, list) ->
+            list.map { n ->
+                n.contentHash.ifBlank { NoteRichCodec.computeContentHash(n.title, NoteRichCodec.decode(n.contentJson)) }
+            }.toMutableSet()
+        }.toMutableMap()
+
+        val toInsert = mutableListOf<DeckNoteEntity>()
+        incomingNotes.forEach { incoming ->
+            if (incoming.deletedAt != null || incoming.deckId !in validDeckIds) return@forEach
+            val doc = NoteRichCodec.decode(incoming.contentJson)
+            val hash = incoming.contentHash.ifBlank { NoteRichCodec.computeContentHash(incoming.title, doc) }
+            val deckHashes = hashSetsByDeck.getOrPut(incoming.deckId) { mutableSetOf() }
+            if (incoming.id in existingIds || !deckHashes.add(hash)) return@forEach
+            toInsert.add(
+                incoming.copy(
+                    plainTextPreview = incoming.plainTextPreview.ifBlank { NoteRichCodec.buildPlainTextPreview(doc) },
+                    contentHash = hash
+                )
+            )
+        }
+        if (toInsert.isNotEmpty()) {
+            toInsert.chunked(200).forEach { noteDao.insertIgnore(it) }
+        }
+        return toInsert.size
     }
 }
 

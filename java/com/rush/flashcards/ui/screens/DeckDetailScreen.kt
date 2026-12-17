@@ -21,9 +21,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.*
-import androidx.compose.material.icons.outlined.StarOutline
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -46,16 +45,21 @@ import com.rush.flashcards.data.local.entity.CategoryEntity
 import com.rush.flashcards.data.local.entity.CramDifficulty
 import com.rush.flashcards.data.local.entity.DeckEntity
 import com.rush.flashcards.data.local.entity.CardType
+import com.rush.flashcards.data.local.entity.StudyCardFilter
 import com.rush.flashcards.data.local.entity.StudyMode
 import com.rush.flashcards.domain.DeckOrganizer
 import com.rush.flashcards.domain.McqMetadata
-import com.rush.flashcards.domain.StudyContentType
 import com.rush.flashcards.ui.components.CardEditorDialog
 import com.rush.flashcards.ui.components.CramColors
 import com.rush.flashcards.ui.components.DeckCard
 import com.rush.flashcards.ui.components.DifficultyIndicatorBar
 import com.rush.flashcards.ui.components.FormattedCardText
 import com.rush.flashcards.ui.components.LocalCardImageRow
+import com.rush.flashcards.ui.components.RushApkgIconBadge
+import com.rush.flashcards.ui.components.RushGlassSubSurface
+import com.rush.flashcards.ui.components.RushIcons
+import com.rush.flashcards.ui.components.RushModernCard
+import com.rush.flashcards.ui.theme.LocalRushThemeTokens
 import java.io.File
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -76,8 +80,8 @@ fun DeckDetailScreen(
     imagesByCard: Map<String, List<CardImageEntity>>,
     imageFileProvider: (String) -> File?,
     onNavigateHome: () -> Unit,
-    onStudyRecall: () -> Unit,
-    onStudyCram: (Set<CramDifficulty>) -> Unit,
+    onStudyRecall: (StudyCardFilter?) -> Unit,
+    onStudyCram: (Set<CramDifficulty>, StudyCardFilter?) -> Unit,
     onOpenSubdeck: (String) -> Unit,
     onStudySubdeck: (String) -> Unit,
     onCreateSubdeck: (title: String, description: String) -> Unit,
@@ -97,8 +101,6 @@ fun DeckDetailScreen(
     onReorderSubdecks: (List<String>) -> Unit = {},
     onSwapCardImages: (String) -> Unit = {},
     onBulkSwapCards: (List<String>) -> Unit = {},
-    /** Bulk manual categorization: FLASHCARDS, MCQ, or null to re-run automatic detection. */
-    onBulkSetCardType: (List<String>, StudyContentType?) -> Unit = { _, _ -> },
     onBulkSwapDeckTree: (String) -> Unit = {},
     onMoveDecksBatch: (List<String>, String?) -> Unit = { ids, dest -> ids.forEach { onMoveSubdeck(it, dest) } },
     onDeleteDecksBatch: (List<String>) -> Unit = { ids -> ids.forEach { id -> onDeleteDeck(id, id == deck?.id) } },
@@ -109,12 +111,17 @@ fun DeckDetailScreen(
     onStartMoveCards: ((Set<String>, String) -> Unit)? = null,
     onOpenMoveDecksPicker: ((Set<String>) -> Unit)? = null,
     onOpenMoveCardsPicker: ((Set<String>, String) -> Unit)? = null,
-    onDeleteCardsBatch: (List<String>) -> Unit = { ids -> ids.forEach { onDeleteCard(it) } }
+    onDeleteCardsBatch: (List<String>) -> Unit = { ids -> ids.forEach { onDeleteCard(it) } },
+    notesCount: Int = 0,
+    onOpenNotes: () -> Unit = {}
 ) {
     if (deck == null) {
-        Box(modifier = Modifier.fillMaxSize().padding(24.dp)) { Text("Deck not found.") }
+        Box(modifier = Modifier.fillMaxSize().padding(24.dp)) {
+            Text("Deck not found.", color = MaterialTheme.colorScheme.onBackground)
+        }
         return
     }
+    val tokens = LocalRushThemeTokens.current
 
     var showNewCardEditor by remember { mutableStateOf(false) }
     var showNewSubdeckDialog by remember { mutableStateOf(false) }
@@ -127,6 +134,15 @@ fun DeckDetailScreen(
     var showDeckMenu by remember { mutableStateOf(false) }
     var showExportMenu by remember { mutableStateOf(false) }
     var selectedStudyMode by remember { mutableStateOf<StudyMode?>(null) }
+    var selectedCardFilter by remember(deck.id) { mutableStateOf<StudyCardFilter?>(null) }
+    val effectiveCardFilter = remember(selectedCardFilter, modeStats) {
+        com.rush.flashcards.domain.DeckOrganizer.resolveEffectiveStudyCardFilter(selectedCardFilter, modeStats)
+    }
+    LaunchedEffect(selectedCardFilter, effectiveCardFilter) {
+        if (selectedCardFilter != effectiveCardFilter) {
+            selectedCardFilter = effectiveCardFilter
+        }
+    }
     var isSelectionMode by remember { mutableStateOf(false) }
     var selectedCardIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var selectedSubdeckIds by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -142,7 +158,6 @@ fun DeckDetailScreen(
     var showBulkSubdeckDeleteDialog by remember { mutableStateOf(false) }
     var showBulkCardMoveDialog by remember { mutableStateOf(false) }
     var showBulkCardDeleteDialog by remember { mutableStateOf(false) }
-    var showBulkTypeMenu by remember { mutableStateOf(false) }
     var pendingBulkSwapIds by remember { mutableStateOf<List<String>?>(null) }
     var showTreeSwapConfirm by remember { mutableStateOf(false) }
     var localSubdecks by remember(subdecks) { mutableStateOf(subdecks) }
@@ -174,15 +189,25 @@ fun DeckDetailScreen(
     }
 
     Scaffold(
+        containerColor = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onBackground,
         floatingActionButton = {
             if (!isMoveModeActive) {
                 if (deck.isMainDeck) {
-                    FloatingActionButton(onClick = { showNewSubdeckDialog = true }) {
-                        Icon(Icons.Filled.CreateNewFolder, contentDescription = "New Subdeck")
+                    FloatingActionButton(
+                        onClick = { showNewSubdeckDialog = true },
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    ) {
+                        Icon(Icons.Rounded.CreateNewFolder, contentDescription = "New Subdeck")
                     }
                 } else {
-                    FloatingActionButton(onClick = { showNewCardEditor = true }) {
-                        Icon(Icons.Filled.Add, contentDescription = "Add Flashcard")
+                    FloatingActionButton(
+                        onClick = { showNewCardEditor = true },
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    ) {
+                        Icon(Icons.Rounded.Add, contentDescription = "Add Flashcard")
                     }
                 }
             }
@@ -194,6 +219,7 @@ fun DeckDetailScreen(
                 Surface(
                     tonalElevation = 3.dp,
                     color = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -209,7 +235,7 @@ fun DeckDetailScreen(
                                 selectedCardIds = emptySet()
                                 isSelectionMode = false
                             }) {
-                                Icon(Icons.Filled.Close, contentDescription = "Cancel Selection")
+                                Icon(Icons.Rounded.Close, contentDescription = "Cancel Selection")
                             }
                             Text(
                                 "$activeCount selected",
@@ -234,43 +260,13 @@ fun DeckDetailScreen(
                                     else showBulkCardMoveDialog = true
                                 }
                             }) {
-                                Icon(Icons.Filled.DriveFileMove, contentDescription = "Move Selected")
-                            }
-                            if (!isSubdeckSelectionMode) {
-                                Box {
-                                    IconButton(onClick = { showBulkTypeMenu = true }) {
-                                        Icon(Icons.Filled.Category, contentDescription = "Set Card Type")
-                                    }
-                                    DropdownMenu(expanded = showBulkTypeMenu, onDismissRequest = { showBulkTypeMenu = false }) {
-                                        DropdownMenuItem(
-                                            text = { Text("Set as Flashcards") },
-                                            onClick = {
-                                                showBulkTypeMenu = false
-                                                onBulkSetCardType(selectedCardIds.toList(), StudyContentType.FLASHCARDS)
-                                            }
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text("Set as MCQ") },
-                                            onClick = {
-                                                showBulkTypeMenu = false
-                                                onBulkSetCardType(selectedCardIds.toList(), StudyContentType.MCQ)
-                                            }
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text("Auto-detect type") },
-                                            onClick = {
-                                                showBulkTypeMenu = false
-                                                onBulkSetCardType(selectedCardIds.toList(), null)
-                                            }
-                                        )
-                                    }
-                                }
+                                Icon(Icons.Rounded.DriveFileMove, contentDescription = "Move Selected")
                             }
                             IconButton(onClick = {
                                 if (isSubdeckSelectionMode) showBulkSubdeckDeleteDialog = true
                                 else showBulkCardDeleteDialog = true
                             }) {
-                                Icon(Icons.Filled.Delete, contentDescription = "Delete Selected", tint = MaterialTheme.colorScheme.error)
+                                Icon(Icons.Rounded.Delete, contentDescription = "Delete Selected", tint = MaterialTheme.colorScheme.error)
                             }
                         }
                     }
@@ -297,7 +293,7 @@ fun DeckDetailScreen(
                     }
                     breadcrumbs.forEachIndexed { idx, crumb ->
                         Icon(
-                            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                             contentDescription = null,
                             modifier = Modifier.size(16.dp),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant
@@ -319,10 +315,10 @@ fun DeckDetailScreen(
             }
 
             item {
-                ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                RushModernCard(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Row(
-                            verticalAlignment = Alignment.CenterVertically,
+                            verticalAlignment = Alignment.Top,
                             horizontalArrangement = Arrangement.SpaceBetween,
                             modifier = Modifier.fillMaxWidth()
                         ) {
@@ -332,9 +328,9 @@ fun DeckDetailScreen(
                                 modifier = Modifier.weight(1f)
                             ) {
                                 Icon(
-                                    Icons.Filled.Folder,
+                                    Icons.Rounded.Folder,
                                     contentDescription = null,
-                                    tint = Color(0xFFD6A441),
+                                    tint = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(26.dp)
                                 )
                                 Column {
@@ -342,117 +338,157 @@ fun DeckDetailScreen(
                                         deck.title,
                                         style = MaterialTheme.typography.headlineSmall,
                                         fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface,
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis
                                     )
+                                    val cardBreakdownText = if (modeStats.hasMcq) {
+                                        "${modeStats.flashcardCount} flashcards • ${modeStats.mcqCount} MCQ"
+                                    } else {
+                                        "${modeStats.totalCards} flashcards"
+                                    }
                                     Text(
-                                        "${modeStats.childDeckCount} subdecks • ${modeStats.totalCards} flashcards",
+                                        "${modeStats.childDeckCount} subdecks • $cardBreakdownText",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
                             }
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                            Row(verticalAlignment = Alignment.Top) {
                                 IconButton(onClick = { onToggleDeckFavorite(deck.id, deck.isFavorite) }) {
                                     Icon(
-                                        imageVector = if (deck.isFavorite) Icons.Filled.Star else Icons.Outlined.StarOutline,
+                                        imageVector = if (deck.isFavorite) Icons.Rounded.Star else Icons.Rounded.StarBorder,
                                         contentDescription = "Favorite Deck",
                                         tint = if (deck.isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
-                                Box {
-                                    IconButton(onClick = { showDeckMenu = true }) {
-                                        Icon(Icons.Filled.MoreVert, contentDescription = "Deck Menu")
-                                    }
-                                    DropdownMenu(expanded = showDeckMenu, onDismissRequest = { showDeckMenu = false }) {
-                                        DropdownMenuItem(
-                                            text = { Text("Add Subdeck") },
-                                            onClick = {
-                                                showDeckMenu = false
-                                                showNewSubdeckDialog = true
-                                            }
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text("Edit / Rename") },
-                                            onClick = {
-                                                showDeckMenu = false
-                                                renamingDeckTarget = deck.id to deck.title
-                                            }
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text("Move Deck") },
-                                            onClick = {
-                                                showDeckMenu = false
-                                                val deckMoveHandler = onStartMoveDecks ?: onOpenMoveDecksPicker
-                                                if (deckMoveHandler != null) {
-                                                    deckMoveHandler(setOf(deck.id))
-                                                    val parentId = deck.parentDeckId
-                                                    if (parentId != null) onOpenSubdeck(parentId) else onNavigateHome()
-                                                } else {
-                                                    movingSubdeckId = deck.id
-                                                }
-                                            }
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text("Categorize") },
-                                            onClick = {
-                                                showDeckMenu = false
-                                                showCategoryDialog = true
-                                            }
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text("Swap Front & Back (${modeStats.totalCards})") },
-                                            enabled = modeStats.totalCards > 0,
-                                            onClick = {
-                                                showDeckMenu = false
-                                                showTreeSwapConfirm = true
-                                            }
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text("Export") },
-                                            onClick = {
-                                                showDeckMenu = false
-                                                showExportMenu = true
-                                            }
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
-                                            onClick = {
-                                                showDeckMenu = false
-                                                deletingDeckTarget = Triple(deck.id, deck.title, modeStats.childDeckCount > 0 || deck.isMainDeck)
-                                            }
-                                        )
-                                    }
-                                    DropdownMenu(expanded = showExportMenu, onDismissRequest = { showExportMenu = false }) {
-                                        ExportFormat.entries.forEach { fmt ->
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Box {
+                                        IconButton(onClick = { showDeckMenu = true }) {
+                                            Icon(
+                                                Icons.Rounded.MoreVert,
+                                                contentDescription = "Deck Menu",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        DropdownMenu(expanded = showDeckMenu, onDismissRequest = { showDeckMenu = false }) {
                                             DropdownMenuItem(
-                                                text = { Text(fmt.label) },
+                                                text = { Text("Add Subdeck") },
                                                 onClick = {
-                                                    showExportMenu = false
-                                                    val safeName = deck.title.replace(Regex("[^a-zA-Z0-9_-]"), "_")
-                                                    val fileName = if (fmt == ExportFormat.APKG) {
-                                                        GoogleDriveBackupCoordinator.buildStandardBackupFilename(System.currentTimeMillis())
+                                                    showDeckMenu = false
+                                                    showNewSubdeckDialog = true
+                                                }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Edit / Rename") },
+                                                onClick = {
+                                                    showDeckMenu = false
+                                                    renamingDeckTarget = deck.id to deck.title
+                                                }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Move Deck") },
+                                                onClick = {
+                                                    showDeckMenu = false
+                                                    val deckMoveHandler = onStartMoveDecks ?: onOpenMoveDecksPicker
+                                                    if (deckMoveHandler != null) {
+                                                        deckMoveHandler(setOf(deck.id))
+                                                        val parentId = deck.parentDeckId
+                                                        if (parentId != null) onOpenSubdeck(parentId) else onNavigateHome()
                                                     } else {
-                                                        "$safeName.${fmt.extension}"
-                                                    }
-                                                    if (fmt == ExportFormat.APKG) {
-                                                        pendingApkgExportFileName = fileName
-                                                    } else {
-                                                        onExportDeckFormat(fmt, fileName, true)
+                                                        movingSubdeckId = deck.id
                                                     }
                                                 }
                                             )
+                                            DropdownMenuItem(
+                                                text = { Text("Categorize") },
+                                                onClick = {
+                                                    showDeckMenu = false
+                                                    showCategoryDialog = true
+                                                }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Swap Front & Back (${modeStats.totalCards})") },
+                                                enabled = modeStats.totalCards > 0,
+                                                onClick = {
+                                                    showDeckMenu = false
+                                                    showTreeSwapConfirm = true
+                                                }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Export") },
+                                                onClick = {
+                                                    showDeckMenu = false
+                                                    showExportMenu = true
+                                                }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
+                                                onClick = {
+                                                    showDeckMenu = false
+                                                    deletingDeckTarget = Triple(deck.id, deck.title, modeStats.childDeckCount > 0 || deck.isMainDeck)
+                                                }
+                                            )
                                         }
+                                        DropdownMenu(expanded = showExportMenu, onDismissRequest = { showExportMenu = false }) {
+                                            ExportFormat.entries.forEach { fmt ->
+                                                DropdownMenuItem(
+                                                    text = { Text(fmt.label) },
+                                                    onClick = {
+                                                        showExportMenu = false
+                                                        val safeName = deck.title.replace(Regex("[^a-zA-Z0-9_-]"), "_")
+                                                        val fileName = if (fmt == ExportFormat.APKG) {
+                                                            GoogleDriveBackupCoordinator.buildStandardBackupFilename(System.currentTimeMillis())
+                                                        } else {
+                                                            "$safeName.${fmt.extension}"
+                                                        }
+                                                        if (fmt == ExportFormat.APKG) {
+                                                            pendingApkgExportFileName = fileName
+                                                        } else {
+                                                            onExportDeckFormat(fmt, fileName, true)
+                                                        }
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    }
+                                    IconButton(onClick = onOpenNotes) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.MenuBook,
+                                            contentDescription = if (notesCount > 0) "Deck Notes ($notesCount)" else "Deck Notes",
+                                            tint = if (notesCount > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
                                     }
                                 }
                             }
                         }
 
                         if (deck.description.isNotBlank()) {
-                            Text(deck.description, style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                deck.description,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
 
-                        if (!deck.isMainDeck) {
+                        if (!deck.isMainDeck || modeStats.totalCards > 0) {
+                            // Step 1: Choose Study Format (Flashcards / Multiple Choice) within this deck or subdeck
+                            StudyFormatSelector(
+                                modeStats = modeStats,
+                                selectedFormat = effectiveCardFilter,
+                                onSelectFormat = { chosenFormat ->
+                                    selectedCardFilter = chosenFormat
+                                }
+                            )
+
+                            val filteredTotal = modeStats.totalCardsFor(effectiveCardFilter)
+                            val filteredDue = modeStats.dueCardsFor(effectiveCardFilter)
+                            val filteredNew = modeStats.newCardsFor(effectiveCardFilter)
+                            val filteredEasy = modeStats.easyCountFor(effectiveCardFilter)
+                            val filteredModerate = modeStats.moderateCountFor(effectiveCardFilter)
+                            val filteredDifficult = modeStats.difficultCountFor(effectiveCardFilter)
+
+                            // Step 2: Choose Study Mode (Recall / Cram) for the selected format
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -462,13 +498,25 @@ fun DeckDetailScreen(
 
                                 Surface(
                                     shape = RoundedCornerShape(12.dp),
-                                    color = if (recallSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.primaryContainer,
-                                    border = if (recallSelected) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
+                                    color = when {
+                                        recallSelected -> MaterialTheme.colorScheme.primary
+                                        tokens.isGlossy && tokens.isDark -> Color(0x26FFFFFF)
+                                        tokens.isGlossy -> Color(0xD9FFFFFF)
+                                        else -> MaterialTheme.colorScheme.primaryContainer
+                                    },
+                                    border = BorderStroke(
+                                        width = if (recallSelected) 2.dp else 1.dp,
+                                        color = when {
+                                            recallSelected -> MaterialTheme.colorScheme.primary
+                                            tokens.isGlossy -> tokens.borderTop.copy(alpha = 0.7f)
+                                            else -> MaterialTheme.colorScheme.outlineVariant
+                                        }
+                                    ),
                                     modifier = Modifier
                                         .weight(1f)
                                         .height(52.dp)
                                         .clip(RoundedCornerShape(12.dp))
-                                        .clickable(enabled = modeStats.totalCards > 0) {
+                                        .clickable(enabled = filteredTotal > 0) {
                                             selectedStudyMode = if (recallSelected) null else StudyMode.RECALL
                                         }
                                 ) {
@@ -477,8 +525,12 @@ fun DeckDetailScreen(
                                         horizontalArrangement = Arrangement.Center,
                                         modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp)
                                     ) {
-                                        val tint = if (recallSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onPrimaryContainer
-                                        Icon(Icons.Filled.Psychology, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
+                                        val tint = when {
+                                            recallSelected -> MaterialTheme.colorScheme.onPrimary
+                                            tokens.isGlossy && tokens.isDark -> Color.White
+                                            else -> MaterialTheme.colorScheme.onPrimaryContainer
+                                        }
+                                        Icon(RushIcons.Recall, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
                                         Spacer(Modifier.width(8.dp))
                                         Text("RECALL", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = tint)
                                     }
@@ -486,13 +538,25 @@ fun DeckDetailScreen(
 
                                 Surface(
                                     shape = RoundedCornerShape(12.dp),
-                                    color = if (cramSelected) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.secondaryContainer,
-                                    border = if (cramSelected) BorderStroke(2.dp, MaterialTheme.colorScheme.secondary) else null,
+                                    color = when {
+                                        cramSelected -> MaterialTheme.colorScheme.secondary
+                                        tokens.isGlossy && tokens.isDark -> Color(0x1CFFFFFF)
+                                        tokens.isGlossy -> Color(0xB8FFF1EC)
+                                        else -> MaterialTheme.colorScheme.secondaryContainer
+                                    },
+                                    border = BorderStroke(
+                                        width = if (cramSelected) 2.dp else 1.dp,
+                                        color = when {
+                                            cramSelected -> MaterialTheme.colorScheme.secondary
+                                            tokens.isGlossy -> tokens.borderTop.copy(alpha = 0.55f)
+                                            else -> MaterialTheme.colorScheme.outlineVariant
+                                        }
+                                    ),
                                     modifier = Modifier
                                         .weight(1f)
                                         .height(52.dp)
                                         .clip(RoundedCornerShape(12.dp))
-                                        .clickable(enabled = modeStats.totalCards > 0) {
+                                        .clickable(enabled = filteredTotal > 0) {
                                             selectedStudyMode = if (cramSelected) null else StudyMode.CRAM
                                         }
                                 ) {
@@ -501,37 +565,77 @@ fun DeckDetailScreen(
                                         horizontalArrangement = Arrangement.Center,
                                         modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp)
                                     ) {
-                                        val tint = if (cramSelected) MaterialTheme.colorScheme.onSecondary else MaterialTheme.colorScheme.onSecondaryContainer
-                                        Icon(Icons.Filled.Bolt, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
+                                        val tint = when {
+                                            cramSelected -> MaterialTheme.colorScheme.onSecondary
+                                            tokens.isGlossy && tokens.isDark -> Color.White
+                                            else -> MaterialTheme.colorScheme.onSecondaryContainer
+                                        }
+                                        Icon(RushIcons.Cram, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
                                         Spacer(Modifier.width(8.dp))
                                         Text("CRAM", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = tint)
                                     }
                                 }
                             }
 
-                            if (selectedStudyMode == StudyMode.RECALL && modeStats.totalCards > 0) {
-                                val scheduledLaterCount = (modeStats.totalCards - modeStats.dueCards - modeStats.newCards).coerceAtLeast(0)
+                            if (filteredTotal == 0) {
+                                Text(
+                                    text = if (effectiveCardFilter == StudyCardFilter.MCQ) {
+                                        "No Multiple Choice cards in this deck yet."
+                                    } else {
+                                        "No Flashcards in this deck yet."
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+
+                            if (selectedStudyMode == StudyMode.RECALL && filteredTotal > 0) {
+                                val scheduledLaterCount = (filteredTotal - filteredDue - filteredNew).coerceAtLeast(0)
+                                val newPillColor = if (tokens.isGlossy && tokens.isDark) {
+                                    Color(0xFF333D4D)
+                                } else {
+                                    Color(0xFF2B6CB0)
+                                }
                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                        StudyCategoryPill(label = "Due (${modeStats.dueCards})", color = CramColors.Difficult, modifier = Modifier.weight(1f))
-                                        StudyCategoryPill(label = "New (${modeStats.newCards})", color = Color(0xFF1E88E5), modifier = Modifier.weight(1f))
+                                        StudyCategoryPill(label = "Due ($filteredDue)", color = CramColors.Difficult, modifier = Modifier.weight(1f))
+                                        StudyCategoryPill(label = "New ($filteredNew)", color = newPillColor, modifier = Modifier.weight(1f))
                                         StudyCategoryPill(label = "Scheduled ($scheduledLaterCount)", color = CramColors.Easy, modifier = Modifier.weight(1f))
                                     }
-                                    Button(onClick = onStudyRecall, modifier = Modifier.fillMaxWidth()) {
-                                        Text("START RECALL", fontWeight = FontWeight.Bold)
+                                    Button(
+                                        onClick = { onStudyRecall(effectiveCardFilter) },
+                                        enabled = filteredTotal > 0,
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp)
+                                    ) {
+                                        val startLabel = when (effectiveCardFilter) {
+                                            StudyCardFilter.FLASHCARDS -> "START FLASHCARDS RECALL"
+                                            StudyCardFilter.MCQ -> "START MULTIPLE CHOICE RECALL"
+                                        }
+                                        Text(startLabel, fontWeight = FontWeight.Bold)
                                     }
                                 }
                             }
 
-                            if (selectedStudyMode == StudyMode.CRAM && modeStats.totalCards > 0) {
+                            if (selectedStudyMode == StudyMode.CRAM && filteredTotal > 0) {
                                 var selectedCramDifficulties by remember(deck.id) { mutableStateOf<Set<CramDifficulty>>(emptySet()) }
+                                LaunchedEffect(effectiveCardFilter, filteredEasy, filteredModerate, filteredDifficult) {
+                                    selectedCramDifficulties = selectedCramDifficulties.filter { diff ->
+                                        when (diff) {
+                                            CramDifficulty.EASY -> filteredEasy > 0
+                                            CramDifficulty.MODERATE -> filteredModerate > 0
+                                            CramDifficulty.DIFFICULT -> filteredDifficult > 0
+                                            CramDifficulty.NONE -> false
+                                        }
+                                    }.toSet()
+                                }
                                 val isAllSelected = selectedCramDifficulties.isEmpty()
                                 val matchingCramCount = if (isAllSelected) {
-                                    modeStats.totalCards
+                                    filteredTotal
                                 } else {
-                                    (if (CramDifficulty.EASY in selectedCramDifficulties) modeStats.easyCount else 0) +
-                                        (if (CramDifficulty.MODERATE in selectedCramDifficulties) modeStats.moderateCount else 0) +
-                                        (if (CramDifficulty.DIFFICULT in selectedCramDifficulties) modeStats.difficultCount else 0)
+                                    (if (CramDifficulty.EASY in selectedCramDifficulties) filteredEasy else 0) +
+                                        (if (CramDifficulty.MODERATE in selectedCramDifficulties) filteredModerate else 0) +
+                                        (if (CramDifficulty.DIFFICULT in selectedCramDifficulties) filteredDifficult else 0)
                                 }
 
                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -543,10 +647,10 @@ fun DeckDetailScreen(
                                     )
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                         CramSelectableOption(
-                                            label = "Easy (${modeStats.easyCount})",
+                                            label = "Easy ($filteredEasy)",
                                             color = CramColors.Easy,
                                             selected = CramDifficulty.EASY in selectedCramDifficulties,
-                                            enabled = modeStats.easyCount > 0,
+                                            enabled = filteredEasy > 0,
                                             onClick = {
                                                 selectedCramDifficulties = if (CramDifficulty.EASY in selectedCramDifficulties) {
                                                     selectedCramDifficulties - CramDifficulty.EASY
@@ -557,10 +661,10 @@ fun DeckDetailScreen(
                                             modifier = Modifier.weight(1f)
                                         )
                                         CramSelectableOption(
-                                            label = "Moderate (${modeStats.moderateCount})",
+                                            label = "Moderate ($filteredModerate)",
                                             color = CramColors.Moderate,
                                             selected = CramDifficulty.MODERATE in selectedCramDifficulties,
-                                            enabled = modeStats.moderateCount > 0,
+                                            enabled = filteredModerate > 0,
                                             onClick = {
                                                 selectedCramDifficulties = if (CramDifficulty.MODERATE in selectedCramDifficulties) {
                                                     selectedCramDifficulties - CramDifficulty.MODERATE
@@ -573,10 +677,10 @@ fun DeckDetailScreen(
                                     }
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                         CramSelectableOption(
-                                            label = "Difficult (${modeStats.difficultCount})",
+                                            label = "Difficult ($filteredDifficult)",
                                             color = CramColors.Difficult,
                                             selected = CramDifficulty.DIFFICULT in selectedCramDifficulties,
-                                            enabled = modeStats.difficultCount > 0,
+                                            enabled = filteredDifficult > 0,
                                             onClick = {
                                                 selectedCramDifficulties = if (CramDifficulty.DIFFICULT in selectedCramDifficulties) {
                                                     selectedCramDifficulties - CramDifficulty.DIFFICULT
@@ -587,20 +691,25 @@ fun DeckDetailScreen(
                                             modifier = Modifier.weight(1f)
                                         )
                                         CramSelectableOption(
-                                            label = "ALL (${modeStats.totalCards})",
+                                            label = "ALL ($filteredTotal)",
                                             color = MaterialTheme.colorScheme.secondary,
                                             selected = isAllSelected,
-                                            enabled = modeStats.totalCards > 0,
+                                            enabled = filteredTotal > 0,
                                             onClick = { selectedCramDifficulties = emptySet() },
                                             modifier = Modifier.weight(1f)
                                         )
                                     }
                                     Button(
-                                        onClick = { onStudyCram(selectedCramDifficulties) },
+                                        onClick = { onStudyCram(selectedCramDifficulties, effectiveCardFilter) },
                                         enabled = matchingCramCount > 0,
-                                        modifier = Modifier.fillMaxWidth()
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp)
                                     ) {
-                                        Text("START CRAMMING", fontWeight = FontWeight.Bold)
+                                        val cramLabel = when (effectiveCardFilter) {
+                                            StudyCardFilter.FLASHCARDS -> "START FLASHCARDS CRAM"
+                                            StudyCardFilter.MCQ -> "START MULTIPLE CHOICE CRAM"
+                                        }
+                                        Text(cramLabel, fontWeight = FontWeight.Bold)
                                     }
                                 }
                             }
@@ -609,8 +718,12 @@ fun DeckDetailScreen(
                         // Compact searchable category selector button
                         AssistChip(
                             onClick = { showCategoryDialog = true },
-                            leadingIcon = { Icon(Icons.Filled.Category, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                            label = { Text("Category: $currentCategoryName") }
+                            leadingIcon = { Icon(Icons.Rounded.Category, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            label = { Text("Category: $currentCategoryName") },
+                            colors = AssistChipDefaults.assistChipColors(
+                                labelColor = MaterialTheme.colorScheme.onSurface,
+                                leadingIconContentColor = MaterialTheme.colorScheme.primary
+                            )
                         )
                     }
                 }
@@ -625,10 +738,11 @@ fun DeckDetailScreen(
                     Text(
                         "Subdecks (${subdecks.size})",
                         style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onBackground
                     )
                     TextButton(onClick = { showNewSubdeckDialog = true }) {
-                        Icon(Icons.Filled.CreateNewFolder, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Rounded.CreateNewFolder, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(4.dp))
                         Text("New Subdeck")
                     }
@@ -637,12 +751,13 @@ fun DeckDetailScreen(
 
             if (subdecks.isEmpty() && deck.isMainDeck) {
                 item {
-                    Card(modifier = Modifier.fillMaxWidth()) {
+                    RushModernCard(modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.padding(16.dp)) {
                             Text(
                                 "No subdecks in ${deck.title} yet",
                                 style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Medium
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface
                             )
                         }
                     }
@@ -750,7 +865,8 @@ fun DeckDetailScreen(
                         Text(
                             "Flashcards ($totalCardCount)",
                             style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onBackground
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                             if (totalCardCount > 0 || cards.isNotEmpty()) {
@@ -762,7 +878,7 @@ fun DeckDetailScreen(
                                 }
                             }
                             TextButton(onClick = { showNewCardEditor = true }) {
-                                Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(4.dp))
                                 Text("Add Card")
                             }
@@ -781,12 +897,13 @@ fun DeckDetailScreen(
                     }
                 } else if (cards.isEmpty()) {
                     item {
-                        Card(modifier = Modifier.fillMaxWidth()) {
+                        RushModernCard(modifier = Modifier.fillMaxWidth()) {
                             Column(modifier = Modifier.padding(16.dp)) {
                                 Text(
                                     "No flashcards in ${deck.title}",
                                     style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Medium
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onSurface
                                 )
                             }
                         }
@@ -796,6 +913,8 @@ fun DeckDetailScreen(
                         item {
                             Surface(
                                 tonalElevation = 2.dp,
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                                 shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
@@ -823,7 +942,7 @@ fun DeckDetailScreen(
                                         onClick = { pendingBulkSwapIds = selectedCardIds.toList() },
                                         enabled = selectedCardIds.isNotEmpty()
                                     ) {
-                                        Icon(Icons.Filled.SwapHoriz, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Icon(Icons.Rounded.SwapHoriz, contentDescription = null, modifier = Modifier.size(18.dp))
                                         Spacer(Modifier.width(6.dp))
                                         Text("Swap (${selectedCardIds.size})")
                                     }
@@ -841,18 +960,11 @@ fun DeckDetailScreen(
                         }
                         val isSelected = card.id in selectedCardIds
 
-                        Card(
-                            colors = CardDefaults.cardColors(
-                                containerColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-                            ),
+                        RushGlassSubSurface(
+                            highlighted = isSelected,
+                            shape = RoundedCornerShape(16.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .then(
-                                    if (isSelected) {
-                                        Modifier.border(1.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(12.dp))
-                                    } else Modifier
-                                )
                                 .combinedClickable(
                                     enabled = !isMoveModeActive,
                                     onClick = {
@@ -870,7 +982,7 @@ fun DeckDetailScreen(
                                     }
                                 )
                         ) {
-                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -893,16 +1005,18 @@ fun DeckDetailScreen(
                                 }
                                 FormattedCardText(
                                     text = card.front,
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onSurface
                                 )
                                 if (frontFiles.isNotEmpty()) {
                                     LocalCardImageRow(files = frontFiles)
                                 }
                                 if (card.back.isNotBlank()) {
-                                    HorizontalDivider()
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
                                     FormattedCardText(
                                         text = card.back,
-                                        style = MaterialTheme.typography.bodyMedium
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurface
                                     )
                                 }
                                 if (backFiles.isNotEmpty()) {
@@ -927,13 +1041,13 @@ fun DeckDetailScreen(
                                     )
                                     Row {
                                         IconButton(onClick = { editingCard = card }) {
-                                            Icon(Icons.Filled.Edit, contentDescription = "Edit")
+                                            Icon(Icons.Rounded.Edit, contentDescription = "Edit", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                         }
                                         IconButton(onClick = { onDuplicateCard(card) }) {
-                                            Icon(Icons.Filled.ContentCopy, contentDescription = "Duplicate")
+                                            Icon(Icons.Rounded.ContentCopy, contentDescription = "Duplicate", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                         }
                                         IconButton(onClick = { onDeleteCard(card.id) }) {
-                                            Icon(Icons.Filled.Delete, contentDescription = "Delete")
+                                            Icon(Icons.Rounded.Delete, contentDescription = "Delete", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                         }
                                     }
                                 }
@@ -949,7 +1063,10 @@ fun DeckDetailScreen(
                                 if (isLoadingMoreCards) {
                                     CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.5.dp)
                                 } else {
-                                    OutlinedButton(onClick = onLoadMoreCards) {
+                                    OutlinedButton(
+                                        onClick = onLoadMoreCards,
+                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onBackground)
+                                    ) {
                                         Text("Load More (${cards.size} / $totalCardCount)")
                                     }
                                 }
@@ -1129,7 +1246,7 @@ fun DeckDetailScreen(
                         value = searchMove,
                         onValueChange = { searchMove = it },
                         label = { Text("Search Main Deck or Subdeck") },
-                        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -1243,7 +1360,7 @@ fun DeckDetailScreen(
                         value = searchBulkMove,
                         onValueChange = { searchBulkMove = it },
                         label = { Text("Search Main Deck or Subdeck") },
-                        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -1363,7 +1480,7 @@ fun DeckDetailScreen(
                         value = searchCardDest,
                         onValueChange = { searchCardDest = it },
                         label = { Text("Search destination deck or subdeck") },
-                        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -1451,7 +1568,7 @@ fun DeckDetailScreen(
                         value = catSearch,
                         onValueChange = { catSearch = it },
                         label = { Text("Search or create category") },
-                        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -1462,7 +1579,7 @@ fun DeckDetailScreen(
                                 catSearch = ""
                             }
                         ) {
-                            Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
                             Text("Create \"$q\"")
                         }
@@ -1514,7 +1631,15 @@ fun DeckDetailScreen(
         var includeProgress by remember { mutableStateOf(true) }
         AlertDialog(
             onDismissRequest = { pendingApkgExportFileName = null },
-            title = { Text("APKG Export Options") },
+            title = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    RushApkgIconBadge(size = 30.dp)
+                    Text("APKG Export Options")
+                }
+            },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
@@ -1525,7 +1650,7 @@ fun DeckDetailScreen(
                         Column {
                             Text("Export with Progress", fontWeight = FontWeight.SemiBold)
                             Text(
-                                "Includes review history, intervals, due dates, learning progress, media, and cloze cards.",
+                                "Includes review history, intervals, due dates, learning progress, media, cloze cards, RUSH categorization, and deck notes.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -1539,7 +1664,7 @@ fun DeckDetailScreen(
                         Column {
                             Text("Export without Progress", fontWeight = FontWeight.SemiBold)
                             Text(
-                                "Exports flashcard content, formatting, media, and cloze cards only (excludes review history).",
+                                "Exports flashcard content, formatting, media, cloze cards, RUSH categorization, and deck notes without review history.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -1619,12 +1744,128 @@ fun DeckDetailScreen(
 }
 
 @Composable
+private fun StudyFormatSelector(
+    modeStats: com.rush.flashcards.domain.DeckModeStats,
+    selectedFormat: StudyCardFilter,
+    onSelectFormat: (StudyCardFilter) -> Unit
+) {
+    val tokens = LocalRushThemeTokens.current
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            "Choose Study Format",
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            val flashcardsSelected = selectedFormat == StudyCardFilter.FLASHCARDS
+            val mcqSelected = selectedFormat == StudyCardFilter.MCQ
+
+            RushGlassSubSurface(
+                highlighted = flashcardsSelected,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .clickable { onSelectFormat(StudyCardFilter.FLASHCARDS) }
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                ) {
+                    val tint = when {
+                        flashcardsSelected && tokens.isDark -> Color.White
+                        flashcardsSelected -> MaterialTheme.colorScheme.primary
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                    Icon(
+                        imageVector = RushIcons.Flashcards,
+                        contentDescription = null,
+                        tint = tint,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Flashcards",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = when {
+                                flashcardsSelected && tokens.isDark -> Color.White
+                                flashcardsSelected -> MaterialTheme.colorScheme.primary
+                                else -> MaterialTheme.colorScheme.onSurface
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "${modeStats.flashcardCount} cards",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            RushGlassSubSurface(
+                highlighted = mcqSelected,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .clickable { onSelectFormat(StudyCardFilter.MCQ) }
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                ) {
+                    val tint = when {
+                        mcqSelected && tokens.isDark -> Color.White
+                        mcqSelected -> MaterialTheme.colorScheme.primary
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                    Icon(
+                        imageVector = RushIcons.MultipleChoice,
+                        contentDescription = null,
+                        tint = tint,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Multiple Choice",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = when {
+                                mcqSelected && tokens.isDark -> Color.White
+                                mcqSelected -> MaterialTheme.colorScheme.primary
+                                else -> MaterialTheme.colorScheme.onSurface
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "${modeStats.mcqCount} cards",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun StudyCategoryPill(label: String, color: Color, modifier: Modifier = Modifier) {
+    val shape = RoundedCornerShape(8.dp)
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
-            .clip(RoundedCornerShape(8.dp))
+            .clip(shape)
             .background(color)
+            .border(BorderStroke(0.75.dp, Color.White.copy(alpha = 0.25f)), shape)
             .padding(horizontal = 8.dp, vertical = 8.dp)
     ) {
         Text(
@@ -1665,19 +1906,32 @@ private fun CramSelectableOption(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val tokens = LocalRushThemeTokens.current
+    val resolvedAccent = if (tokens.isDark) {
+        when (color) {
+            CramColors.Easy -> Color(0xFF66E2A0)
+            CramColors.Moderate -> Color(0xFFF6CE5B)
+            CramColors.Difficult -> Color(0xFFFF8589)
+            else -> color
+        }
+    } else {
+        color
+    }
     Surface(
         shape = RoundedCornerShape(10.dp),
         color = when {
+            !enabled && tokens.isGlossy && tokens.isDark -> Color(0x10FFFFFF)
             !enabled -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-            selected -> color.copy(alpha = 0.24f)
-            else -> color.copy(alpha = 0.08f)
+            selected -> color.copy(alpha = if (tokens.isDark) 0.30f else 0.24f)
+            tokens.isGlossy && tokens.isDark -> Color(0x18FFFFFF)
+            else -> color.copy(alpha = 0.10f)
         },
         border = BorderStroke(
             width = if (selected) 2.dp else 1.dp,
             color = when {
                 !enabled -> MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)
-                selected -> color
-                else -> color.copy(alpha = 0.45f)
+                selected -> resolvedAccent
+                else -> resolvedAccent.copy(alpha = 0.45f)
             }
         ),
         modifier = modifier
@@ -1690,7 +1944,7 @@ private fun CramSelectableOption(
                 text = label,
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                color = if (enabled) color else MaterialTheme.colorScheme.onSurfaceVariant,
+                color = if (enabled) resolvedAccent else MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )

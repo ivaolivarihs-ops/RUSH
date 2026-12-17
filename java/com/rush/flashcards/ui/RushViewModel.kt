@@ -1,6 +1,7 @@
 package com.rush.flashcards.ui
 
 import android.app.Application
+import android.content.res.Configuration
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
@@ -19,11 +20,12 @@ import com.rush.flashcards.data.repository.ApkgDuplicateStrategy
 import com.rush.flashcards.data.repository.ApkgImportSummary
 import com.rush.flashcards.data.repository.GlobalSearchResults
 import com.rush.flashcards.domain.*
+import com.rush.flashcards.ui.theme.RushAppTheme
+import com.rush.flashcards.ui.theme.RushLauncherIconManager
+import com.rush.flashcards.ui.theme.RushThemePreferences
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.time.LocalDate
@@ -103,7 +105,37 @@ data class PendingApkgImport(
     val uri: Uri,
     val fileName: String,
     val preview: ApkgDuplicatePreview? = null,
-    val isScanning: Boolean = false
+    val isScanning: Boolean = false,
+    val keepDuplicateKeys: Set<String> = emptySet()
+)
+
+data class ImportDuplicateReviewItem(
+    val id: String,
+    val importedFront: String,
+    val importedBack: String,
+    val matchedFront: String,
+    val matchedBack: String,
+    val similarityPercent: Int,
+    val keep: Boolean = false
+)
+
+private data class PendingQuizletSetImport(
+    val studySet: ImportedStudySet,
+    val title: String?,
+    val parentDeckId: String?,
+    val url: String,
+    val setId: String?
+)
+
+private enum class QuizletReviewContext { SINGLE, BULK, FOLDER }
+
+data class DiagnosticActiveSessionState(
+    val assessment: DiagnosticAssessmentEntity? = null,
+    val results: List<DiagnosticQuestionResultEntity> = emptyList(),
+    val activeQuestion: DiagnosticQuestionResultEntity? = null,
+    val imagesByCard: Map<String, List<CardImageEntity>> = emptyMap(),
+    val isLoading: Boolean = false,
+    val isSubmitting: Boolean = false
 )
 
 class RushViewModel(application: Application) : AndroidViewModel(application) {
@@ -205,13 +237,14 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 when (session.itemType) {
                     MoveItemType.DECKS -> {
-                        val capture = repo.moveDecksToParentUndoable(
+                        val action = repo.moveDecksToParentTracked(
                             deckIds = session.selectedIds.toList(),
                             newParentDeckId = session.currentBrowsingDeckId
                         )
-                        val movedCount = capture.result
-                        recordUndo(capture.action)
-                        if (movedCount > 0) {
+                        if (action != null) {
+                            undoRedoManager.record(action)
+                            syncUndoState()
+                            val movedCount = action.beforeDecks.size
                             _statusMessage.value = "Moved $movedCount deck${if (movedCount == 1) "" else "s"}"
                         } else {
                             _statusMessage.value = "Cannot move a deck into itself or its subdeck"
@@ -219,13 +252,15 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     MoveItemType.CARDS -> {
                         val targetDeckId = session.currentBrowsingDeckId ?: return@launch
-                        val count = session.selectedIds.size
-                        recordUndo(
-                            repo.moveCardsToDeckUndoable(
-                                cardIds = session.selectedIds.toList(),
-                                targetDeckId = targetDeckId
-                            )
+                        val action = repo.moveCardsToDeckTracked(
+                            cardIds = session.selectedIds.toList(),
+                            targetDeckId = targetDeckId
                         )
+                        val count = action?.beforeCards?.size ?: session.selectedIds.size
+                        if (action != null) {
+                            undoRedoManager.record(action)
+                            syncUndoState()
+                        }
                         _statusMessage.value = "Moved $count flashcard${if (count == 1) "" else "s"}"
                     }
                 }
@@ -283,14 +318,24 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val deletedCategories: StateFlow<List<CategoryEntity>> = repo.observeDeletedCategories()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-    val themeMode: StateFlow<String> = repo.observeSettings()
-        .map { list -> list.firstOrNull { it.key == "theme_mode" }?.value ?: "system" }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "system")
-    val textScale: StateFlow<Float> = repo.observeSettings()
-        .map { list ->
-            list.firstOrNull { it.key == "text_scale" }?.value?.toFloatOrNull()?.coerceIn(0.85f, 1.35f) ?: 1.0f
-        }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 1.0f)
+    private val initialSavedThemeMode: String? = RushThemePreferences.getSavedThemeMode(application)
+    private val initialSavedTextScale: Float = RushThemePreferences.getSavedTextScale(application)
+
+    private val _themeMode = MutableStateFlow(initialSavedThemeMode ?: "system")
+    val themeMode: StateFlow<String> = _themeMode.asStateFlow()
+
+    private val _textScale = MutableStateFlow(initialSavedTextScale)
+    val textScale: StateFlow<Float> = _textScale.asStateFlow()
+
+    private val _isThemeReady = MutableStateFlow(initialSavedThemeMode != null)
+    val isThemeReady: StateFlow<Boolean> = _isThemeReady.asStateFlow()
+
+    @Volatile
+    private var pendingThemeWrites = 0
+
+    @Volatile
+    private var pendingScaleWrites = 0
+
     val timerEnabled: StateFlow<Boolean> = repo.observeSettings()
         .map { list -> list.firstOrNull { it.key == "timer_enabled" }?.value == "true" }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
@@ -316,6 +361,25 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     private val _activeDeckCards = MutableStateFlow(DeckCardsPagingState(deckId = ""))
     val activeDeckCards: StateFlow<DeckCardsPagingState> = _activeDeckCards.asStateFlow()
 
+    // --- Smart Weekly Diagnostic Assessment State ---
+    val homeDiagnosticState: StateFlow<HomeDiagnosticState> = repo.observeHomeDiagnosticState()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), HomeDiagnosticState())
+
+    val completedDiagnostics: StateFlow<List<DiagnosticAssessmentEntity>> = repo.observeCompletedDiagnostics()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _diagnosticPoolPreview = MutableStateFlow<DiagnosticPoolPreview?>(null)
+    val diagnosticPoolPreview: StateFlow<DiagnosticPoolPreview?> = _diagnosticPoolPreview.asStateFlow()
+
+    private val _activeDiagnosticSession = MutableStateFlow(DiagnosticActiveSessionState())
+    val activeDiagnosticSession: StateFlow<DiagnosticActiveSessionState> = _activeDiagnosticSession.asStateFlow()
+
+    private val _diagnosticResultsReport = MutableStateFlow<DiagnosticResultsReport?>(null)
+    val diagnosticResultsReport: StateFlow<DiagnosticResultsReport?> = _diagnosticResultsReport.asStateFlow()
+
+    private val _isLoadingDiagnosticResults = MutableStateFlow(false)
+    val isLoadingDiagnosticResults: StateFlow<Boolean> = _isLoadingDiagnosticResults.asStateFlow()
+
     init {
         val prevMutated = repo.onDataMutated
         repo.onDataMutated = {
@@ -328,6 +392,31 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
                 refreshActiveDeckCards(activeId)
             }
             prevMutated?.invoke()
+        }
+        viewModelScope.launch {
+            repo.observeSettings().collect { list ->
+                val dbTheme = list.firstOrNull { it.key == "theme_mode" }?.value?.takeIf { it.isNotBlank() }
+                if (pendingThemeWrites == 0) {
+                    val cachedTheme = RushThemePreferences.getSavedThemeMode(getApplication())
+                    if (cachedTheme == null && dbTheme != null) {
+                        _themeMode.value = dbTheme
+                        RushThemePreferences.saveThemeMode(getApplication(), dbTheme)
+                    } else if (cachedTheme != null && dbTheme != null && dbTheme != _themeMode.value) {
+                        _themeMode.value = dbTheme
+                        RushThemePreferences.saveThemeMode(getApplication(), dbTheme)
+                    }
+                }
+
+                val dbScale = list.firstOrNull { it.key == "text_scale" }?.value?.toFloatOrNull()?.coerceIn(0.85f, 1.35f)
+                if (pendingScaleWrites == 0 && dbScale != null && dbScale != _textScale.value) {
+                    _textScale.value = dbScale
+                    RushThemePreferences.saveTextScale(getApplication(), dbScale)
+                }
+
+                if (!_isThemeReady.value) {
+                    _isThemeReady.value = true
+                }
+            }
         }
         viewModelScope.launch {
             driveCoordinator.events.collect { msg ->
@@ -357,6 +446,13 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     private val _quizletBulkState = MutableStateFlow(QuizletBulkImportState())
     val quizletBulkState: StateFlow<QuizletBulkImportState> = _quizletBulkState.asStateFlow()
     private var quizletWebViewParentDeckId: String? = null
+
+    private val _importDuplicateReview = MutableStateFlow<List<ImportDuplicateReviewItem>>(emptyList())
+    val importDuplicateReview: StateFlow<List<ImportDuplicateReviewItem>> = _importDuplicateReview.asStateFlow()
+    private var pendingQuizletImports: List<PendingQuizletSetImport> = emptyList()
+    private var pendingQuizletContext: QuizletReviewContext? = null
+    private var pendingQuizletFolderTitle: String? = null
+    private var pendingSingleQuizletSuccess: ((String) -> Unit)? = null
 
     private val _bulkRawText = MutableStateFlow("")
     val bulkRawText: StateFlow<String> = _bulkRawText.asStateFlow()
@@ -506,37 +602,48 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     fun observeDecksByCategory(categoryId: String): Flow<List<DeckWithStats>> = repo.observeDecksByCategory(categoryId)
     fun observeFavoriteCards(query: String): Flow<List<CardSearchHit>> = repo.observeFavoriteCards(query)
 
-    suspend fun loadCombinedMainDeckQueue(mainDeckId: String): List<CardEntity> {
+    suspend fun loadCombinedMainDeckQueue(
+        mainDeckId: String,
+        cardFilter: StudyCardFilter? = null
+    ): List<CardEntity> {
         return withContext(Dispatchers.IO) {
             val cardsBySub = repo.getCardsBySubdeckForMainDeck(mainDeckId)
-            DeckOrganizer.buildCombinedMainDeckQueue(cardsBySub)
+            DeckOrganizer.buildCombinedMainDeckQueue(cardsBySub, cardFilter = cardFilter)
         }
     }
 
     suspend fun loadCombinedMainDeckQueueWithNextDue(
         mainDeckId: String,
-        typeFilter: StudyContentType? = null
+        cardFilter: StudyCardFilter? = null
     ): Pair<List<CardEntity>, Long?> {
         return withContext(Dispatchers.IO) {
+            val now = System.currentTimeMillis()
             val cardsBySub = repo.getCardsBySubdeckForMainDeck(mainDeckId)
-            val recall = StudyQueues.recall(cardsBySub, typeFilter)
-            recall.cards to recall.nextDueAtMs
+            val queue = DeckOrganizer.buildCombinedMainDeckQueue(
+                cardsBySub,
+                nowMs = now,
+                cardFilter = cardFilter
+            )
+            val nextDue = DeckOrganizer.nextDueTimestamp(
+                cardsBySub.values.flatten(),
+                nowMs = now,
+                cardFilter = cardFilter
+            )
+            queue to nextDue
         }
     }
-
-    /** What the Flashcards/MCQ selection screen shows: per available type, counts that match the real queues. */
-    suspend fun loadStudyTypeOptions(rootDeckId: String, cramDifficulties: Set<CramDifficulty>): List<StudyTypeOption> =
-        withContext(Dispatchers.IO) {
-            StudyTypeFilter.buildOptions(repo.getAllCardsInScope(rootDeckId), cramDifficulties = cramDifficulties)
-        }
 
     fun moveCardsToDeck(cardIds: List<String>, targetDeckId: String) {
         if (cardIds.isEmpty() || _isExecutingMove.value) return
         viewModelScope.launch {
             _isExecutingMove.value = true
             try {
-                recordUndo(repo.moveCardsToDeckUndoable(cardIds, targetDeckId))
-                _statusMessage.value = "Moved ${cardIds.size} card(s)"
+                val action = repo.moveCardsToDeckTracked(cardIds, targetDeckId)
+                if (action != null) {
+                    undoRedoManager.record(action)
+                    syncUndoState()
+                }
+                _statusMessage.value = "Moved ${action?.beforeCards?.size ?: cardIds.size} card(s)"
             } finally {
                 _isExecutingMove.value = false
             }
@@ -546,22 +653,34 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     fun softDeleteCards(cardIds: List<String>) {
         if (cardIds.isEmpty()) return
         viewModelScope.launch {
-            recordUndo(repo.softDeleteCardsUndoable(cardIds))
-            _statusMessage.value = "Moved ${cardIds.size} card(s) to Trash"
+            val action = repo.softDeleteCardsBatchTracked(cardIds)
+            if (action != null) {
+                undoRedoManager.record(action)
+                syncUndoState()
+            }
+            _statusMessage.value = "Moved ${action?.beforeCards?.size ?: cardIds.size} card(s) to Trash"
         }
     }
 
-    suspend fun loadCombinedCramQueue(rootDeckId: String, filterDifficulty: CramDifficulty?): List<CardEntity> =
-        loadCombinedCramQueue(rootDeckId, if (filterDifficulty != null) setOf(filterDifficulty) else emptySet())
+    suspend fun loadCombinedCramQueue(
+        rootDeckId: String,
+        filterDifficulty: CramDifficulty?,
+        cardFilter: StudyCardFilter? = null
+    ): List<CardEntity> =
+        loadCombinedCramQueue(
+            rootDeckId,
+            if (filterDifficulty != null) setOf(filterDifficulty) else emptySet(),
+            cardFilter
+        )
 
     suspend fun loadCombinedCramQueue(
         rootDeckId: String,
         filterDifficulties: Set<CramDifficulty>,
-        typeFilter: StudyContentType? = null
+        cardFilter: StudyCardFilter? = null
     ): List<CardEntity> {
         return withContext(Dispatchers.IO) {
             val cards = repo.getAllCardsInScope(rootDeckId)
-            StudyQueues.cram(cards, typeFilter, filterDifficulties)
+            DeckOrganizer.buildCramQueue(cards, filterDifficulties, cardFilter = cardFilter)
         }
     }
 
@@ -574,13 +693,15 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         if (title.isBlank()) return
         viewModelScope.launch {
-            repo.createDeck(
+            val deck = repo.createDeck(
                 title = title,
                 description = description,
                 categoryId = categoryId,
                 parentDeckId = parentDeckId,
                 isMainDeck = isMainDeck
             )
+            undoRedoManager.record(UndoableAction.CreateDeck(deck))
+            syncUndoState()
             _statusMessage.value = "Created '$title'"
         }
     }
@@ -602,6 +723,8 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
                 parentDeckId = parentDeckId,
                 isMainDeck = isMainDeck
             )
+            undoRedoManager.record(UndoableAction.CreateDeck(deck))
+            syncUndoState()
             _statusMessage.value = "Created '${deck.title}'"
             onCreated(deck.id)
         }
@@ -609,9 +732,21 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
 
     fun moveSubdeck(deckId: String, newParentDeckId: String?) {
         viewModelScope.launch {
-            val capture = repo.moveSubdeckUndoable(deckId, newParentDeckId)
-            val moved = capture.result
-            recordUndo(capture.action)
+            val before = repo.getDeckById(deckId)
+            val moved = repo.moveSubdeck(deckId, newParentDeckId)
+            if (moved && before != null) {
+                val after = repo.getDeckById(deckId)
+                if (after != null && before != after) {
+                    undoRedoManager.record(
+                        UndoableAction.UpdateDecks(
+                            description = "Move deck",
+                            beforeDecks = listOf(before),
+                            afterDecks = listOf(after)
+                        )
+                    )
+                    syncUndoState()
+                }
+            }
             _statusMessage.value = if (moved) "Moved deck" else "Cannot move a deck into itself or its subdeck"
         }
     }
@@ -621,10 +756,11 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _isExecutingMove.value = true
             try {
-                val capture = repo.moveDecksToParentUndoable(deckIds, newParentDeckId)
-                val movedCount = capture.result
-                recordUndo(capture.action)
-                if (movedCount > 0) {
+                val action = repo.moveDecksToParentTracked(deckIds, newParentDeckId)
+                if (action != null) {
+                    undoRedoManager.record(action)
+                    syncUndoState()
+                    val movedCount = action.beforeDecks.size
                     _statusMessage.value = "Moved $movedCount deck(s)"
                 } else {
                     _statusMessage.value = "Cannot move a deck into itself or its subdeck"
@@ -638,8 +774,11 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     fun deleteDecksBatch(deckIds: List<String>) {
         if (deckIds.isEmpty()) return
         viewModelScope.launch {
-            // One undo step for the whole bulk delete.
-            recordUndo(repo.softDeleteDecksUndoable(deckIds))
+            val action = repo.softDeleteDecksTracked(deckIds)
+            if (action != null) {
+                undoRedoManager.record(action)
+                syncUndoState()
+            }
             _statusMessage.value = "Moved ${deckIds.distinct().size} deck(s) to Trash"
         }
     }
@@ -647,8 +786,11 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     fun deleteCardsBatch(cardIds: List<String>) {
         if (cardIds.isEmpty()) return
         viewModelScope.launch {
-            // One undo step for the whole bulk delete.
-            recordUndo(repo.softDeleteCardsUndoable(cardIds))
+            val action = repo.softDeleteCardsBatchTracked(cardIds)
+            if (action != null) {
+                undoRedoManager.record(action)
+                syncUndoState()
+            }
             _statusMessage.value = "Moved ${cardIds.distinct().size} card(s) to Trash"
         }
     }
@@ -656,7 +798,20 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     fun reorderDecks(orderedDeckIds: List<String>) {
         if (orderedDeckIds.isEmpty()) return
         viewModelScope.launch {
-            recordUndo(repo.updateDeckOrdersUndoable(orderedDeckIds))
+            val beforeDecks = repo.getDecksByIds(orderedDeckIds)
+            repo.updateDeckOrders(orderedDeckIds)
+            val afterDecks = repo.getDecksByIds(orderedDeckIds)
+            if (beforeDecks.isNotEmpty() && beforeDecks != afterDecks) {
+                undoRedoManager.recordGrouped(
+                    action = UndoableAction.UpdateDecks(
+                        description = "Reorder decks",
+                        beforeDecks = beforeDecks,
+                        afterDecks = afterDecks
+                    ),
+                    groupKey = "reorder_decks:${orderedDeckIds.sorted().joinToString(",")}"
+                )
+                syncUndoState()
+            }
         }
     }
 
@@ -669,31 +824,94 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
 
     fun swapCardImages(cardId: String) {
         viewModelScope.launch {
-            recordUndo(repo.swapCardImagesSideUndoable(cardId))
+            val beforeCard = repo.getCardById(cardId) ?: return@launch
+            val beforeImages = repo.getImagesForCardIds(listOf(cardId))[cardId].orEmpty()
+            repo.swapCardImagesSide(cardId)
+            val afterImages = repo.getImagesForCardIds(listOf(cardId))[cardId].orEmpty()
+            if (beforeImages != afterImages) {
+                undoRedoManager.record(
+                    UndoableAction.UpdateCards(
+                        description = "Swap card images",
+                        beforeCards = listOf(beforeCard),
+                        afterCards = listOf(beforeCard),
+                        beforeImages = beforeImages,
+                        afterImages = afterImages,
+                        includeImages = true
+                    )
+                )
+                syncUndoState()
+            }
         }
     }
 
     fun swapCardsFrontAndBack(cardIds: List<String>) {
         if (cardIds.isEmpty()) return
         viewModelScope.launch {
-            val capture = repo.swapCardsFrontAndBackUndoable(cardIds)
-            val count = capture.result
-            recordUndo(capture.action)
+            val distinctIds = cardIds.distinct()
+            val beforeCards = repo.getCardsByIds(distinctIds).filter { it.deletedAt == null }
+            val beforeImages = repo.getImagesForCardIds(beforeCards.map { it.id }).values.flatten()
+            val count = repo.swapCardsFrontAndBack(distinctIds)
+            if (count > 0 && beforeCards.isNotEmpty()) {
+                val afterCards = repo.getCardsByIds(beforeCards.map { it.id })
+                val afterImages = repo.getImagesForCardIds(beforeCards.map { it.id }).values.flatten()
+                undoRedoManager.record(
+                    UndoableAction.UpdateCards(
+                        description = if (count == 1) "Swap front & back" else "Swap front & back ($count cards)",
+                        beforeCards = beforeCards,
+                        afterCards = afterCards,
+                        beforeImages = beforeImages,
+                        afterImages = afterImages,
+                        includeImages = true
+                    )
+                )
+                syncUndoState()
+            }
             _statusMessage.value = "Swapped front & back for $count card(s)"
         }
     }
 
     fun swapDeckTreeFrontAndBack(rootDeckId: String) {
         viewModelScope.launch {
-            val capture = repo.swapDeckTreeFrontAndBackUndoable(rootDeckId)
-            val count = capture.result
-            recordUndo(capture.action)
+            val scopeCards = repo.getAllCardsInScope(rootDeckId)
+            val scopeIds = scopeCards.map { it.id }
+            val beforeImages = repo.getImagesForCardIds(scopeIds).values.flatten()
+            val count = repo.swapDeckTreeFrontAndBack(rootDeckId)
+            if (count > 0 && scopeCards.isNotEmpty()) {
+                val afterCards = repo.getCardsByIds(scopeIds)
+                val afterImages = repo.getImagesForCardIds(scopeIds).values.flatten()
+                undoRedoManager.record(
+                    UndoableAction.UpdateCards(
+                        description = "Swap deck front & back ($count cards)",
+                        beforeCards = scopeCards,
+                        afterCards = afterCards,
+                        beforeImages = beforeImages,
+                        afterImages = afterImages,
+                        includeImages = true
+                    )
+                )
+                syncUndoState()
+            }
             _statusMessage.value = "Swapped front & back for $count card(s)"
         }
     }
 
     fun renameDeck(deckId: String, newTitle: String) {
-        viewModelScope.launch { recordUndo(repo.renameDeckUndoable(deckId, newTitle)) }
+        viewModelScope.launch {
+            val before = repo.getDeckById(deckId)
+            repo.renameDeck(deckId, newTitle)
+            val after = repo.getDeckById(deckId)
+            if (before != null && after != null && before != after) {
+                undoRedoManager.recordGrouped(
+                    action = UndoableAction.UpdateDecks(
+                        description = "Rename deck",
+                        beforeDecks = listOf(before),
+                        afterDecks = listOf(after)
+                    ),
+                    groupKey = "rename_deck:$deckId"
+                )
+                syncUndoState()
+            }
+        }
     }
 
     fun toggleDeckFavorite(deckId: String, current: Boolean) {
@@ -705,12 +923,29 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun assignDeckCategory(deckId: String, categoryId: String?) {
-        viewModelScope.launch { recordUndo(repo.assignDeckCategoryUndoable(deckId, categoryId)) }
+        viewModelScope.launch {
+            val before = repo.getDeckById(deckId)
+            repo.assignDeckCategory(deckId, categoryId)
+            val after = repo.getDeckById(deckId)
+            if (before != null && after != null && before != after) {
+                undoRedoManager.recordGrouped(
+                    action = UndoableAction.UpdateDecks(
+                        description = "Change deck category",
+                        beforeDecks = listOf(before),
+                        afterDecks = listOf(after)
+                    ),
+                    groupKey = "deck_category:$deckId"
+                )
+                syncUndoState()
+            }
+        }
     }
 
     fun deleteDeck(deckId: String) {
         viewModelScope.launch {
-            recordUndo(repo.softDeleteDecksUndoable(listOf(deckId)))
+            val deletedAt = repo.softDeleteDeck(deckId)
+            undoRedoManager.record(UndoableAction.SoftDeleteDeck(deckId, deletedAt))
+            syncUndoState()
             _statusMessage.value = "Moved to Trash"
         }
     }
@@ -726,7 +961,9 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         if (front.isBlank() || (back.isBlank() && !ClozeParser.hasClozeSyntax(front))) return
         viewModelScope.launch {
-            repo.addCard(deckId, front, back, notes, explicitCardType, manualOverride, mcqMetadata)
+            val created = repo.addCard(deckId, front, back, notes, explicitCardType, manualOverride, mcqMetadata)
+            undoRedoManager.record(UndoableAction.CreateCard(card = created))
+            syncUndoState()
         }
     }
 
@@ -744,10 +981,13 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
         if (front.isBlank() || (back.isBlank() && !ClozeParser.hasClozeSyntax(front))) return
         viewModelScope.launch {
             val card = repo.addCard(deckId, front, back, notes, explicitCardType, manualOverride, mcqMetadata)
-            withContext(Dispatchers.IO) {
+            val savedImages = withContext(Dispatchers.IO) {
                 frontImgUris.forEach { uri -> runCatching { repo.attachImageToCard(card.id, CardSide.FRONT, uri) } }
                 backImgUris.forEach { uri -> runCatching { repo.attachImageToCard(card.id, CardSide.BACK, uri) } }
+                repo.getImagesForCardIds(listOf(card.id))[card.id].orEmpty()
             }
+            undoRedoManager.record(UndoableAction.CreateCard(card = card, images = savedImages))
+            syncUndoState()
             _statusMessage.value = "Card added"
         }
     }
@@ -765,7 +1005,8 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         if (newFront.isBlank() || (newBack.isBlank() && !ClozeParser.hasClozeSyntax(newFront))) return
         viewModelScope.launch {
-            val action = repo.updateCardContentUndoable(
+            val beforeCard = repo.getCardById(card.id) ?: card
+            val afterCard = repo.updateCardContent(
                 card = card,
                 newFront = newFront,
                 newBack = newBack,
@@ -776,19 +1017,24 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
                 manualOverride = manualOverride,
                 mcqMetadata = mcqMetadata
             )
-            // Editor autosaves fire repeatedly while typing; consecutive saves of the same card are one undo step.
-            if (action is UndoableAction.DataChange) {
-                undoRedoManager.recordCoalescing(action, "card:${card.id}")
-                syncUndoState()
-            } else {
-                recordUndo(action)
-            }
+            undoRedoManager.recordGrouped(
+                action = UndoableAction.UpdateCards(
+                    description = "Edit card",
+                    beforeCards = listOf(beforeCard),
+                    afterCards = listOf(afterCard)
+                ),
+                groupKey = "update_card:${card.id}"
+            )
+            syncUndoState()
         }
     }
 
     fun duplicateCard(card: CardEntity) {
         viewModelScope.launch {
-            repo.duplicateCard(card)
+            val copy = repo.duplicateCard(card)
+            val images = repo.getImagesForCardIds(listOf(copy.id))[copy.id].orEmpty()
+            undoRedoManager.record(UndoableAction.CreateCard(card = copy, images = images))
+            syncUndoState()
             _statusMessage.value = "Card duplicated"
         }
     }
@@ -796,7 +1042,23 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     fun attachImageToCard(cardId: String, side: CardSide, uri: Uri) {
         viewModelScope.launch {
             runCatching {
+                val beforeCard = repo.getCardById(cardId)
+                val beforeImages = repo.getImagesForCardIds(listOf(cardId))[cardId].orEmpty()
                 withContext(Dispatchers.IO) { repo.attachImageToCard(cardId, side, uri) }
+                val afterImages = repo.getImagesForCardIds(listOf(cardId))[cardId].orEmpty()
+                if (beforeCard != null && beforeImages != afterImages) {
+                    undoRedoManager.record(
+                        UndoableAction.UpdateCards(
+                            description = "Add card image",
+                            beforeCards = listOf(beforeCard),
+                            afterCards = listOf(beforeCard),
+                            beforeImages = beforeImages,
+                            afterImages = afterImages,
+                            includeImages = true
+                        )
+                    )
+                    syncUndoState()
+                }
             }.onFailure { e ->
                 _statusMessage.value = "Image error: ${e.localizedMessage}"
             }
@@ -805,7 +1067,23 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
 
     fun removeCardImage(image: CardImageEntity) {
         viewModelScope.launch {
+            val beforeCard = repo.getCardById(image.cardId)
+            val beforeImages = repo.getImagesForCardIds(listOf(image.cardId))[image.cardId].orEmpty()
             withContext(Dispatchers.IO) { repo.removeCardImage(image) }
+            val afterImages = repo.getImagesForCardIds(listOf(image.cardId))[image.cardId].orEmpty()
+            if (beforeCard != null && beforeImages != afterImages) {
+                undoRedoManager.record(
+                    UndoableAction.UpdateCards(
+                        description = "Remove card image",
+                        beforeCards = listOf(beforeCard),
+                        afterCards = listOf(beforeCard),
+                        beforeImages = beforeImages,
+                        afterImages = afterImages,
+                        includeImages = true
+                    )
+                )
+                syncUndoState()
+            }
         }
     }
 
@@ -825,7 +1103,9 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteCard(cardId: String) {
         viewModelScope.launch {
-            recordUndo(repo.softDeleteCardsUndoable(listOf(cardId)))
+            repo.softDeleteCard(cardId)
+            undoRedoManager.record(UndoableAction.SoftDeleteCard(cardId, System.currentTimeMillis()))
+            syncUndoState()
         }
     }
 
@@ -837,57 +1117,30 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private val undoRedoMutex = Mutex()
-
-    /** Records one undo step (no-op when [action] is null, i.e. nothing changed). */
-    private fun recordUndo(action: UndoableAction?) {
-        if (action == null) return
-        undoRedoManager.record(action)
+    fun undo() {
+        val action = undoRedoManager.popUndo() ?: return
         syncUndoState()
-    }
-
-    fun undo() = runUndoRedo(isUndo = true)
-
-    fun redo() = runUndoRedo(isUndo = false)
-
-    private fun runUndoRedo(isUndo: Boolean) {
         viewModelScope.launch {
-            // Serialized so rapid taps can never interleave two undo/redo operations.
-            undoRedoMutex.withLock {
-                // Move the entry to the opposite stack first (original behaviour), so an action recorded
-                // while the database work is in flight can never be mistaken for this one.
-                val action = (if (isUndo) undoRedoManager.popUndo() else undoRedoManager.popRedo()) ?: return@withLock
-                val result = try {
-                    if (isUndo) repo.applyUndo(action) else repo.applyRedo(action)
-                } catch (e: Exception) {
-                    // The database transaction was rolled back: nothing was applied.
-                    UndoApplyResult.Failed(e.localizedMessage ?: "Unexpected error")
-                }
-                when (result) {
-                    is UndoApplyResult.Applied ->
-                        _statusMessage.value = (if (isUndo) "Undid: " else "Redid: ") + action.description
-                    is UndoApplyResult.Failed -> {
-                        // It can no longer be applied (e.g. a deck was permanently deleted), so drop it from
-                        // the stack it was just moved to instead of leaving a dead entry that blocks the stack.
-                        if (isUndo) undoRedoManager.discardRedo() else undoRedoManager.discardUndo()
-                        _statusMessage.value = "Couldn't ${if (isUndo) "undo" else "redo"} \"${action.description}\": ${result.reason}"
-                    }
-                }
+            undoRedoManager.beginApplying()
+            try {
+                repo.applyUndo(action)
+            } finally {
+                undoRedoManager.endApplying()
                 syncUndoState()
             }
         }
     }
 
-    /** Manually (re)classifies cards as Flashcards or MCQ; `null` re-runs automatic detection. One undo step. */
-    fun classifyCards(cardIds: List<String>, target: StudyContentType?) {
-        if (cardIds.isEmpty()) return
+    fun redo() {
+        val action = undoRedoManager.popRedo() ?: return
+        syncUndoState()
         viewModelScope.launch {
-            val capture = repo.classifyCardsUndoable(cardIds, target)
-            recordUndo(capture.action)
-            _statusMessage.value = when {
-                capture.result == 0 -> "No card type changes"
-                target == null -> "Auto-detected type for ${capture.result} card(s)"
-                else -> "Set ${capture.result} card(s) to ${target.label}"
+            undoRedoManager.beginApplying()
+            try {
+                repo.applyRedo(action)
+            } finally {
+                undoRedoManager.endApplying()
+                syncUndoState()
             }
         }
     }
@@ -935,18 +1188,45 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     fun createCategory(name: String) {
         if (name.isBlank()) return
         viewModelScope.launch {
-            repo.createCategory(name)
+            val created = repo.createCategory(name)
+            undoRedoManager.record(
+                UndoableAction.CategoryMutation(
+                    description = "Create category '${created.name}'",
+                    beforeCategory = null,
+                    afterCategory = created
+                )
+            )
+            syncUndoState()
             _statusMessage.value = "Created category '$name'"
         }
     }
 
     fun renameCategory(categoryId: String, newName: String) {
-        viewModelScope.launch { recordUndo(repo.renameCategoryUndoable(categoryId, newName)) }
+        viewModelScope.launch {
+            val before = repo.getCategoryById(categoryId)
+            repo.renameCategory(categoryId, newName)
+            val after = repo.getCategoryById(categoryId)
+            if (before != null && after != null && before != after) {
+                undoRedoManager.recordGrouped(
+                    action = UndoableAction.CategoryMutation(
+                        description = "Rename category '${after.name}'",
+                        beforeCategory = before,
+                        afterCategory = after
+                    ),
+                    groupKey = "rename_category:$categoryId"
+                )
+                syncUndoState()
+            }
+        }
     }
 
     fun deleteCategory(category: CategoryEntity) {
         viewModelScope.launch {
-            recordUndo(repo.softDeleteCategoryUndoable(category.id))
+            val action = repo.softDeleteCategoryTracked(category.id)
+            if (action != null) {
+                undoRedoManager.record(action)
+                syncUndoState()
+            }
             _statusMessage.value = "Deleted category '${category.name}'. Associated decks and cards were kept."
         }
     }
@@ -962,10 +1242,17 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
             _isImporting.value = true
             when (val res = quizletImporter.importFromUrl(url)) {
                 is ImportResult.Success -> {
-                    val deck = repo.saveImportedStudySet(res.studySet, customTitle, parentDeckId = quizletWebViewParentDeckId)
-                    quizletWebViewParentDeckId = null
-                    _statusMessage.value = "Imported '${deck.title}' (${res.studySet.cards.size} cards)"
-                    onSuccess(deck.id)
+                    stageQuizletImports(
+                        imports = listOf(PendingQuizletSetImport(
+                            studySet = res.studySet,
+                            title = customTitle,
+                            parentDeckId = quizletWebViewParentDeckId,
+                            url = url,
+                            setId = quizletImporter.extractSetId(url)
+                        )),
+                        context = QuizletReviewContext.SINGLE,
+                        onSingleSuccess = onSuccess
+                    )
                 }
                 is ImportResult.RequiresWebView -> {
                     _quizletWebViewRequest.value = res
@@ -982,10 +1269,17 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
             when (val res = quizletImporter.parseWebViewPayload(payloadJson, req.url, req.fallbackTitle)) {
                 is ImportResult.Success -> {
                     _quizletWebViewRequest.value = null
-                    val deck = repo.saveImportedStudySet(res.studySet, customTitle, parentDeckId = quizletWebViewParentDeckId)
-                    quizletWebViewParentDeckId = null
-                    _statusMessage.value = "Imported '${deck.title}' (${res.studySet.cards.size} cards)"
-                    onSuccess(deck.id)
+                    stageQuizletImports(
+                        imports = listOf(PendingQuizletSetImport(
+                            studySet = res.studySet,
+                            title = customTitle,
+                            parentDeckId = quizletWebViewParentDeckId,
+                            url = req.url,
+                            setId = req.setId
+                        )),
+                        context = QuizletReviewContext.SINGLE,
+                        onSingleSuccess = onSuccess
+                    )
                 }
                 is ImportResult.Error -> {
                     _statusMessage.value = res.message
@@ -996,6 +1290,179 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun dismissQuizletWebView() { _quizletWebViewRequest.value = null }
+
+    private suspend fun stageQuizletImports(
+        imports: List<PendingQuizletSetImport>,
+        context: QuizletReviewContext,
+        folderTitle: String? = null,
+        onSingleSuccess: ((String) -> Unit)? = null
+    ) {
+        pendingQuizletImports = imports
+        pendingQuizletContext = context
+        pendingQuizletFolderTitle = folderTitle
+        pendingSingleQuizletSuccess = onSingleSuccess
+
+        val existingCards = repo.getAllCardsOnce()
+        val duplicateRows = withContext(Dispatchers.Default) {
+            val seenPairs = existingCards
+            .asSequence()
+            .filter { it.deletedAt == null }
+            .map { it.front to it.back }
+            .toList()
+            val duplicateIndex = ImportDuplicateDetector.index(seenPairs)
+            buildList {
+                imports.forEachIndexed { setIndex, item ->
+                    item.studySet.cards.forEachIndexed { cardIndex, card ->
+                        val match = duplicateIndex.findMatch(card.front, card.back)
+                        if (match != null) {
+                            add(
+                                ImportDuplicateReviewItem(
+                                    id = "$setIndex:$cardIndex",
+                                    importedFront = card.front,
+                                    importedBack = card.back,
+                                    matchedFront = match.matchedFront,
+                                    matchedBack = match.matchedBack,
+                                    similarityPercent = match.similarityPercent
+                                )
+                            )
+                        }
+                        duplicateIndex.add(card.front, card.back)
+                    }
+                }
+            }
+        }
+        _importDuplicateReview.value = duplicateRows
+        if (duplicateRows.isEmpty()) {
+            commitPendingQuizletImports()
+        } else {
+            _statusMessage.value = "Review ${duplicateRows.size} likely duplicate card(s) before import"
+        }
+    }
+
+    fun setImportDuplicateKeep(id: String, keep: Boolean) {
+        _importDuplicateReview.update { rows ->
+            rows.map { if (it.id == id) it.copy(keep = keep) else it }
+        }
+    }
+
+    fun cancelDuplicateImportReview() {
+        when (pendingQuizletContext) {
+            QuizletReviewContext.BULK -> _quizletBulkState.update { it.copy(isRunning = false, currentTitle = "") }
+            QuizletReviewContext.FOLDER -> _quizletFolderState.update { it.copy(isImporting = false, currentTitle = "") }
+            else -> Unit
+        }
+        pendingQuizletImports = emptyList()
+        pendingQuizletContext = null
+        pendingQuizletFolderTitle = null
+        pendingSingleQuizletSuccess = null
+        quizletWebViewParentDeckId = null
+        _importDuplicateReview.value = emptyList()
+        _statusMessage.value = "Import cancelled"
+    }
+
+    fun confirmDuplicateImportReview() {
+        if (pendingQuizletImports.isEmpty()) return
+        viewModelScope.launch { commitPendingQuizletImports() }
+    }
+
+    private suspend fun commitPendingQuizletImports() {
+        val imports = pendingQuizletImports
+        val context = pendingQuizletContext
+        if (imports.isEmpty() || context == null) return
+        val decisions = _importDuplicateReview.value.associate { it.id to it.keep }
+        _isImporting.value = true
+        try {
+            val importableCounts = imports.mapIndexed { setIndex, item ->
+                item.studySet.cards.indices.count { cardIndex -> decisions["$setIndex:$cardIndex"] != false }
+            }
+            val folderMainDeck = if (pendingQuizletFolderTitle != null && importableCounts.any { it > 0 }) {
+                repo.createDeck(
+                    title = pendingQuizletFolderTitle!!.trim().ifBlank { "Quizlet Folder" },
+                    description = "Imported from Quizlet folder",
+                    isMainDeck = true
+                )
+            } else null
+            val successRows = mutableListOf<QuizletBatchItemResult>()
+            imports.forEachIndexed { setIndex, item ->
+                val keptCards = item.studySet.cards.filterIndexed { cardIndex, _ ->
+                    decisions["$setIndex:$cardIndex"] != false
+                }
+                val skipped = item.studySet.cards.size - keptCards.size
+                if (keptCards.isEmpty()) {
+                    if (skipped > 0) successRows.add(
+                        QuizletBatchItemResult(
+                            url = item.url,
+                            setId = item.setId,
+                            subdeckTitle = item.title ?: item.studySet.title,
+                            status = QuizletBatchItemStatus.SKIPPED_DUPLICATE,
+                            cardCount = 0,
+                            message = "$skipped duplicate card(s) skipped"
+                        )
+                    )
+                    return@forEachIndexed
+                }
+                val parentId = folderMainDeck?.id ?: item.parentDeckId
+                val saved = repo.saveImportedStudySet(
+                    studySet = item.studySet.copy(cards = keptCards),
+                    customTitle = item.title,
+                    parentDeckId = parentId
+                )
+                successRows.add(
+                    QuizletBatchItemResult(
+                        url = item.url,
+                        setId = item.setId,
+                        subdeckTitle = saved.title,
+                        status = QuizletBatchItemStatus.SUCCESS,
+                        cardCount = keptCards.size,
+                        createdDeckId = saved.id,
+                        message = "Imported ${keptCards.size} card(s)${if (skipped > 0) " • $skipped duplicate(s) skipped" else ""}"
+                    )
+                )
+                if (context == QuizletReviewContext.SINGLE) {
+                    _statusMessage.value = "Imported '${saved.title}' (${keptCards.size} cards)"
+                    pendingSingleQuizletSuccess?.invoke(saved.id)
+                }
+            }
+            when (context) {
+                QuizletReviewContext.SINGLE -> if (successRows.isEmpty()) _statusMessage.value = "All duplicate cards were skipped"
+                QuizletReviewContext.BULK -> {
+                    val results = _quizletBulkState.value.results + successRows
+                    _quizletBulkState.update { it.copy(results = results, isRunning = false, currentTitle = "") }
+                    val ok = successRows.count { it.status == QuizletBatchItemStatus.SUCCESS }
+                    val failed = results.count { it.status == QuizletBatchItemStatus.FAILED || it.status == QuizletBatchItemStatus.AUTH_REQUIRED }
+                    _statusMessage.value = "Bulk Quizlet import: $ok set(s) imported, $failed failed/blocked"
+                }
+                QuizletReviewContext.FOLDER -> {
+                    val results = _quizletFolderState.value.results + successRows
+                    _quizletFolderState.update {
+                        it.copy(
+                            createdMainDeckId = folderMainDeck?.id,
+                            results = results,
+                            isImporting = false,
+                            currentTitle = ""
+                        )
+                    }
+                    val ok = successRows.count { it.status == QuizletBatchItemStatus.SUCCESS }
+                    _statusMessage.value = "Folder '${pendingQuizletFolderTitle ?: "Quizlet Folder"}': $ok set(s) imported"
+                }
+            }
+        } catch (e: Exception) {
+            _statusMessage.value = "Import failed: ${e.localizedMessage ?: "Unknown error"}"
+            when (context) {
+                QuizletReviewContext.BULK -> _quizletBulkState.update { it.copy(isRunning = false, currentTitle = "") }
+                QuizletReviewContext.FOLDER -> _quizletFolderState.update { it.copy(isImporting = false, currentTitle = "") }
+                QuizletReviewContext.SINGLE -> Unit
+            }
+        } finally {
+            pendingQuizletImports = emptyList()
+            pendingQuizletContext = null
+            pendingQuizletFolderTitle = null
+            pendingSingleQuizletSuccess = null
+            _importDuplicateReview.value = emptyList()
+            _isImporting.value = false
+            quizletWebViewParentDeckId = null
+        }
+    }
 
     fun validateQuizletLinks(rawText: String) {
         val lines = rawText.lines().map { it.trim() }.filter { it.isNotBlank() }
@@ -1068,6 +1535,7 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val destParentId = state.destinationMainDeckId
             val results = mutableListOf<QuizletBatchItemResult>()
+            val stagedImports = mutableListOf<PendingQuizletSetImport>()
 
             // Mark skipped/duplicate unselected valid links clearly
             state.drafts.filter { !it.selected && it.isValid && (it.isDuplicateInBatch || it.existingDeckTitle != null) }
@@ -1116,20 +1584,13 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
                             } else {
                                 res.studySet.title.ifBlank { draft.subdeckTitle }
                             }
-                            val savedDeck = repo.saveImportedStudySet(
-                                studySet = res.studySet,
-                                customTitle = finalTitle,
-                                parentDeckId = destParentId
-                            )
-                            results.add(
-                                QuizletBatchItemResult(
+                            stagedImports.add(
+                                PendingQuizletSetImport(
+                                    studySet = res.studySet,
+                                    title = finalTitle,
+                                    parentDeckId = destParentId,
                                     url = draft.url,
-                                    setId = draft.setId,
-                                    subdeckTitle = savedDeck.title,
-                                    status = QuizletBatchItemStatus.SUCCESS,
-                                    cardCount = res.studySet.cards.size,
-                                    createdDeckId = savedDeck.id,
-                                    message = "Imported ${res.studySet.cards.size} cards"
+                                    setId = draft.setId
                                 )
                             )
                         }
@@ -1160,10 +1621,13 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
                 _quizletBulkState.update { it.copy(results = results.toList()) }
             }
 
-            val okCount = results.count { it.status == QuizletBatchItemStatus.SUCCESS }
-            val failCount = results.count { it.status == QuizletBatchItemStatus.FAILED || it.status == QuizletBatchItemStatus.AUTH_REQUIRED }
             _quizletBulkState.update { it.copy(isRunning = false, currentTitle = "") }
-            _statusMessage.value = "Bulk Quizlet import: $okCount succeeded, $failCount failed/blocked"
+            if (stagedImports.isNotEmpty()) {
+                stageQuizletImports(stagedImports, QuizletReviewContext.BULK)
+            } else {
+                val failCount = results.count { it.status == QuizletBatchItemStatus.FAILED || it.status == QuizletBatchItemStatus.AUTH_REQUIRED }
+                _statusMessage.value = "Bulk Quizlet import: 0 sets imported, $failCount failed/blocked"
+            }
         }
     }
 
@@ -1264,12 +1728,8 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
 
         viewModelScope.launch {
             val folderName = state.folderTitle.trim().ifBlank { "Quizlet Folder" }
-            val mainDeck = repo.createDeck(
-                title = folderName,
-                description = "Imported from Quizlet folder",
-                isMainDeck = true
-            )
             val results = mutableListOf<QuizletBatchItemResult>()
+            val stagedImports = mutableListOf<PendingQuizletSetImport>()
 
             state.sets.filter { !it.selected && it.existingDeckTitle != null }.forEach { dup ->
                 results.add(
@@ -1285,7 +1745,7 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
 
             _quizletFolderState.update {
                 it.copy(
-                    createdMainDeckId = mainDeck.id,
+                    createdMainDeckId = null,
                     isImporting = true,
                     currentIndex = 0,
                     totalToImport = selectedSets.size,
@@ -1300,20 +1760,13 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
                 when (val res = quizletImporter.importFromUrl(set.url)) {
                     is ImportResult.Success -> {
                         val finalTitle = set.title.ifBlank { res.studySet.title }
-                        val savedSubdeck = repo.saveImportedStudySet(
-                            studySet = res.studySet,
-                            customTitle = finalTitle,
-                            parentDeckId = mainDeck.id
-                        )
-                        results.add(
-                            QuizletBatchItemResult(
+                        stagedImports.add(
+                            PendingQuizletSetImport(
+                                studySet = res.studySet,
+                                title = finalTitle,
+                                parentDeckId = null,
                                 url = set.url,
-                                setId = set.setId,
-                                subdeckTitle = savedSubdeck.title,
-                                status = QuizletBatchItemStatus.SUCCESS,
-                                cardCount = res.studySet.cards.size,
-                                createdDeckId = savedSubdeck.id,
-                                message = "Imported ${res.studySet.cards.size} cards"
+                                setId = set.setId
                             )
                         )
                     }
@@ -1343,10 +1796,13 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
                 _quizletFolderState.update { it.copy(results = results.toList()) }
             }
 
-            val okCount = results.count { it.status == QuizletBatchItemStatus.SUCCESS }
             val failCount = results.count { it.status == QuizletBatchItemStatus.FAILED || it.status == QuizletBatchItemStatus.AUTH_REQUIRED }
-            _quizletFolderState.update { it.copy(isImporting = false, currentTitle = "") }
-            _statusMessage.value = "Folder '$folderName': $okCount set(s) imported, $failCount failed/blocked"
+            if (stagedImports.isNotEmpty()) {
+                stageQuizletImports(stagedImports, QuizletReviewContext.FOLDER, folderTitle = folderName)
+            } else {
+                _quizletFolderState.update { it.copy(isImporting = false, currentTitle = "") }
+                _statusMessage.value = "Folder '$folderName': 0 set(s) imported, $failCount failed/blocked"
+            }
         }
     }
 
@@ -1379,7 +1835,8 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
 
     fun confirmApkgImport(
         includeProgress: Boolean,
-        duplicateStrategy: ApkgDuplicateStrategy = ApkgDuplicateStrategy.KEEP_EXISTING
+        duplicateStrategy: ApkgDuplicateStrategy = ApkgDuplicateStrategy.KEEP_EXISTING,
+        includeCategorization: Boolean = true
     ) {
         val pending = _pendingApkgImport.value ?: return
         _pendingApkgImport.value = null
@@ -1391,7 +1848,10 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
                         repo.importApkg(
                             inputStream = input,
                             includeProgress = includeProgress,
-                            duplicateStrategy = duplicateStrategy
+                            duplicateStrategy = duplicateStrategy,
+                            duplicateReviewKeys = pending.preview?.duplicates?.map { it.key }?.toSet(),
+                            keepDuplicateKeys = pending.keepDuplicateKeys,
+                            includeCategorization = includeCategorization
                         )
                     } ?: error("Cannot open APKG file")
                 }
@@ -1401,6 +1861,8 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
                     if (summary.cardsAdded > 0) add("${summary.cardsAdded} added")
                     if (summary.cardsUpdated > 0) add("${summary.cardsUpdated} updated")
                     if (summary.duplicatesSkipped > 0) add("${summary.duplicatesSkipped} skipped")
+                    if (summary.categoriesRestored > 0) add("${summary.categoriesRestored} categories")
+                    if (summary.notesImported > 0) add("${summary.notesImported} notes")
                 }.ifEmpty { listOf("0 cards added") }
                 _statusMessage.value = "APKG imported: ${parts.joinToString(", ")}"
             }.onFailure { e ->
@@ -1411,6 +1873,13 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun cancelApkgImport() { _pendingApkgImport.value = null }
+    fun toggleApkgDuplicate(key: String, keep: Boolean) {
+        _pendingApkgImport.update { pending ->
+            pending?.let {
+                it.copy(keepDuplicateKeys = if (keep) it.keepDuplicateKeys + key else it.keepDuplicateKeys - key)
+            }
+        }
+    }
     fun dismissApkgSummary() { _apkgImportSummary.value = null }
 
     fun loadBulkFileUri(uri: Uri, fileName: String?) {
@@ -1458,7 +1927,38 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
                     existingFronts = emptySet()
                 )
             }
-            _bulkParseResult.value = parsed
+            val existingCards = withContext(Dispatchers.IO) { repo.getAllCardsOnce() }
+            val reviewedRows = withContext(Dispatchers.Default) {
+            val seenPairs = existingCards
+                .asSequence()
+                .filter { it.deletedAt == null }
+                .map { it.front to it.back }
+                .toList()
+            val duplicateIndex = ImportDuplicateDetector.index(seenPairs)
+            parsed.previewCards.map { row ->
+                val match = duplicateIndex.findMatch(row.front, row.back)
+                duplicateIndex.add(row.front, row.back)
+                row.copy(
+                    isDuplicate = match != null,
+                    duplicateMatch = match,
+                    keepDuplicate = false
+                )
+            }
+            }
+            _bulkParseResult.value = parsed.copy(
+                previewCards = reviewedRows,
+                duplicateCount = reviewedRows.count { it.isDuplicate }
+            )
+        }
+    }
+
+    fun setBulkDuplicateKeep(rowNumber: Int, keep: Boolean) {
+        _bulkParseResult.update { result ->
+            result?.copy(
+                previewCards = result.previewCards.map { row ->
+                    if (row.rowNumber == rowNumber && row.isDuplicate) row.copy(keepDuplicate = keep) else row
+                }
+            )
         }
     }
 
@@ -1471,6 +1971,12 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         val result = _bulkParseResult.value ?: return
         if (result.previewCards.isEmpty()) return
+        val selectedRows = result.previewCards.filter { !skipDuplicates || !it.isDuplicate || it.keepDuplicate }
+        if (selectedRows.isEmpty()) {
+            _statusMessage.value = "No cards imported; all duplicate cards were skipped"
+            _bulkParseResult.value = null
+            return
+        }
         viewModelScope.launch {
             _isImporting.value = true
             val (deck, count) = repo.saveBulkImport(
@@ -1480,7 +1986,8 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
                     _bulkFileName.value?.substringBeforeLast('.') ?: "Imported Deck"
                 },
                 categoryId = categoryId,
-                skipDuplicates = skipDuplicates
+                skipDuplicates = skipDuplicates,
+                sourceLabel = _bulkFileName.value?.substringAfterLast('.', "Text")?.uppercase() ?: "Text"
             )
             _bulkParseResult.value = null
             _bulkRawText.value = ""
@@ -1511,13 +2018,292 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun setThemeMode(mode: String) { viewModelScope.launch { repo.setSetting("theme_mode", mode) } }
-    fun setTextScale(scale: Float) { viewModelScope.launch { repo.setSetting("text_scale", scale.coerceIn(0.85f, 1.35f).toString()) } }
+    fun setThemeMode(mode: String) {
+        val app = getApplication<Application>()
+        _themeMode.value = mode
+        _isThemeReady.value = true
+        RushThemePreferences.saveThemeMode(app, mode)
+        pendingThemeWrites += 1
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    RushThemePreferences.saveThemeMode(app, mode, commitSync = true)
+                    repo.setSetting("theme_mode", mode)
+                }
+                val systemDark = (app.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+                    Configuration.UI_MODE_NIGHT_YES
+                RushLauncherIconManager.syncLauncherIcon(app, RushAppTheme.fromKey(mode, systemDark))
+            } finally {
+                pendingThemeWrites = (pendingThemeWrites - 1).coerceAtLeast(0)
+            }
+        }
+    }
+    fun setTextScale(scale: Float) {
+        val app = getApplication<Application>()
+        val clamped = scale.coerceIn(0.85f, 1.35f)
+        _textScale.value = clamped
+        RushThemePreferences.saveTextScale(app, clamped)
+        pendingScaleWrites += 1
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    RushThemePreferences.saveTextScale(app, clamped, commitSync = true)
+                    repo.setSetting("text_scale", clamped.toString())
+                }
+            } finally {
+                pendingScaleWrites = (pendingScaleWrites - 1).coerceAtLeast(0)
+            }
+        }
+    }
     fun setTimerEnabled(enabled: Boolean) { viewModelScope.launch { repo.setSetting("timer_enabled", enabled.toString()) } }
     fun setTimerDurationSec(seconds: Int) { viewModelScope.launch { repo.setSetting("timer_seconds", seconds.toString()) } }
     fun updateSchedulingSettings(updated: SchedulingSettings) { _schedulingSettings.value = updated }
     fun buildQueue(cards: List<CardEntity>): List<CardEntity> = DeckOrganizer.buildStudyQueue(cards)
     fun nextDueTimestamp(cards: List<CardEntity>): Long? = DeckOrganizer.nextDueTimestamp(cards)
+
+    // --- Smart Weekly Diagnostic Assessment Actions ---
+
+    fun refreshDiagnosticPoolPreview() {
+        viewModelScope.launch {
+            _diagnosticPoolPreview.value = repo.getDiagnosticPoolPreview()
+        }
+    }
+
+    fun startOrResumeDiagnostic(
+        onStarted: (String) -> Unit,
+        onEmpty: () -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            _activeDiagnosticSession.update { it.copy(isLoading = true, isSubmitting = false) }
+            val started = repo.startOrResumeDiagnosticAssessment()
+            if (started == null) {
+                _activeDiagnosticSession.value = DiagnosticActiveSessionState()
+                _statusMessage.value = "Add at least one Multiple Choice card to run a diagnostic."
+                onEmpty()
+                return@launch
+            }
+            val (assessment, results) = started
+            val synced = DiagnosticEngine.syncSessionClock(assessment, results, System.currentTimeMillis())
+            val images = withContext(Dispatchers.IO) {
+                repo.getImagesForCardIds(synced.updatedResults.map { it.cardId })
+            }
+            _activeDiagnosticSession.value = DiagnosticActiveSessionState(
+                assessment = synced.updatedAssessment,
+                results = synced.updatedResults,
+                activeQuestion = synced.activeQuestion,
+                imagesByCard = images,
+                isLoading = false,
+                isSubmitting = false
+            )
+            onStarted(synced.updatedAssessment.id)
+        }
+    }
+
+    fun loadDiagnosticSession(assessmentId: String, onCompleted: (String) -> Unit = {}) {
+        viewModelScope.launch {
+            _activeDiagnosticSession.update { it.copy(isLoading = true) }
+            val synced = repo.syncDiagnosticSessionClock(assessmentId, System.currentTimeMillis())
+            if (synced == null) {
+                _activeDiagnosticSession.value = DiagnosticActiveSessionState()
+                return@launch
+            }
+            val images = withContext(Dispatchers.IO) {
+                repo.getImagesForCardIds(synced.updatedResults.map { it.cardId })
+            }
+            _activeDiagnosticSession.value = DiagnosticActiveSessionState(
+                assessment = synced.updatedAssessment,
+                results = synced.updatedResults,
+                activeQuestion = synced.activeQuestion,
+                imagesByCard = images,
+                isLoading = false,
+                isSubmitting = false
+            )
+            if (synced.updatedAssessment.status == DiagnosticAssessmentStatus.COMPLETED) {
+                _diagnosticResultsReport.value = repo.loadDiagnosticResultsReport(synced.updatedAssessment.id)
+                onCompleted(synced.updatedAssessment.id)
+            }
+        }
+    }
+
+    fun syncDiagnosticSessionClock(assessmentId: String, onCompleted: (String) -> Unit = {}) {
+        viewModelScope.launch {
+            val synced = repo.syncDiagnosticSessionClock(assessmentId, System.currentTimeMillis()) ?: return@launch
+            _activeDiagnosticSession.update { state ->
+                if (state.assessment?.id == assessmentId) {
+                    state.copy(
+                        assessment = synced.updatedAssessment,
+                        results = synced.updatedResults,
+                        activeQuestion = synced.activeQuestion,
+                        isLoading = false
+                    )
+                } else state
+            }
+            if (synced.updatedAssessment.status == DiagnosticAssessmentStatus.COMPLETED) {
+                _diagnosticResultsReport.value = repo.loadDiagnosticResultsReport(synced.updatedAssessment.id)
+                onCompleted(synced.updatedAssessment.id)
+            }
+        }
+    }
+
+    fun submitDiagnosticAnswer(
+        assessmentId: String,
+        questionResultId: String,
+        selectedChoiceLabel: String,
+        onCompleted: (String) -> Unit
+    ) {
+        val curState = _activeDiagnosticSession.value
+        if (curState.isSubmitting) return
+        val currentTarget = curState.results.firstOrNull { it.id == questionResultId }
+        if (currentTarget != null && (currentTarget.selectedAnswer != null || currentTarget.isUnanswered)) {
+            return
+        }
+        _activeDiagnosticSession.update { it.copy(isSubmitting = true) }
+        viewModelScope.launch {
+            try {
+                val synced = repo.submitDiagnosticAnswer(
+                    assessmentId = assessmentId,
+                    questionResultId = questionResultId,
+                    selectedChoiceLabel = selectedChoiceLabel,
+                    nowMs = System.currentTimeMillis()
+                ) ?: return@launch
+                _activeDiagnosticSession.update { state ->
+                    state.copy(
+                        assessment = synced.updatedAssessment,
+                        results = synced.updatedResults,
+                        activeQuestion = synced.activeQuestion,
+                        isSubmitting = false
+                    )
+                }
+                if (synced.updatedAssessment.status == DiagnosticAssessmentStatus.COMPLETED) {
+                    _diagnosticResultsReport.value = repo.loadDiagnosticResultsReport(synced.updatedAssessment.id)
+                    onCompleted(synced.updatedAssessment.id)
+                }
+            } finally {
+                _activeDiagnosticSession.update { it.copy(isSubmitting = false) }
+            }
+        }
+    }
+
+    fun expireDiagnosticQuestion(
+        assessmentId: String,
+        questionResultId: String,
+        onCompleted: (String) -> Unit
+    ) {
+        val curState = _activeDiagnosticSession.value
+        if (curState.isSubmitting) return
+        _activeDiagnosticSession.update { it.copy(isSubmitting = true) }
+        viewModelScope.launch {
+            try {
+                val synced = repo.expireDiagnosticQuestion(
+                    assessmentId = assessmentId,
+                    questionResultId = questionResultId,
+                    nowMs = System.currentTimeMillis()
+                ) ?: return@launch
+                _activeDiagnosticSession.update { state ->
+                    state.copy(
+                        assessment = synced.updatedAssessment,
+                        results = synced.updatedResults,
+                        activeQuestion = synced.activeQuestion,
+                        isSubmitting = false
+                    )
+                }
+                if (synced.updatedAssessment.status == DiagnosticAssessmentStatus.COMPLETED) {
+                    _diagnosticResultsReport.value = repo.loadDiagnosticResultsReport(synced.updatedAssessment.id)
+                    onCompleted(synced.updatedAssessment.id)
+                }
+            } finally {
+                _activeDiagnosticSession.update { it.copy(isSubmitting = false) }
+            }
+        }
+    }
+
+    fun loadDiagnosticResults(assessmentId: String? = null) {
+        viewModelScope.launch {
+            _isLoadingDiagnosticResults.value = true
+            try {
+                _diagnosticResultsReport.value = repo.loadDiagnosticResultsReport(assessmentId)
+            } finally {
+                _isLoadingDiagnosticResults.value = false
+            }
+        }
+    }
+
+    fun assignCategoryFromDiagnostic(assessmentId: String, cardId: String, categoryId: String) {
+        viewModelScope.launch {
+            _diagnosticResultsReport.value = repo.assignCategoryFromDiagnostic(assessmentId, cardId, categoryId)
+            _statusMessage.value = "Category assigned to question"
+        }
+    }
+
+    // --- Offline Deck Notes ---
+
+    fun observeDeckNoteCount(deckId: String): Flow<Int> = repo.observeDeckNoteCount(deckId)
+
+    fun observeDeckNotes(deckId: String): Flow<List<DeckNoteEntity>> = repo.observeDeckNotes(deckId)
+
+    fun createBlankNote(deckId: String, title: String, onCreated: (DeckNoteEntity) -> Unit = {}) {
+        viewModelScope.launch {
+            val created = repo.createDeckNote(deckId = deckId, title = title)
+            onCreated(created)
+        }
+    }
+
+    suspend fun saveNoteDocument(noteId: String, title: String, document: NoteRichDocument): DeckNoteEntity? {
+        return repo.updateDeckNote(noteId, title, document)
+    }
+
+    fun renameNote(noteId: String, newTitle: String) {
+        viewModelScope.launch {
+            repo.renameDeckNote(noteId, newTitle)
+        }
+    }
+
+    fun deleteNote(noteId: String) {
+        viewModelScope.launch {
+            repo.permanentlyDeleteDeckNote(noteId)
+            _statusMessage.value = "Note deleted"
+        }
+    }
+
+    suspend fun createImageBlockFromUri(uri: Uri): NoteBlock? {
+        return runCatching { repo.saveNoteImageFromUri(uri) }
+            .onFailure { _statusMessage.value = "Failed to add image: ${it.localizedMessage}" }
+            .getOrNull()
+    }
+
+    suspend fun createImageBlockFromBitmap(bitmap: android.graphics.Bitmap): NoteBlock? {
+        return runCatching { repo.saveNoteBitmap(bitmap) }
+            .onFailure { _statusMessage.value = "Failed to paste image: ${it.localizedMessage}" }
+            .getOrNull()
+    }
+
+    fun importDocumentAsNewNote(deckId: String, uri: Uri, onImported: (DeckNoteEntity) -> Unit = {}) {
+        viewModelScope.launch {
+            runCatching {
+                repo.importDocumentAsNote(deckId, uri)
+            }.onSuccess { note ->
+                _statusMessage.value = "Saved note '${note.title}'"
+                onImported(note)
+            }.onFailure { e ->
+                _statusMessage.value = "Could not import document: ${e.localizedMessage}"
+            }
+        }
+    }
+
+    suspend fun extractDocumentBlocksForUri(uri: Uri): Pair<String, List<NoteBlock>>? {
+        return runCatching { repo.extractDocumentBlocksForUri(uri) }
+            .onFailure { _statusMessage.value = "Could not read document: ${it.localizedMessage}" }
+            .getOrNull()
+    }
+
+    fun getNoteAttachmentFile(fileName: String): File? = repo.getNoteAttachmentFile(fileName)
+
+    fun openNoteAttachment(fileName: String, mimeType: String) {
+        val opened = repo.openNoteAttachmentExternally(fileName, mimeType)
+        if (!opened) {
+            _statusMessage.value = "No installed viewer app can open this document"
+        }
+    }
 
     private fun queryDisplayName(uri: Uri): String? {
         return runCatching {

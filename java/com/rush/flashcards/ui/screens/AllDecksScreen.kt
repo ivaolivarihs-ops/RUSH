@@ -1,5 +1,6 @@
 package com.rush.flashcards.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -8,7 +9,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -16,11 +18,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import com.rush.flashcards.data.local.dao.DeckWithStats
 import com.rush.flashcards.data.local.entity.CardEntity
 import com.rush.flashcards.data.local.entity.CategoryEntity
 import com.rush.flashcards.domain.DeckOrganizer
 import com.rush.flashcards.ui.components.DeckCard
+import com.rush.flashcards.ui.components.RushModernCard
+import com.rush.flashcards.ui.theme.LocalRushThemeTokens
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -95,11 +102,23 @@ fun AllDecksScreen(
     }
     val dateFormatter = remember { SimpleDateFormat("MMM d, yyyy • h:mm a", Locale.getDefault()) }
 
+    val tokens = LocalRushThemeTokens.current
+    val chipColors = FilterChipDefaults.filterChipColors(
+        containerColor = if (tokens.isGlossy && tokens.isDark) Color(0x18FFFFFF) else Color.Transparent,
+        labelColor = MaterialTheme.colorScheme.onBackground,
+        iconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+        selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimaryContainer
+    )
+
     Scaffold(
+        containerColor = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onBackground,
         floatingActionButton = {
             if (activeTab == AllDecksTab.DECKS && !isMoveModeActive) {
                 FloatingActionButton(onClick = { showCreateDialog = true }) {
-                    Icon(Icons.Filled.Add, contentDescription = "Create Deck")
+                    Icon(Icons.Rounded.Add, contentDescription = "Create Deck")
                 }
             }
         }
@@ -115,13 +134,15 @@ fun AllDecksScreen(
                 FilterChip(
                     selected = activeTab == AllDecksTab.DECKS,
                     onClick = { activeTab = AllDecksTab.DECKS },
-                    leadingIcon = { Icon(Icons.Filled.Style, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    colors = chipColors,
+                    leadingIcon = { Icon(Icons.Rounded.Style, contentDescription = null, modifier = Modifier.size(18.dp)) },
                     label = { Text("Decks (${decks.size})") }
                 )
                 FilterChip(
                     selected = activeTab == AllDecksTab.RECENTLY_ADDED,
                     onClick = { activeTab = AllDecksTab.RECENTLY_ADDED },
-                    leadingIcon = { Icon(Icons.Filled.NewReleases, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    colors = chipColors,
+                    leadingIcon = { Icon(Icons.Rounded.NewReleases, contentDescription = null, modifier = Modifier.size(18.dp)) },
                     label = { Text("Recently Added (${recentlyAddedCards.size})") }
                 )
             }
@@ -132,6 +153,7 @@ fun AllDecksScreen(
                     Surface(
                         tonalElevation = 3.dp,
                         color = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
@@ -143,7 +165,7 @@ fun AllDecksScreen(
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 IconButton(onClick = { selectedDeckIds = emptySet() }) {
-                                    Icon(Icons.Filled.Close, contentDescription = "Cancel Selection")
+                                    Icon(Icons.Rounded.Close, contentDescription = "Cancel Selection")
                                 }
                                 Text(
                                     "${selectedDeckIds.size} selected",
@@ -160,10 +182,10 @@ fun AllDecksScreen(
                                     },
                                     enabled = onStartMoveDecks != null
                                 ) {
-                                    Icon(Icons.Filled.DriveFileMove, contentDescription = "Move Selected")
+                                    Icon(Icons.Rounded.DriveFileMove, contentDescription = "Move Selected")
                                 }
                                 IconButton(onClick = { showBulkDeckDeleteDialog = true }) {
-                                    Icon(Icons.Filled.Delete, contentDescription = "Delete Selected", tint = MaterialTheme.colorScheme.error)
+                                    Icon(Icons.Rounded.Delete, contentDescription = "Delete Selected", tint = MaterialTheme.colorScheme.error)
                                 }
                             }
                         }
@@ -179,6 +201,7 @@ fun AllDecksScreen(
                         FilterChip(
                             selected = sortMode == mode,
                             onClick = { sortMode = mode },
+                            colors = chipColors,
                             label = {
                                 Text(
                                     when (mode) {
@@ -239,12 +262,12 @@ fun AllDecksScreen(
                     ) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Icon(
-                                Icons.Filled.Style,
+                                Icons.Rounded.Style,
                                 contentDescription = null,
                                 modifier = Modifier.size(48.dp),
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            Text("No flashcards yet", style = MaterialTheme.typography.titleMedium)
+                            Text("No flashcards yet", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onBackground)
                             Text(
                                 "Newly created or imported flashcards will appear here grouped by Main Deck and Subdeck.",
                                 style = MaterialTheme.typography.bodySmall,
@@ -263,9 +286,12 @@ fun AllDecksScreen(
                             val targetDeck = deckMap[deckId]
                             val parentTitle = targetDeck?.parentDeckId?.let { deckMap[it]?.title }
                             val subTitle = targetDeck?.title ?: "Unknown Deck"
-                            ElevatedCard(
+                            val tileShape = RoundedCornerShape(18.dp)
+                            RushModernCard(
+                                shape = tileShape,
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .clip(tileShape)
                                     .clickable {
                                         selectedCardIds = emptySet()
                                         openedRecentDeckId = deckId
@@ -277,7 +303,7 @@ fun AllDecksScreen(
                                     modifier = Modifier.padding(14.dp)
                                 ) {
                                     Icon(
-                                        Icons.Filled.Folder,
+                                        Icons.Rounded.Folder,
                                         contentDescription = null,
                                         tint = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier.size(32.dp)
@@ -296,6 +322,7 @@ fun AllDecksScreen(
                                             subTitle,
                                             style = MaterialTheme.typography.titleMedium,
                                             fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSurface,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
@@ -306,7 +333,7 @@ fun AllDecksScreen(
                                         )
                                     }
                                     Icon(
-                                        Icons.Filled.ChevronRight,
+                                        Icons.Rounded.ChevronRight,
                                         contentDescription = "Open Folder",
                                         tint = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -319,6 +346,9 @@ fun AllDecksScreen(
                     val currentDeckId = openedRecentDeckId!!
                     Surface(
                         tonalElevation = 2.dp,
+                        color = if (tokens.isGlossy && tokens.isDark) Color(0x1EFFFFFF) else MaterialTheme.colorScheme.surfaceContainer,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        border = if (tokens.isGlossy) BorderStroke(1.dp, tokens.borderTop.copy(alpha = 0.55f)) else null,
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp, vertical = 4.dp),
@@ -338,7 +368,7 @@ fun AllDecksScreen(
                                         openedRecentDeckId = null
                                         selectedCardIds = emptySet()
                                     }) {
-                                        Icon(Icons.Filled.ArrowBack, contentDescription = "Back to Decks")
+                                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back to Decks")
                                     }
                                     Column {
                                         Text(
@@ -395,7 +425,7 @@ fun AllDecksScreen(
                                             },
                                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                                         ) {
-                                            Icon(Icons.Filled.DriveFileMove, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Icon(Icons.Rounded.DriveFileMove, contentDescription = null, modifier = Modifier.size(18.dp))
                                             Spacer(Modifier.width(4.dp))
                                             Text("Move")
                                         }
@@ -404,7 +434,7 @@ fun AllDecksScreen(
                                             colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
                                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                                         ) {
-                                            Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Icon(Icons.Rounded.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
                                             Spacer(Modifier.width(4.dp))
                                             Text("Delete")
                                         }
@@ -421,9 +451,12 @@ fun AllDecksScreen(
                     ) {
                         items(activeRecentCards, key = { it.id }) { card ->
                             val isSelected = card.id in selectedCardIds
-                            ElevatedCard(
+                            val recentCardShape = RoundedCornerShape(18.dp)
+                            RushModernCard(
+                                shape = recentCardShape,
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .clip(recentCardShape)
                                     .clickable {
                                         selectedCardIds = if (isSelected) selectedCardIds - card.id else selectedCardIds + card.id
                                     }
@@ -447,6 +480,7 @@ fun AllDecksScreen(
                                             card.front,
                                             style = MaterialTheme.typography.bodyLarge,
                                             fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurface,
                                             maxLines = 2,
                                             overflow = TextOverflow.Ellipsis
                                         )

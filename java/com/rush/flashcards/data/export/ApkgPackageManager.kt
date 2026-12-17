@@ -3,16 +3,22 @@ package com.rush.flashcards.data.export
 import android.database.sqlite.SQLiteDatabase
 import com.github.luben.zstd.ZstdInputStream
 import com.rush.flashcards.data.local.CardImageStorage
+import com.rush.flashcards.data.local.NoteAttachmentStorage
 import com.rush.flashcards.data.local.entity.CardEntity
 import com.rush.flashcards.data.local.entity.CardImageEntity
 import com.rush.flashcards.data.local.entity.CardSide
-import com.rush.flashcards.domain.DeckOrganizer
 import com.rush.flashcards.data.local.entity.CardStatus
+import com.rush.flashcards.data.local.entity.CategoryEntity
 import com.rush.flashcards.data.local.entity.CramDifficulty
 import com.rush.flashcards.data.local.entity.DeckEntity
+import com.rush.flashcards.data.local.entity.DeckNoteEntity
+import com.rush.flashcards.data.local.entity.NoteRichCodec
 import com.rush.flashcards.data.local.entity.ReviewHistoryEntity
 import com.rush.flashcards.data.local.entity.ReviewRating
 import com.rush.flashcards.domain.ClozeParser
+import com.rush.flashcards.domain.DeckOrganizer
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -41,7 +47,8 @@ data class ApkgExportSummary(
     val cardCount: Int,
     val imageCount: Int,
     val includeProgress: Boolean = true,
-    val reviewLogCount: Int = 0
+    val reviewLogCount: Int = 0,
+    val noteCount: Int = 0
 )
 
 data class ApkgArchiveInspection(
@@ -49,7 +56,54 @@ data class ApkgArchiveInspection(
     val cardCount: Int,
     val reviewLogCount: Int,
     val collectionCreatedAtMs: Long,
-    val embeddedRushMetaJson: String? = null
+    val embeddedRushMetaJson: String? = null,
+    val hasCategorizationMetadata: Boolean = false,
+    val categorizedDeckCount: Int = 0,
+    val categorizedCardCount: Int = 0,
+    val noteCount: Int = 0
+)
+
+@Serializable
+data class ApkgCategoryDefinition(
+    val name: String,
+    val description: String = "",
+    val colorHex: String = "#7C4DFF",
+    val parentName: String? = null
+)
+
+@Serializable
+data class ApkgCardCategoryEntry(
+    val deckPath: String,
+    val front: String,
+    val back: String,
+    val categoryName: String
+)
+
+data class ApkgCategoryMetadataBundle(
+    val categories: List<ApkgCategoryDefinition> = emptyList(),
+    val deckCategories: Map<String, String> = emptyMap(),
+    val cardCategories: List<ApkgCardCategoryEntry> = emptyList()
+) {
+    val hasCategorization: Boolean
+        get() = categories.isNotEmpty() || deckCategories.isNotEmpty() || cardCategories.isNotEmpty()
+}
+
+@Serializable
+data class ImportedApkgDeckNote(
+    val id: String,
+    val deckPath: String,
+    val title: String,
+    val contentJson: String,
+    val contentHash: String = "",
+    val sortOrder: Int = 0,
+    val createdAt: Long = 0L,
+    val updatedAt: Long = 0L
+)
+
+data class ApkgPackageImportResult(
+    val decks: List<ImportedApkgDeck>,
+    val categoryMetadata: ApkgCategoryMetadataBundle = ApkgCategoryMetadataBundle(),
+    val notes: List<ImportedApkgDeckNote> = emptyList()
 )
 
 data class ImportedApkgRevLog(
@@ -128,7 +182,12 @@ class ApkgPackageManager(
         includeProgress: Boolean = true,
         historyByCard: Map<String, List<ReviewHistoryEntity>> = emptyMap(),
         embeddedRushMetaJson: String? = null,
-        categoryNamesByDeckId: Map<String, String> = emptyMap()
+        categoryNamesByDeckId: Map<String, String> = emptyMap(),
+        categoryDefinitions: List<CategoryEntity> = emptyList(),
+        cardsCategoryNamesByCardId: Map<String, String> = emptyMap(),
+        deckNotes: List<DeckNoteEntity> = emptyList(),
+        noteAttachmentStorage: NoteAttachmentStorage? = null,
+        apkgIconBytes: ByteArray? = null
     ): ApkgExportSummary {
         val tempDbFile = File.createTempFile("rush_apkg_", ".anki2", cacheDir)
         val nowMs = System.currentTimeMillis()
@@ -301,6 +360,29 @@ class ApkgPackageManager(
                 }
             }.toString()
 
+            val deckPathById = decks.associate { deck ->
+                val crumbs = DeckOrganizer.buildBreadcrumbs(deck.id, decks)
+                val fullAnkiName = if (crumbs.isNotEmpty()) crumbs.joinToString("::") { it.title } else deck.title
+                deck.id to fullAnkiName
+            }
+            val activeNotes = deckNotes.filter { it.deletedAt == null && deckPathById.containsKey(it.deckId) }
+            val notesMetaJson = buildNotesMetaJson(activeNotes, deckPathById)
+            val noteMediaFiles = mutableListOf<Pair<String, File>>()
+            if (noteAttachmentStorage != null && activeNotes.isNotEmpty()) {
+                val exportedNoteMedia = mutableSetOf<String>()
+                activeNotes.forEach { note ->
+                    val doc = NoteRichCodec.decode(note.contentJson)
+                    NoteRichCodec.extractAttachmentFileNames(doc).forEach { fileName ->
+                        if (exportedNoteMedia.add(fileName)) {
+                            val f = noteAttachmentStorage.getFile(fileName)
+                            if (f.exists()) {
+                                noteMediaFiles.add(fileName to f)
+                            }
+                        }
+                    }
+                }
+            }
+
             ZipOutputStream(outputStream).use { zos ->
                 zos.putNextEntry(ZipEntry("collection.anki2"))
                 tempDbFile.inputStream().use { it.copyTo(zos) }
@@ -316,10 +398,34 @@ class ApkgPackageManager(
                     zos.closeEntry()
                 }
 
-                val catMetaJson = buildCategoryMetaJson(decks, categoryNamesByDeckId)
+                if (apkgIconBytes != null && apkgIconBytes.isNotEmpty()) {
+                    zos.putNextEntry(ZipEntry("rush_apkg_icon.webp"))
+                    zos.write(apkgIconBytes)
+                    zos.closeEntry()
+                }
+
+                val catMetaJson = buildCategoryMetaJson(
+                    decks = decks,
+                    cardsByDeck = cardsByDeck,
+                    categoryNamesByDeckId = categoryNamesByDeckId,
+                    cardsCategoryNamesByCardId = cardsCategoryNamesByCardId,
+                    categoryDefinitions = categoryDefinitions
+                )
                 if (catMetaJson != null) {
                     zos.putNextEntry(ZipEntry("rush_categories_meta.json"))
                     zos.write(catMetaJson.toByteArray(Charsets.UTF_8))
+                    zos.closeEntry()
+                }
+
+                if (notesMetaJson != null) {
+                    zos.putNextEntry(ZipEntry("rush_notes_meta.json"))
+                    zos.write(notesMetaJson.toByteArray(Charsets.UTF_8))
+                    zos.closeEntry()
+                }
+
+                noteMediaFiles.forEach { (fileName, file) ->
+                    zos.putNextEntry(ZipEntry("rush_notes_media/$fileName"))
+                    file.inputStream().use { it.copyTo(zos) }
                     zos.closeEntry()
                 }
 
@@ -335,7 +441,8 @@ class ApkgPackageManager(
                 cardCount = totalCards,
                 imageCount = mediaEntries.size,
                 includeProgress = includeProgress,
-                reviewLogCount = totalRevLogs
+                reviewLogCount = totalRevLogs,
+                noteCount = activeNotes.size
             )
         } finally {
             tempDbFile.delete()
@@ -348,6 +455,22 @@ class ApkgPackageManager(
         cacheDir: File,
         includeProgress: Boolean = true
     ): List<ImportedApkgDeck> {
+        return importApkgPackage(
+            inputStream = inputStream,
+            imageStorage = imageStorage,
+            cacheDir = cacheDir,
+            includeProgress = includeProgress,
+            noteAttachmentStorage = null
+        ).decks
+    }
+
+    fun importApkgPackage(
+        inputStream: InputStream,
+        imageStorage: CardImageStorage?,
+        cacheDir: File,
+        includeProgress: Boolean = true,
+        noteAttachmentStorage: NoteAttachmentStorage? = null
+    ): ApkgPackageImportResult {
         val tempDir = File(cacheDir, "rush_apkg_import_${UUID.randomUUID()}").apply { mkdirs() }
         try {
             var db2File: File? = null
@@ -355,6 +478,7 @@ class ApkgPackageManager(
             var db21bFile: File? = null
             var mediaRawFile: File? = null
             var categoriesMetaJson: String? = null
+            var notesMetaJson: String? = null
             val numberedMediaFiles = mutableMapOf<String, File>()
 
             ZipInputStream(inputStream).use { zis ->
@@ -387,6 +511,18 @@ class ApkgPackageManager(
                         }
                         name == "rush_categories_meta.json" -> {
                             categoriesMetaJson = zis.readBytes().toString(Charsets.UTF_8)
+                        }
+                        name == "rush_notes_meta.json" -> {
+                            notesMetaJson = zis.readBytes().toString(Charsets.UTF_8)
+                        }
+                        name.startsWith("rush_notes_media/") && noteAttachmentStorage != null -> {
+                            val safeName = name.removePrefix("rush_notes_media/")
+                            if (safeName.isNotBlank() && !safeName.contains("/") && !safeName.contains("\\") && !safeName.contains("..")) {
+                                val target = noteAttachmentStorage.getFile(safeName)
+                                if (!target.exists() || target.length() == 0L) {
+                                    target.outputStream().use { zis.copyTo(it, bufferSize = 65_536) }
+                                }
+                            }
                         }
                         name.all { it.isDigit() } && name.isNotEmpty() -> {
                             val out = File(tempDir, "media_$name")
@@ -646,8 +782,8 @@ class ApkgPackageManager(
                 db.close()
             }
 
-            val categoryByDeckPath = parseCategoryMetaJson(categoriesMetaJson)
-            return cardsByDeckPath.entries
+            val categoryBundle = parseExtendedCategoryMetaJson(categoriesMetaJson)
+            val importedDecks = cardsByDeckPath.entries
                 .filter { it.value.isNotEmpty() }
                 .map { (fullPath, cards) ->
                     val segments = fullPath.split("::").map { it.trim() }.filter { it.isNotBlank() }
@@ -659,9 +795,15 @@ class ApkgPackageManager(
                         title = leafTitle,
                         cards = cards,
                         pathSegments = if (segments.isNotEmpty()) segments else listOf(fullPath),
-                        categoryName = categoryByDeckPath[fullPath]
+                        categoryName = categoryBundle.deckCategories[fullPath]
                     )
                 }
+            val importedNotes = parseNotesMetaJson(notesMetaJson)
+            return ApkgPackageImportResult(
+                decks = importedDecks,
+                categoryMetadata = categoryBundle,
+                notes = importedNotes
+            )
         } finally {
             tempDir.deleteRecursively()
         }
@@ -672,12 +814,14 @@ class ApkgPackageManager(
     fun extractNamedMediaToStorage(
         inputStream: InputStream,
         imageStorage: CardImageStorage,
-        cacheDir: File
+        cacheDir: File,
+        noteAttachmentStorage: NoteAttachmentStorage? = null
     ): Int {
         val tempDir = File(cacheDir, "rush_apkg_media_${UUID.randomUUID()}").apply { mkdirs() }
         try {
             var mediaRawFile: File? = null
             val numberedMedia = mutableMapOf<String, File>()
+            var restored = 0
             ZipInputStream(inputStream).use { zis ->
                 var entry = zis.nextEntry
                 while (entry != null) {
@@ -690,13 +834,21 @@ class ApkgPackageManager(
                         val out = File(tempDir, "m_$name")
                         out.outputStream().use { zis.copyTo(it, bufferSize = 65_536) }
                         numberedMedia[name] = out
+                    } else if (name.startsWith("rush_notes_media/") && noteAttachmentStorage != null) {
+                        val safeName = name.removePrefix("rush_notes_media/")
+                        if (safeName.isNotBlank() && !safeName.contains("/") && !safeName.contains("\\") && !safeName.contains("..")) {
+                            val dest = noteAttachmentStorage.getFile(safeName)
+                            if (!dest.exists() || dest.length() == 0L) {
+                                dest.outputStream().use { zis.copyTo(it, bufferSize = 65_536) }
+                                restored++
+                            }
+                        }
                     }
                     zis.closeEntry()
                     entry = zis.nextEntry
                 }
             }
             val map = mediaRawFile?.let { parseMediaMap(it, tempDir) } ?: emptyMap()
-            var restored = 0
             map.forEach { (idxKey, origName) ->
                 val rawSrc = numberedMedia[idxKey] ?: return@forEach
                 if (origName.isBlank() || origName.contains("..") || origName.contains("/") || origName.contains("\\")) {
@@ -725,6 +877,8 @@ class ApkgPackageManager(
             var db21File: File? = null
             var db21bFile: File? = null
             var embeddedMetaJson: String? = null
+            var categoriesMetaJson: String? = null
+            var notesMetaJson: String? = null
 
             ZipInputStream(inputStream).use { zis ->
                 var entry = zis.nextEntry
@@ -747,6 +901,12 @@ class ApkgPackageManager(
                             val out = File(tempDir, "collection.anki2")
                             out.outputStream().use { zis.copyTo(it, bufferSize = 65_536) }
                             db2File = out
+                        }
+                        "rush_categories_meta.json" -> {
+                            categoriesMetaJson = zis.readBytes().toString(Charsets.UTF_8)
+                        }
+                        "rush_notes_meta.json" -> {
+                            notesMetaJson = zis.readBytes().toString(Charsets.UTF_8)
                         }
                         "rush_sync_meta.json" -> {
                             embeddedMetaJson = zis.readBytes().toString(Charsets.UTF_8)
@@ -803,12 +963,18 @@ class ApkgPackageManager(
                 db.close()
             }
 
+            val parsedCats = parseExtendedCategoryMetaJson(categoriesMetaJson)
+            val parsedNotes = parseNotesMetaJson(notesMetaJson)
             return ApkgArchiveInspection(
                 deckCount = deckCount,
                 cardCount = cardCount,
                 reviewLogCount = revLogCount,
                 collectionCreatedAtMs = colCrtMs,
-                embeddedRushMetaJson = embeddedMetaJson
+                embeddedRushMetaJson = embeddedMetaJson,
+                hasCategorizationMetadata = parsedCats.hasCategorization,
+                categorizedDeckCount = parsedCats.deckCategories.size,
+                categorizedCardCount = parsedCats.cardCategories.size,
+                noteCount = parsedNotes.size
             )
         } finally {
             tempDir.deleteRecursively()
@@ -1229,40 +1395,158 @@ class ApkgPackageManager(
     internal fun buildCategoryMetaJson(
         decks: List<DeckEntity>,
         categoryNamesByDeckId: Map<String, String>
+    ): String? = buildCategoryMetaJson(
+        decks = decks,
+        cardsByDeck = emptyMap(),
+        categoryNamesByDeckId = categoryNamesByDeckId,
+        cardsCategoryNamesByCardId = emptyMap(),
+        categoryDefinitions = emptyList()
+    )
+
+    internal fun buildCategoryMetaJson(
+        decks: List<DeckEntity>,
+        cardsByDeck: Map<String, List<CardEntity>>,
+        categoryNamesByDeckId: Map<String, String>,
+        cardsCategoryNamesByCardId: Map<String, String>,
+        categoryDefinitions: List<CategoryEntity>
     ): String? {
-        val categoryEntries = decks.mapNotNull { deck ->
+        val deckPathById = decks.associate { deck ->
+            val crumbs = DeckOrganizer.buildBreadcrumbs(deck.id, decks)
+            val fullAnkiName = if (crumbs.isNotEmpty()) crumbs.joinToString("::") { it.title } else deck.title
+            deck.id to fullAnkiName
+        }
+
+        val deckEntries = decks.mapNotNull { deck ->
             val catName = categoryNamesByDeckId[deck.id]
                 ?.trim()
                 ?.takeIf { it.isNotBlank() && !it.equals("Uncategorized", ignoreCase = true) }
                 ?: return@mapNotNull null
-            val crumbs = DeckOrganizer.buildBreadcrumbs(deck.id, decks)
-            val fullAnkiName = if (crumbs.isNotEmpty()) crumbs.joinToString("::") { it.title } else deck.title
-            fullAnkiName to catName
+            val path = deckPathById[deck.id] ?: deck.title
+            path to catName
         }
-        if (categoryEntries.isEmpty()) return null
+
+        val cardEntries = buildList {
+            decks.forEach { deck ->
+                val deckPath = deckPathById[deck.id] ?: deck.title
+                cardsByDeck[deck.id].orEmpty().forEach { card ->
+                    val catName = cardsCategoryNamesByCardId[card.id]
+                        ?.trim()
+                        ?.takeIf { it.isNotBlank() && !it.equals("Uncategorized", ignoreCase = true) }
+                        ?: return@forEach
+                    add(
+                        ApkgCardCategoryEntry(
+                            deckPath = deckPath,
+                            front = card.front,
+                            back = card.back,
+                            categoryName = catName
+                        )
+                    )
+                }
+            }
+        }
+
+        val activeCatsById = categoryDefinitions.filter { it.deletedAt == null }.associateBy { it.id }
+        val referencedCatIds = (
+            decks.mapNotNull { it.categoryId } +
+                decks.flatMap { d -> cardsByDeck[d.id].orEmpty().mapNotNull { it.categoryId } }
+            ).toMutableSet()
+        // Include parent categories so category hierarchy stays intact
+        val queue = ArrayDeque(referencedCatIds)
+        while (queue.isNotEmpty()) {
+            val id = queue.removeFirst()
+            val parentId = activeCatsById[id]?.parentCategoryId
+            if (parentId != null && referencedCatIds.add(parentId)) {
+                queue.add(parentId)
+            }
+        }
+        val exportedDefs = categoryDefinitions
+            .filter { it.deletedAt == null && it.name.isNotBlank() }
+            .filter { referencedCatIds.isEmpty() || it.id in referencedCatIds }
+            .map { cat ->
+                ApkgCategoryDefinition(
+                    name = cat.name.trim(),
+                    description = cat.description,
+                    colorHex = cat.colorHex,
+                    parentName = cat.parentCategoryId?.let { activeCatsById[it]?.name?.trim() }
+                )
+            }
+            .distinctBy { it.name.lowercase() }
+
+        if (deckEntries.isEmpty() && cardEntries.isEmpty() && exportedDefs.isEmpty()) return null
+
         return buildJsonObject {
             put("decks", buildJsonObject {
-                categoryEntries.forEach { (path, catName) ->
-                    put(path, catName)
-                }
+                deckEntries.forEach { (path, catName) -> put(path, catName) }
             })
+            if (exportedDefs.isNotEmpty()) {
+                put("categories", json.parseToJsonElement(json.encodeToString(exportedDefs)))
+            }
+            if (cardEntries.isNotEmpty()) {
+                put("cards", json.parseToJsonElement(json.encodeToString(cardEntries)))
+            }
         }.toString()
     }
 
     internal fun parseCategoryMetaJson(rawJson: String?): Map<String, String> {
-        if (rawJson.isNullOrBlank()) return emptyMap()
+        return parseExtendedCategoryMetaJson(rawJson).deckCategories
+    }
+
+    internal fun parseExtendedCategoryMetaJson(rawJson: String?): ApkgCategoryMetadataBundle {
+        if (rawJson.isNullOrBlank()) return ApkgCategoryMetadataBundle()
         return runCatching {
             val root = json.parseToJsonElement(rawJson).jsonObject
-            val decksObj = root["decks"]?.jsonObject ?: return emptyMap()
-            buildMap {
-                decksObj.forEach { (deckPath, value) ->
+            val deckMap = buildMap {
+                root["decks"]?.jsonObject?.forEach { (deckPath, value) ->
                     val cat = (value as? JsonPrimitive)?.content
                         ?.trim()
                         ?.takeIf { it.isNotBlank() && !it.equals("Uncategorized", ignoreCase = true) }
                     if (cat != null) put(deckPath, cat)
                 }
             }
-        }.getOrDefault(emptyMap())
+            val cats = root["categories"]?.let { el ->
+                runCatching { json.decodeFromString<List<ApkgCategoryDefinition>>(el.toString()) }.getOrDefault(emptyList())
+            }.orEmpty().filter { it.name.isNotBlank() && !it.name.equals("Uncategorized", ignoreCase = true) }
+
+            val cards = root["cards"]?.let { el ->
+                runCatching { json.decodeFromString<List<ApkgCardCategoryEntry>>(el.toString()) }.getOrDefault(emptyList())
+            }.orEmpty().filter { it.categoryName.isNotBlank() && !it.categoryName.equals("Uncategorized", ignoreCase = true) }
+
+            ApkgCategoryMetadataBundle(
+                categories = cats,
+                deckCategories = deckMap,
+                cardCategories = cards
+            )
+        }.getOrDefault(ApkgCategoryMetadataBundle())
+    }
+
+    internal fun buildNotesMetaJson(
+        notes: List<DeckNoteEntity>,
+        deckPathById: Map<String, String>
+    ): String? {
+        val records = notes.mapNotNull { note ->
+            val path = deckPathById[note.deckId] ?: return@mapNotNull null
+            ImportedApkgDeckNote(
+                id = note.id,
+                deckPath = path,
+                title = note.title,
+                contentJson = note.contentJson,
+                contentHash = note.contentHash.ifBlank {
+                    NoteRichCodec.computeContentHash(note.title, NoteRichCodec.decode(note.contentJson))
+                },
+                sortOrder = note.sortOrder,
+                createdAt = note.createdAt,
+                updatedAt = note.updatedAt
+            )
+        }
+        if (records.isEmpty()) return null
+        return json.encodeToString(records)
+    }
+
+    internal fun parseNotesMetaJson(rawJson: String?): List<ImportedApkgDeckNote> {
+        if (rawJson.isNullOrBlank()) return emptyList()
+        return runCatching {
+            json.decodeFromString<List<ImportedApkgDeckNote>>(rawJson)
+        }.getOrDefault(emptyList())
     }
 }
 

@@ -5,9 +5,9 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -90,6 +90,8 @@ fun LightweightDestinationPickerSheet(
 
     ModalBottomSheet(
         onDismissRequest = { if (!isExecutingMove) onDismiss() },
+        containerColor = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ) {
         Column(
@@ -106,7 +108,8 @@ fun LightweightDestinationPickerSheet(
             Text(
                 text = headerTitle,
                 style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface
             )
 
             IsolatedDestinationSearchInput(
@@ -129,12 +132,17 @@ fun LightweightDestinationPickerSheet(
                     IconButton(
                         onClick = { currentParentId = currentFolder?.parentDeckId }
                     ) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                        Icon(
+                            Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = "Back",
+                            tint = MaterialTheme.colorScheme.onSurface
+                        )
                     }
                     Text(
                         text = currentFolder?.title.orEmpty(),
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
@@ -292,11 +300,11 @@ private fun IsolatedDestinationSearchInput(
         value = queryText,
         onValueChange = { queryText = it },
         label = { Text("Search deck name") },
-        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
         trailingIcon = {
             if (queryText.isNotEmpty()) {
                 IconButton(onClick = { queryText = "" }) {
-                    Icon(Icons.Filled.Clear, contentDescription = "Clear")
+                    Icon(Icons.Rounded.Clear, contentDescription = "Clear")
                 }
             }
         },
@@ -323,6 +331,7 @@ private fun NameOnlyDestinationRow(
         Text(
             text = name,
             style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier
@@ -338,8 +347,9 @@ private fun NameOnlyDestinationRow(
         if (onOpenNested != null) {
             IconButton(onClick = onOpenNested) {
                 Icon(
-                    Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                    contentDescription = "Open subdecks"
+                    Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                    contentDescription = "Open subdecks",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }

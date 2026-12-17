@@ -3,10 +3,10 @@ package com.rush.flashcards.ui.screens
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.DriveFileMove
-import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.DriveFileMove
+import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -45,7 +45,7 @@ fun FavoritesScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Icon(
-                    Icons.Filled.Star,
+                    Icons.Rounded.Star,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(40.dp)
@@ -53,7 +53,8 @@ fun FavoritesScreen(
                 Text(
                     "No favorite decks yet",
                     style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onBackground
                 )
                 Text(
                     "Tap the star on any Main Deck or Subdeck to pin it here.",
@@ -68,6 +69,7 @@ fun FavoritesScreen(
                 Surface(
                     tonalElevation = 3.dp,
                     color = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -79,7 +81,7 @@ fun FavoritesScreen(
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             IconButton(onClick = { selectedDeckIds = emptySet() }) {
-                                Icon(Icons.Filled.Close, contentDescription = "Cancel Selection")
+                                Icon(Icons.Rounded.Close, contentDescription = "Cancel Selection")
                             }
                             Text(
                                 "${selectedDeckIds.size} selected",
@@ -96,10 +98,10 @@ fun FavoritesScreen(
                                 },
                                 enabled = onStartMoveDecks != null
                             ) {
-                                Icon(Icons.Filled.DriveFileMove, contentDescription = "Move Selected")
+                                Icon(Icons.Rounded.DriveFileMove, contentDescription = "Move Selected")
                             }
                             IconButton(onClick = { showBulkDeleteDialog = true }) {
-                                Icon(Icons.Filled.Delete, contentDescription = "Delete Selected", tint = MaterialTheme.colorScheme.error)
+                                Icon(Icons.Rounded.Delete, contentDescription = "Delete Selected", tint = MaterialTheme.colorScheme.error)
                             }
                         }
                     }
@@ -114,7 +116,8 @@ fun FavoritesScreen(
                     Text(
                         "Favorite Decks (${favoriteDecks.size})",
                         style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onBackground
                     )
                 }
                 items(gridRows.size) { rowIdx ->

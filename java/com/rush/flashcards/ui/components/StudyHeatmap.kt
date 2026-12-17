@@ -8,17 +8,19 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.rush.flashcards.domain.DeckOrganizer
+import com.rush.flashcards.ui.theme.LocalRushThemeTokens
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
@@ -80,8 +82,17 @@ fun StudyHeatmap(
 
     val dateFormatter = remember { DateTimeFormatter.ofPattern("MMM d, yyyy") }
     val selectedCount = if (selectedDate.isAfter(today)) 0 else (dailyCounts[selectedDate] ?: 0)
+    val tokens = LocalRushThemeTokens.current
+    val emptyCellColor = if (tokens.isGlossy && tokens.isDark) {
+        Color.White.copy(alpha = 0.14f)
+    } else {
+        MaterialTheme.colorScheme.surfaceVariant
+    }
 
-    ElevatedCard(modifier = modifier.fillMaxWidth()) {
+    RushModernCard(
+        shape = RoundedCornerShape(18.dp),
+        modifier = modifier.fillMaxWidth()
+    ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -108,7 +119,7 @@ fun StudyHeatmap(
                     )
                     if (onTitleClick != null) {
                         Icon(
-                            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                             contentDescription = "Open Statistics",
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(18.dp)
@@ -119,15 +130,20 @@ fun StudyHeatmap(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
+                    val canPrev = selectedYear > earliestYear - 5
                     IconButton(
                         onClick = {
                             selectedYear -= 1
                             selectedDate = LocalDate.of(selectedYear, 1, 1)
                         },
-                        enabled = selectedYear > earliestYear - 5,
+                        enabled = canPrev,
                         modifier = Modifier.size(30.dp)
                     ) {
-                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "Previous Year")
+                        Icon(
+                            Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
+                            contentDescription = "Previous Year",
+                            tint = if (canPrev) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                        )
                     }
                     Text(
                         text = selectedYear.toString(),
@@ -135,6 +151,7 @@ fun StudyHeatmap(
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.primary
                     )
+                    val canNext = selectedYear < today.year
                     IconButton(
                         onClick = {
                             if (selectedYear < today.year) {
@@ -142,10 +159,14 @@ fun StudyHeatmap(
                                 selectedDate = if (selectedYear == today.year) today else LocalDate.of(selectedYear, 1, 1)
                             }
                         },
-                        enabled = selectedYear < today.year,
+                        enabled = canNext,
                         modifier = Modifier.size(30.dp)
                     ) {
-                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Next Year")
+                        Icon(
+                            Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                            contentDescription = "Next Year",
+                            tint = if (canNext) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                        )
                     }
                 }
             }
@@ -251,9 +272,9 @@ fun StudyHeatmap(
                                     val isSelected = inSelectedYear && cellDate == selectedDate
 
                                     val bgColor = when {
-                                        !inSelectedYear -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.12f)
-                                        isFuture -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f)
-                                        count == 0 -> MaterialTheme.colorScheme.surfaceVariant
+                                        !inSelectedYear -> emptyCellColor.copy(alpha = if (tokens.isGlossy && tokens.isDark) 0.04f else 0.12f)
+                                        isFuture -> emptyCellColor.copy(alpha = if (tokens.isGlossy && tokens.isDark) 0.08f else 0.25f)
+                                        count == 0 -> emptyCellColor
                                         count <= 4 -> MaterialTheme.colorScheme.primary.copy(alpha = 0.30f)
                                         count <= 14 -> MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
                                         count <= 29 -> MaterialTheme.colorScheme.primary.copy(alpha = 0.78f)
@@ -304,7 +325,7 @@ fun StudyHeatmap(
                 ) {
                     Text("Less", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     listOf(0f, 0.30f, 0.55f, 0.78f, 1f).forEach { alpha ->
-                        val c = if (alpha == 0f) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.primary.copy(alpha = alpha)
+                        val c = if (alpha == 0f) emptyCellColor else MaterialTheme.colorScheme.primary.copy(alpha = alpha)
                         Box(modifier = Modifier.size(9.dp).clip(RoundedCornerShape(2.dp)).background(c))
                     }
                     Text("More", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -320,14 +341,15 @@ private fun HeatmapStatTile(
     value: String,
     modifier: Modifier = Modifier
 ) {
-    Surface(
-        tonalElevation = 2.dp,
+    RushGlassSubSurface(
         shape = RoundedCornerShape(10.dp),
         modifier = modifier
     ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp)
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp, vertical = 8.dp)
         ) {
             Text(
                 text = value,

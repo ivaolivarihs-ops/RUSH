@@ -6,16 +6,19 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Upload
+import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.shape.RoundedCornerShape
 import com.rush.flashcards.data.drive.GoogleDriveBackupCoordinator
 import com.rush.flashcards.data.export.ExportFormat
 import com.rush.flashcards.data.local.dao.DeckWithStats
+import com.rush.flashcards.ui.components.RushApkgIconBadge
+import com.rush.flashcards.ui.components.RushModernCard
 
 @Composable
 fun ExportScreen(
@@ -27,6 +30,12 @@ fun ExportScreen(
     var selectedDeckIds by remember(allDecks) { mutableStateOf(allDecks.map { it.deck.id }.toSet()) }
     var pendingApkgExport by remember { mutableStateOf<Pair<Set<String>?, String>?>(null) }
 
+    val chipColors = FilterChipDefaults.filterChipColors(
+        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+        labelColor = MaterialTheme.colorScheme.onSurface
+    )
+
     Column(
         verticalArrangement = Arrangement.spacedBy(16.dp),
         modifier = Modifier
@@ -34,9 +43,14 @@ fun ExportScreen(
             .verticalScroll(rememberScrollState())
             .padding(16.dp)
     ) {
-        ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+        RushModernCard(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Format", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(
+                    "Format",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
@@ -45,44 +59,70 @@ fun ExportScreen(
                         FilterChip(
                             selected = selectedFormat == fmt,
                             onClick = { selectedFormat = fmt },
-                            label = { Text(fmt.label) }
+                            label = { Text(fmt.label) },
+                            colors = chipColors
                         )
                     }
                 }
-                Text(
-                    when (selectedFormat) {
-                        ExportFormat.CSV -> "Comma-separated values for spreadsheets and flashcard apps."
-                        ExportFormat.TSV -> "Tab-separated values for text import."
-                        ExportFormat.TXT -> "Plain text (Front [Tab] Back)."
-                        ExportFormat.JSON -> "Structured JSON card export."
-                        ExportFormat.APKG -> "Anki package (.apkg) with decks, media, cloze cards, and optional progress."
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                if (selectedFormat == ExportFormat.APKG) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        RushApkgIconBadge(size = 28.dp)
+                        Text(
+                            "Anki package (.apkg) with decks, media, cloze cards, RUSH categories, deck notes, and optional progress.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                } else {
+                    Text(
+                        when (selectedFormat) {
+                            ExportFormat.CSV -> "Comma-separated values for spreadsheets and flashcard apps."
+                            ExportFormat.TSV -> "Tab-separated values for text import."
+                            ExportFormat.TXT -> "Plain text (Front [Tab] Back)."
+                            ExportFormat.JSON -> "Structured JSON card export."
+                            ExportFormat.APKG -> ""
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         }
 
-        ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+        RushModernCard(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Scope", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(
+                    "Scope",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(
                         selected = exportAll,
                         onClick = { exportAll = true },
-                        label = { Text("All (${allDecks.size})") }
+                        label = { Text("All (${allDecks.size})") },
+                        colors = chipColors
                     )
                     FilterChip(
                         selected = !exportAll,
                         onClick = { exportAll = false },
-                        label = { Text("Select Decks") }
+                        label = { Text("Select Decks") },
+                        colors = chipColors
                     )
                 }
 
                 if (!exportAll) {
                     HorizontalDivider()
                     if (allDecks.isEmpty()) {
-                        Text("No decks available.", style = MaterialTheme.typography.bodySmall)
+                        Text(
+                            "No decks available.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     } else {
                         allDecks.forEach { item ->
                             Row(
@@ -99,7 +139,11 @@ fun ExportScreen(
                                         }
                                     }
                                 )
-                                Text("${item.deck.title} (${item.totalCards})", style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    "${item.deck.title} (${item.totalCards})",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
                             }
                         }
                     }
@@ -127,9 +171,10 @@ fun ExportScreen(
                         }
                     },
                     enabled = allDecks.isNotEmpty() && (exportAll || selectedDeckIds.isNotEmpty()),
-                    modifier = Modifier.fillMaxWidth()
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp)
                 ) {
-                    Icon(Icons.Filled.Upload, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Rounded.Upload, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
                     Text("Export ${selectedFormat.label}")
                 }
@@ -141,7 +186,15 @@ fun ExportScreen(
         var includeProgress by remember { mutableStateOf(true) }
         AlertDialog(
             onDismissRequest = { pendingApkgExport = null },
-            title = { Text("APKG Export Options") },
+            title = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    RushApkgIconBadge(size = 30.dp)
+                    Text("APKG Export Options")
+                }
+            },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
@@ -172,6 +225,11 @@ fun ExportScreen(
                             )
                         }
                     }
+                    Text(
+                        "RUSH categories and deck notes are included automatically. Standard Anki apps ignore RUSH-specific extras.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                     Text(
                         "Selected: ${if (includeProgress) "Export with Progress" else "Export without Progress"}",
                         style = MaterialTheme.typography.labelMedium,

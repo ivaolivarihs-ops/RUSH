@@ -1,7 +1,6 @@
 package com.rush.flashcards.ui.navigation
 
-import com.rush.flashcards.data.local.entity.StudyMode
-import com.rush.flashcards.domain.StudyContentType
+import com.rush.flashcards.data.local.entity.StudyCardFilter
 
 object RushRoutes {
     const val HOME = "home"
@@ -17,24 +16,35 @@ object RushRoutes {
     const val SETTINGS = "settings"
     const val SEARCH = "search"
     const val DECK_DETAIL = "deck/{deckId}"
-
-    /** Optional `type` query argument: FLASHCARDS, MCQ, or ALL (no type filtering, the legacy behaviour). */
-    const val ARG_TYPE = "type"
-    const val REVIEWER = "review/{deckId}?type={type}"
-    const val REVIEW_MAIN_DECK = "review_main/{deckId}?type={type}"
-    const val REVIEW_CRAM = "review_cram/{deckId}/{filter}?type={type}"
-
-    /** Flashcards / MCQ selection shown before every RECALL or CRAM session. */
-    const val STUDY_TYPE = "study_type/{deckId}/{mode}/{filter}"
+    const val DECK_NOTES = "deck/{deckId}/notes"
+    const val REVIEWER = "review/{deckId}?cardType={cardType}"
+    const val REVIEW_MAIN_DECK = "review_main/{deckId}?cardType={cardType}"
+    const val REVIEW_CRAM = "review_cram/{deckId}/{filter}?cardType={cardType}"
+    const val DIAGNOSTIC_INTRO = "diagnostic_intro"
+    const val DIAGNOSTIC_SESSION = "diagnostic_session/{assessmentId}"
+    const val DIAGNOSTIC_RESULTS = "diagnostic_results?assessmentId={assessmentId}"
 
     fun deckDetail(deckId: String) = "deck/$deckId"
-    fun reviewer(deckId: String, type: StudyContentType? = null) = "review/$deckId?type=${typeArg(type)}"
-    fun reviewMainDeck(deckId: String, type: StudyContentType? = null) = "review_main/$deckId?type=${typeArg(type)}"
-    fun reviewCram(deckId: String, filter: String = "ALL", type: StudyContentType? = null) =
-        "review_cram/$deckId/$filter?type=${typeArg(type)}"
 
-    /** [filter] is only meaningful for CRAM ("ALL" or a comma list of difficulties). */
-    fun studyType(deckId: String, mode: StudyMode, filter: String = "ALL") = "study_type/$deckId/${mode.name}/$filter"
+    fun deckNotes(deckId: String) = "deck/$deckId/notes"
 
-    private fun typeArg(type: StudyContentType?) = type?.routeArg ?: StudyContentType.ALL_ROUTE_ARG
+    fun diagnosticSession(assessmentId: String) = "diagnostic_session/$assessmentId"
+
+    fun diagnosticResults(assessmentId: String? = null): String =
+        if (!assessmentId.isNullOrBlank()) "diagnostic_results?assessmentId=$assessmentId"
+        else "diagnostic_results"
+
+    fun reviewer(deckId: String, cardFilter: StudyCardFilter? = null): String =
+        if (cardFilter != null) "review/$deckId?cardType=${cardFilter.name}" else "review/$deckId"
+
+    fun reviewMainDeck(deckId: String, cardFilter: StudyCardFilter? = null): String =
+        if (cardFilter != null) "review_main/$deckId?cardType=${cardFilter.name}" else "review_main/$deckId"
+
+    fun reviewCram(
+        deckId: String,
+        filter: String = "ALL",
+        cardFilter: StudyCardFilter? = null
+    ): String =
+        if (cardFilter != null) "review_cram/$deckId/$filter?cardType=${cardFilter.name}"
+        else "review_cram/$deckId/$filter"
 }

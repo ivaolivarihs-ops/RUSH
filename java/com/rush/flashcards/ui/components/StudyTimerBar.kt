@@ -7,8 +7,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Timer
-import androidx.compose.material.icons.outlined.TimerOff
+import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.TimerOff
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -59,7 +59,7 @@ fun StudyTimerBar(
             onClick = { onToggleEnabled(!enabled) },
             leadingIcon = {
                 Icon(
-                    if (enabled) Icons.Filled.Timer else Icons.Outlined.TimerOff,
+                    if (enabled) Icons.Rounded.Timer else Icons.Rounded.TimerOff,
                     contentDescription = "Toggle Timer",
                     modifier = Modifier.size(16.dp)
                 )
@@ -82,23 +82,28 @@ fun StudyTimerBar(
                     MaterialTheme.colorScheme.onErrorContainer
                 } else {
                     MaterialTheme.colorScheme.onSecondaryContainer
-                }
+                },
+                selectedLeadingIconColor = if (remainingSec == 0) {
+                    MaterialTheme.colorScheme.onErrorContainer
+                } else {
+                    MaterialTheme.colorScheme.onSecondaryContainer
+                },
+                labelColor = MaterialTheme.colorScheme.onBackground,
+                iconColor = MaterialTheme.colorScheme.onSurfaceVariant
             )
         )
 
         Box {
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant)
-                    .clickable { showDurationMenu = true }
-                    .padding(horizontal = 8.dp, vertical = 6.dp)
+            RushGlassSubSurface(
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier.clickable { showDurationMenu = true }
             ) {
                 Text(
                     "${durationSec}s",
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
                 )
             }
             DropdownMenu(expanded = showDurationMenu, onDismissRequest = { showDurationMenu = false }) {

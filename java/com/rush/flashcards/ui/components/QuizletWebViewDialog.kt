@@ -8,8 +8,8 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -40,6 +40,8 @@ fun QuizletWebViewDialog(
         Surface(
             modifier = Modifier.fillMaxSize().padding(12.dp),
             shape = MaterialTheme.shapes.large,
+            color = MaterialTheme.colorScheme.background,
+            contentColor = MaterialTheme.colorScheme.onBackground,
             tonalElevation = 4.dp
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
@@ -49,7 +51,11 @@ fun QuizletWebViewDialog(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Quizlet Browser", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "Quizlet Browser",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onBackground
+                        )
                         Text(
                             "If Quizlet shows a security check, complete it below then tap Extract.",
                             style = MaterialTheme.typography.bodySmall,
@@ -57,7 +63,11 @@ fun QuizletWebViewDialog(
                         )
                     }
                     IconButton(onClick = onDismiss) {
-                        Icon(Icons.Filled.Close, contentDescription = "Close")
+                        Icon(
+                            Icons.Rounded.Close,
+                            contentDescription = "Close",
+                            tint = MaterialTheme.colorScheme.onBackground
+                        )
                     }
                 }
 
@@ -109,7 +119,12 @@ fun QuizletWebViewDialog(
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                     modifier = Modifier.fillMaxWidth().padding(12.dp)
                 ) {
-                    OutlinedButton(onClick = onDismiss) { Text("Cancel") }
+                    OutlinedButton(
+                        onClick = onDismiss,
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = MaterialTheme.colorScheme.onBackground
+                        )
+                    ) { Text("Cancel") }
                     Button(
                         onClick = {
                             webViewRef?.evaluateJavascript(
@@ -118,7 +133,7 @@ fun QuizletWebViewDialog(
                             )
                         }
                     ) {
-                        Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("Extract")
                     }
