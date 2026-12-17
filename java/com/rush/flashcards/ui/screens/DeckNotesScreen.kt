@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.*
@@ -24,6 +25,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
@@ -385,35 +388,55 @@ private fun NoteEditorView(
     onOpenDocumentExternally: (fileName: String, mimeType: String) -> Unit
 ) {
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     val scope = rememberCoroutineScope()
     var titleDraft by remember(note.id) { mutableStateOf(note.title) }
     var docDraft by remember(note.id) { mutableStateOf(NoteRichCodec.decode(note.contentJson)) }
+    var lastSavedTitle by remember(note.id) { mutableStateOf(note.title) }
+    var lastSavedDoc by remember(note.id) { mutableStateOf(NoteRichCodec.decode(note.contentJson)) }
     var activeBlockId by remember(note.id) { mutableStateOf(docDraft.blocks.firstOrNull()?.id) }
     var textSelections by remember(note.id) { mutableStateOf<Map<String, TextRange>>(emptyMap()) }
-    var isPreviewMode by remember(note.id) { mutableStateOf(false) }
+    var isEditMode by remember(note.id) { mutableStateOf(false) }
     var isSaving by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
 
     val latestTitle by rememberUpdatedState(titleDraft)
     val latestDoc by rememberUpdatedState(docDraft)
+    val hasPendingChanges by remember {
+        derivedStateOf { titleDraft != lastSavedTitle || docDraft != lastSavedDoc }
+    }
+    val latestHasChanges by rememberUpdatedState(hasPendingChanges)
 
     suspend fun flushNow() {
+        if (!latestHasChanges) return
+        val snapTitle = latestTitle
+        val snapDoc = latestDoc
         isSaving = true
-        onSaveNote(note.id, latestTitle, latestDoc)
+        onSaveNote(note.id, snapTitle, snapDoc)
+        lastSavedTitle = snapTitle
+        lastSavedDoc = snapDoc
         isSaving = false
     }
 
     LaunchedEffect(note.id, titleDraft, docDraft) {
+        if (titleDraft == lastSavedTitle && docDraft == lastSavedDoc) return@LaunchedEffect
+        val snapTitle = titleDraft
+        val snapDoc = docDraft
         delay(350L)
         isSaving = true
-        onSaveNote(note.id, titleDraft, docDraft)
+        onSaveNote(note.id, snapTitle, snapDoc)
+        lastSavedTitle = snapTitle
+        lastSavedDoc = snapDoc
         isSaving = false
     }
 
     DisposableEffect(note.id) {
         onDispose {
-            scope.launch {
-                onSaveNote(note.id, latestTitle, latestDoc)
+            if (latestHasChanges) {
+                scope.launch {
+                    onSaveNote(note.id, latestTitle, latestDoc)
+                }
             }
         }
     }
@@ -553,19 +576,53 @@ private fun NoteEditorView(
             ) {
                 Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back to notes")
             }
-            OutlinedTextField(
-                value = titleDraft,
-                onValueChange = { titleDraft = it },
-                placeholder = { Text("Note title") },
-                singleLine = true,
-                textStyle = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                modifier = Modifier.weight(1f)
-            )
-            IconButton(onClick = { isPreviewMode = !isPreviewMode }) {
-                Icon(
-                    imageVector = if (isPreviewMode) Icons.Rounded.EditNote else Icons.Rounded.Visibility,
-                    contentDescription = if (isPreviewMode) "Edit note" else "Preview formatted note"
+            if (isEditMode) {
+                OutlinedTextField(
+                    value = titleDraft,
+                    onValueChange = { titleDraft = it },
+                    placeholder = { Text("Note title") },
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    modifier = Modifier.weight(1f)
                 )
+            } else {
+                Text(
+                    text = titleDraft.ifBlank { note.title },
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            if (isEditMode) {
+                FilledTonalButton(
+                    onClick = {
+                        focusManager.clearFocus()
+                        keyboardController?.hide()
+                        scope.launch {
+                            flushNow()
+                            isEditMode = false
+                        }
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Done", maxLines = 1)
+                }
+            } else {
+                FilledTonalButton(
+                    onClick = { isEditMode = true },
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Edit", maxLines = 1)
+                }
             }
             IconButton(onClick = { showDeleteConfirm = true }) {
                 Icon(
@@ -582,7 +639,11 @@ private fun NoteEditorView(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp)
         ) {
             Text(
-                text = if (isSaving) "Saving..." else "Saved offline",
+                text = when {
+                    isSaving -> "Saving..."
+                    isEditMode -> "Editing • Saved offline"
+                    else -> "Read mode • Saved offline"
+                },
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -593,7 +654,7 @@ private fun NoteEditorView(
             )
         }
 
-        if (!isPreviewMode) {
+        if (isEditMode) {
             RichNoteFormattingToolbar(
                 activeBlock = activeBlock,
                 onSetHeading = { level ->
@@ -647,10 +708,48 @@ private fun NoteEditorView(
             )
         }
 
+        val hasReadableContent = docDraft.blocks.any { block ->
+            when (block.type) {
+                NoteBlockType.TABLE -> block.tableRows.isNotEmpty()
+                NoteBlockType.IMAGE, NoteBlockType.DOCUMENT -> !block.attachmentFileName.isNullOrBlank()
+                else -> block.text.isNotBlank()
+            }
+        }
+
         LazyColumn(
             verticalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier.weight(1f).fillMaxWidth()
         ) {
+            if (!isEditMode && !hasReadableContent) {
+                item(key = "empty_read_state") {
+                    RushGlassSubSurface(
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxWidth().padding(24.dp)
+                        ) {
+                            Text(
+                                text = "This note has no content yet.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center
+                            )
+                            FilledTonalButton(
+                                onClick = { isEditMode = true },
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Edit Note")
+                            }
+                        }
+                    }
+                }
+            }
+
             var numberedCounter = 0
             itemsIndexed(docDraft.blocks, key = { _, block -> block.id }) { index, block ->
                 if (block.type == NoteBlockType.NUMBERED_LIST) {
@@ -684,26 +783,30 @@ private fun NoteEditorView(
                             else -> ""
                         }
 
-                        if (isPreviewMode) {
-                            Row(
-                                verticalAlignment = Alignment.Top,
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp)
-                            ) {
-                                if (prefix.isNotEmpty()) {
-                                    Text(
-                                        text = prefix,
-                                        style = textStyle,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
+                        if (!isEditMode) {
+                            if (block.text.isNotBlank()) {
+                                SelectionContainer {
+                                    Row(
+                                        verticalAlignment = Alignment.Top,
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp)
+                                    ) {
+                                        if (prefix.isNotEmpty()) {
+                                            Text(
+                                                text = prefix,
+                                                style = textStyle,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                        FormattedNoteText(
+                                            text = block.text,
+                                            style = textStyle,
+                                            color = MaterialTheme.colorScheme.onBackground,
+                                            textAlign = block.align,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
                                 }
-                                FormattedNoteText(
-                                    text = block.text,
-                                    style = textStyle,
-                                    color = MaterialTheme.colorScheme.onBackground,
-                                    textAlign = block.align,
-                                    modifier = Modifier.weight(1f)
-                                )
                             }
                         } else {
                             RushGlassSubSurface(
@@ -790,6 +893,7 @@ private fun NoteEditorView(
                     NoteBlockType.TABLE -> {
                         NoteTableBlockCard(
                             block = block,
+                            isEditMode = isEditMode,
                             onRowsChange = { updatedRows ->
                                 docDraft = docDraft.copy(
                                     blocks = docDraft.blocks.map {
@@ -810,6 +914,7 @@ private fun NoteEditorView(
                         NoteImageBlockCard(
                             block = block,
                             imageFile = file,
+                            isEditMode = isEditMode,
                             onCaptionChange = { caption ->
                                 docDraft = docDraft.copy(
                                     blocks = docDraft.blocks.map {
@@ -830,6 +935,7 @@ private fun NoteEditorView(
                         NoteDocumentAttachmentCard(
                             block = block,
                             documentFile = file,
+                            isEditMode = isEditMode,
                             onOpenExternally = {
                                 block.attachmentFileName?.let { storedName ->
                                     onOpenDocumentExternally(
@@ -848,7 +954,7 @@ private fun NoteEditorView(
                 }
             }
 
-            if (!isPreviewMode) {
+            if (isEditMode) {
                 item(key = "add_block_footer") {
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),

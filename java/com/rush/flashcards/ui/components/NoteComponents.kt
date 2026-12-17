@@ -291,7 +291,8 @@ fun NoteTableBlockCard(
     block: NoteBlock,
     onRowsChange: (List<List<String>>) -> Unit,
     onRemoveBlock: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isEditMode: Boolean = true
 ) {
     val rows = if (block.tableRows.isEmpty()) {
         listOf(listOf("Column 1", "Column 2"), listOf("", ""))
@@ -324,29 +325,31 @@ fun NoteTableBlockCard(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                 }
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                    TextButton(
-                        onClick = { onRowsChange(rows + listOf(List(colCount) { "" })) },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                    ) { Text("+Row", style = MaterialTheme.typography.labelSmall) }
-                    TextButton(
-                        onClick = { onRowsChange(rows.map { r -> r + "" }) },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                    ) { Text("+Col", style = MaterialTheme.typography.labelSmall) }
-                    if (rows.size > 1) {
+                if (isEditMode) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                         TextButton(
-                            onClick = { onRowsChange(rows.dropLast(1)) },
-                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
-                        ) { Text("-Row", style = MaterialTheme.typography.labelSmall) }
-                    }
-                    if (colCount > 1) {
+                            onClick = { onRowsChange(rows + listOf(List(colCount) { "" })) },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                        ) { Text("+Row", style = MaterialTheme.typography.labelSmall) }
                         TextButton(
-                            onClick = { onRowsChange(rows.map { r -> if (r.size > 1) r.dropLast(1) else r }) },
-                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
-                        ) { Text("-Col", style = MaterialTheme.typography.labelSmall) }
-                    }
-                    IconButton(onClick = onRemoveBlock, modifier = Modifier.size(28.dp)) {
-                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remove table", modifier = Modifier.size(16.dp))
+                            onClick = { onRowsChange(rows.map { r -> r + "" }) },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                        ) { Text("+Col", style = MaterialTheme.typography.labelSmall) }
+                        if (rows.size > 1) {
+                            TextButton(
+                                onClick = { onRowsChange(rows.dropLast(1)) },
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                            ) { Text("-Row", style = MaterialTheme.typography.labelSmall) }
+                        }
+                        if (colCount > 1) {
+                            TextButton(
+                                onClick = { onRowsChange(rows.map { r -> if (r.size > 1) r.dropLast(1) else r }) },
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                            ) { Text("-Col", style = MaterialTheme.typography.labelSmall) }
+                        }
+                        IconButton(onClick = onRemoveBlock, modifier = Modifier.size(28.dp)) {
+                            Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remove table", modifier = Modifier.size(16.dp))
+                        }
                     }
                 }
             }
@@ -371,29 +374,49 @@ fun NoteTableBlockCard(
                         )
                     ) {
                         normalizedRow.forEachIndexed { cIdx, cellValue ->
-                            OutlinedTextField(
-                                value = cellValue,
-                                onValueChange = { updatedText ->
-                                    val updated = rows.mapIndexed { ri, r ->
-                                        val padded = if (r.size < colCount) r + List(colCount - r.size) { "" } else r
-                                        if (ri == rIdx) {
-                                            padded.mapIndexed { ci, oldVal -> if (ci == cIdx) updatedText else oldVal }
-                                        } else {
-                                            padded
+                            if (isEditMode) {
+                                OutlinedTextField(
+                                    value = cellValue,
+                                    onValueChange = { updatedText ->
+                                        val updated = rows.mapIndexed { ri, r ->
+                                            val padded = if (r.size < colCount) r + List(colCount - r.size) { "" } else r
+                                            if (ri == rIdx) {
+                                                padded.mapIndexed { ci, oldVal -> if (ci == cIdx) updatedText else oldVal }
+                                            } else {
+                                                padded
+                                            }
                                         }
-                                    }
-                                    onRowsChange(updated)
-                                },
-                                textStyle = MaterialTheme.typography.bodySmall.copy(
-                                    fontWeight = if (rIdx == 0) FontWeight.SemiBold else FontWeight.Normal,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                ),
-                                singleLine = false,
-                                maxLines = 4,
-                                modifier = Modifier
-                                    .width(132.dp)
-                                    .padding(2.dp)
-                            )
+                                        onRowsChange(updated)
+                                    },
+                                    textStyle = MaterialTheme.typography.bodySmall.copy(
+                                        fontWeight = if (rIdx == 0) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    ),
+                                    singleLine = false,
+                                    maxLines = 4,
+                                    modifier = Modifier
+                                        .width(132.dp)
+                                        .padding(2.dp)
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .width(132.dp)
+                                        .border(
+                                            width = 0.5.dp,
+                                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+                                        )
+                                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                                ) {
+                                    Text(
+                                        text = cellValue.ifBlank { " " },
+                                        style = MaterialTheme.typography.bodySmall.copy(
+                                            fontWeight = if (rIdx == 0) FontWeight.SemiBold else FontWeight.Normal,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -408,7 +431,8 @@ fun NoteImageBlockCard(
     imageFile: File?,
     onCaptionChange: (String) -> Unit,
     onRemoveBlock: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isEditMode: Boolean = true
 ) {
     var showZoomDialog by remember { mutableStateOf(false) }
     val loadedBitmap by produceState<ImageBitmap?>(initialValue = null, key1 = imageFile?.absolutePath) {
@@ -463,8 +487,10 @@ fun NoteImageBlockCard(
                             Icon(Icons.Rounded.Fullscreen, contentDescription = "Expand image", modifier = Modifier.size(18.dp))
                         }
                     }
-                    IconButton(onClick = onRemoveBlock, modifier = Modifier.size(28.dp)) {
-                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remove image", modifier = Modifier.size(16.dp))
+                    if (isEditMode) {
+                        IconButton(onClick = onRemoveBlock, modifier = Modifier.size(28.dp)) {
+                            Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remove image", modifier = Modifier.size(16.dp))
+                        }
                     }
                 }
             }
@@ -496,14 +522,23 @@ fun NoteImageBlockCard(
                 }
             }
 
-            OutlinedTextField(
-                value = block.text,
-                onValueChange = onCaptionChange,
-                placeholder = { Text("Caption (optional)") },
-                singleLine = true,
-                textStyle = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.fillMaxWidth()
-            )
+            if (isEditMode) {
+                OutlinedTextField(
+                    value = block.text,
+                    onValueChange = onCaptionChange,
+                    placeholder = { Text("Caption (optional)") },
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            } else if (block.text.isNotBlank()) {
+                Text(
+                    text = block.text,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 2.dp)
+                )
+            }
         }
     }
 
@@ -567,7 +602,8 @@ fun NoteDocumentAttachmentCard(
     documentFile: File?,
     onOpenExternally: () -> Unit,
     onRemoveBlock: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isEditMode: Boolean = true
 ) {
     val fileName = block.attachmentDisplayName?.takeIf { it.isNotBlank() } ?: block.attachmentFileName.orEmpty()
     val isPdf = block.attachmentMimeType?.contains("pdf", ignoreCase = true) == true ||
@@ -615,8 +651,10 @@ fun NoteDocumentAttachmentCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                IconButton(onClick = onRemoveBlock, modifier = Modifier.size(28.dp)) {
-                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remove attachment", modifier = Modifier.size(16.dp))
+                if (isEditMode) {
+                    IconButton(onClick = onRemoveBlock, modifier = Modifier.size(28.dp)) {
+                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remove attachment", modifier = Modifier.size(16.dp))
+                    }
                 }
             }
 
