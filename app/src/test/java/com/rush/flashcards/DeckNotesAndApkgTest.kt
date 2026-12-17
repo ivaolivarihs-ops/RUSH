@@ -24,6 +24,7 @@ class DeckNotesAndApkgTest {
     @Test
     fun `mcq back reveal includes distinct back answer details, rationale, and notes while deduplicating repeats`() {
         val mcq = McqMetadata(
+            question = "Most common cause of acute infective endocarditis in IVDU?",
             choices = listOf(
                 McqChoice("A", "Staphylococcus aureus"),
                 McqChoice("B", "Streptococcus pyogenes")
