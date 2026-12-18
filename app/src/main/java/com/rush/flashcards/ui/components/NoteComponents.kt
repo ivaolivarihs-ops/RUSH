@@ -438,10 +438,26 @@ private fun findMarkdownLinkSpan(input: String, openBracketIdx: Int, limitEnd: I
     val labelSlice = input.substring(labelStart, closeBracketIdx)
     if (labelSlice.contains('\n') || labelSlice.contains('[')) return null
     val urlStart = closeBracketIdx + 2
-    val closeParenIdx = input.indexOf(')', urlStart)
-    if (closeParenIdx <= urlStart || closeParenIdx >= limitEnd) return null
+    var parenDepth = 0
+    var closeParenIdx = -1
+    var cursor = urlStart
+    while (cursor < limitEnd) {
+        val ch = input[cursor]
+        if (ch == '\n' || ch == ' ') return null
+        if (ch == '(') {
+            parenDepth++
+        } else if (ch == ')') {
+            if (parenDepth == 0) {
+                closeParenIdx = cursor
+                break
+            } else {
+                parenDepth--
+            }
+        }
+        cursor++
+    }
+    if (closeParenIdx <= urlStart) return null
     val rawUrl = input.substring(urlStart, closeParenIdx).trim()
-    if (rawUrl.contains('\n') || rawUrl.contains(' ')) return null
     if (!NoteOutlineManager.isSafeLinkUrl(rawUrl)) return null
     return MarkdownLinkSpan(
         labelStart = labelStart,

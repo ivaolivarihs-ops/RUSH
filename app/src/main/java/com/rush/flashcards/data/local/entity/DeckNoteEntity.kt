@@ -227,7 +227,7 @@ object NoteRichCodec {
             }
         }
         val joined = parts.joinToString("\n")
-            .replace(Regex("\\[([^\\]\\n]+)\\]\\((?:https?://|mailto:)[^)\\s]+\\)", RegexOption.IGNORE_CASE), "$1")
+            .replace(Regex("\\[([^\\]\\n]+)\\]\\((?:https?://|mailto:)(?:[^()\\s]|\\([^()\\s]*\\))+\\)", RegexOption.IGNORE_CASE), "$1")
             .replace(Regex("\\*\\*\\*(.+?)\\*\\*\\*"), "$1")
             .replace(Regex("\\*\\*(.+?)\\*\\*"), "$1")
             .replace(Regex("__(.+?)__"), "$1")

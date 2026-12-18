@@ -62,7 +62,7 @@ object NoteOutlineManager {
     private val inlineFormattingMarkers = Regex("""\*\*\*|\*\*|__|~~|`|\*""")
     private val markdownTableSeparatorCellRegex = Regex("""^:?-{2,}:?$""")
     private val markdownImageRegex = Regex("""!\[([^\]\n]*)\]\(([^)\s]+(?:\s+"[^"]*")?)\)""")
-    private val markdownLinkRegex = Regex("""\[([^\]\n]+)\]\(([^)\s]+(?:\s+"[^"]*")?)\)""")
+    private val markdownLinkRegex = Regex("""\[([^\]\n]+)\]\(((?:[^()\s]|\([^()\s]*\))+(?:\s+"[^"]*")?)\)""")
     private val tripleUnderscoreRegex = Regex("""(?<![A-Za-z0-9_])___([^\s_](?:[^\n]*?[^\s_])?)___(?![A-Za-z0-9_])""")
     private val singleUnderscoreItalicRegex = Regex("""(?<![A-Za-z0-9_])_([^\s_](?:[^_\n]*?[^\s_])?)_(?![A-Za-z0-9_])""")
     private val inlineBoldRegex = Regex("""\*\*([^\s*](?:[^\n]*?[^\s*])?)\*\*""")
