@@ -56,9 +56,13 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.OffsetMapping
+import androidx.compose.ui.text.input.TransformedText
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
@@ -72,6 +76,7 @@ import com.rush.flashcards.data.local.entity.NoteBlock
 import com.rush.flashcards.data.local.entity.NoteBlockType
 import com.rush.flashcards.data.local.entity.NoteTextAlign
 import com.rush.flashcards.domain.NoteOutlineItem
+import com.rush.flashcards.domain.NoteOutlineManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -82,8 +87,9 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 
 /**
- * Renders inline lightweight markup (`**bold**`, `*italic*`, `__underline__`) inside Note blocks
- * while honoring the active light/dark theme text color and paragraph alignment.
+ * Renders rich inline formatting (`***bold italic***`, `**bold**`, `*italic*`, `_italic_`,
+ * `__underline__`, `~~strikethrough~~`, `` `code` ``) inside Note blocks with all Markdown
+ * symbols hidden, honoring the active light/dark theme text color and paragraph alignment.
  */
 @Composable
 fun FormattedNoteText(
@@ -93,7 +99,8 @@ fun FormattedNoteText(
     textAlign: NoteTextAlign = NoteTextAlign.LEFT,
     modifier: Modifier = Modifier
 ) {
-    val annotated = remember(text) { parseNoteInlineFormatting(text) }
+    val codeBackground = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f)
+    val annotated = remember(text, codeBackground) { parseNoteInlineFormatting(text, codeBackground) }
     val resolvedAlign = when (textAlign) {
         NoteTextAlign.LEFT -> TextAlign.Start
         NoteTextAlign.CENTER -> TextAlign.Center
@@ -108,55 +115,249 @@ fun FormattedNoteText(
     )
 }
 
-internal fun parseNoteInlineFormatting(input: String): AnnotatedString {
+/**
+ * VisualTransformation for the Deck Notes editor (`BasicTextField`) and table cells so inline
+ * Markdown symbols (`**`, `*`, `_`, `__`, `~~`, `` ` ``) are hidden and rendered live as rich text
+ * (bold, italic, underline, strikethrough, inline code) just like Google Docs, with exact monotonic
+ * cursor and selection offset mapping.
+ */
+class RichNoteVisualTransformation(
+    private val codeBackground: Color = Color.Unspecified
+) : VisualTransformation {
+    override fun filter(text: AnnotatedString): TransformedText {
+        return buildRichNoteInlineTransform(text.text, codeBackground)
+    }
+}
+
+internal fun parseNoteInlineFormatting(
+    input: String,
+    codeBackground: Color = Color.Unspecified
+): AnnotatedString {
     if (input.isEmpty()) return AnnotatedString("")
-    return buildAnnotatedString {
-        var i = 0
-        while (i < input.length) {
+    return buildRichNoteInlineTransform(input, codeBackground).text
+}
+
+internal fun buildRichNoteInlineTransform(
+    input: String,
+    codeBackground: Color = Color.Unspecified
+): TransformedText {
+    if (input.isEmpty()) {
+        return TransformedText(AnnotatedString(""), OffsetMapping.Identity)
+    }
+
+    val visibleMask = BooleanArray(input.length)
+
+    fun AnnotatedString.Builder.appendFormattedRange(start: Int, end: Int) {
+        var i = start
+        while (i < end) {
             when {
-                input.startsWith("**", i) -> {
-                    val close = input.indexOf("**", i + 2)
+                // ***bold italic***
+                i + 2 < end && input.startsWith("***", i) -> {
+                    val close = findClosingMarker(input, i + 3, end, "***")
+                    if (close > i + 3) {
+                        pushStyle(SpanStyle(fontWeight = FontWeight.Bold, fontStyle = FontStyle.Italic))
+                        appendFormattedRange(i + 3, close)
+                        pop()
+                        i = close + 3
+                    } else {
+                        visibleMask[i] = true
+                        append(input[i])
+                        i += 1
+                    }
+                }
+                // **bold**
+                i + 1 < end && input.startsWith("**", i) -> {
+                    val close = findClosingMarker(input, i + 2, end, "**")
                     if (close > i + 2) {
                         pushStyle(SpanStyle(fontWeight = FontWeight.Bold))
-                        append(parseNoteInlineFormatting(input.substring(i + 2, close)))
+                        appendFormattedRange(i + 2, close)
                         pop()
                         i = close + 2
                     } else {
-                        append("**")
-                        i += 2
+                        visibleMask[i] = true
+                        append(input[i])
+                        i += 1
                     }
                 }
-                input.startsWith("__", i) -> {
-                    val close = input.indexOf("__", i + 2)
+                // __underline__
+                i + 1 < end && input.startsWith("__", i) -> {
+                    val close = findClosingMarker(input, i + 2, end, "__")
                     if (close > i + 2) {
                         pushStyle(SpanStyle(textDecoration = TextDecoration.Underline))
-                        append(parseNoteInlineFormatting(input.substring(i + 2, close)))
+                        appendFormattedRange(i + 2, close)
                         pop()
                         i = close + 2
                     } else {
-                        append("__")
-                        i += 2
+                        visibleMask[i] = true
+                        append(input[i])
+                        i += 1
                     }
                 }
-                input[i] == '*' -> {
-                    val close = input.indexOf('*', i + 1)
-                    if (close > i + 1) {
-                        pushStyle(SpanStyle(fontStyle = FontStyle.Italic))
-                        append(parseNoteInlineFormatting(input.substring(i + 1, close)))
+                // ~~strikethrough~~
+                i + 1 < end && input.startsWith("~~", i) -> {
+                    val close = findClosingMarker(input, i + 2, end, "~~")
+                    if (close > i + 2) {
+                        pushStyle(SpanStyle(textDecoration = TextDecoration.LineThrough))
+                        appendFormattedRange(i + 2, close)
+                        pop()
+                        i = close + 2
+                    } else {
+                        visibleMask[i] = true
+                        append(input[i])
+                        i += 1
+                    }
+                }
+                // `inline code`
+                input[i] == '`' -> {
+                    val close = input.indexOf('`', i + 1)
+                    if (close in (i + 1) until end && !input.substring(i + 1, close).contains('\n')) {
+                        pushStyle(
+                            SpanStyle(
+                                fontFamily = FontFamily.Monospace,
+                                background = codeBackground
+                            )
+                        )
+                        for (k in (i + 1) until close) {
+                            visibleMask[k] = true
+                            append(input[k])
+                        }
                         pop()
                         i = close + 1
                     } else {
+                        visibleMask[i] = true
+                        append('`')
+                        i += 1
+                    }
+                }
+                // *italic* (only when delimiters hug text, preserving math like `2 * 3 * 4`)
+                input[i] == '*' -> {
+                    val close = findClosingSingleItalic(input, i + 1, end, '*')
+                    if (close > i + 1) {
+                        pushStyle(SpanStyle(fontStyle = FontStyle.Italic))
+                        appendFormattedRange(i + 1, close)
+                        pop()
+                        i = close + 1
+                    } else {
+                        visibleMask[i] = true
                         append('*')
                         i += 1
                     }
                 }
+                // _italic_ (strict word-boundary check so snake_case_identifiers stay untouched)
+                input[i] == '_' && isWordBoundaryBefore(input, i) -> {
+                    val close = findClosingUnderscoreItalic(input, i + 1, end)
+                    if (close > i + 1) {
+                        pushStyle(SpanStyle(fontStyle = FontStyle.Italic))
+                        appendFormattedRange(i + 1, close)
+                        pop()
+                        i = close + 1
+                    } else {
+                        visibleMask[i] = true
+                        append('_')
+                        i += 1
+                    }
+                }
                 else -> {
+                    visibleMask[i] = true
                     append(input[i])
                     i += 1
                 }
             }
         }
     }
+
+    val annotated = buildAnnotatedString {
+        appendFormattedRange(0, input.length)
+    }
+
+    val visibleCount = annotated.length
+    if (visibleCount == input.length) {
+        return TransformedText(annotated, OffsetMapping.Identity)
+    }
+
+    val origToTrans = IntArray(input.length + 1)
+    val transToOrig = IntArray(visibleCount + 1)
+    var tPos = 0
+    for (origIdx in 0 until input.length) {
+        origToTrans[origIdx] = tPos
+        if (visibleMask[origIdx] && tPos < visibleCount) {
+            transToOrig[tPos] = origIdx
+            tPos += 1
+        }
+    }
+    origToTrans[input.length] = visibleCount
+    transToOrig[visibleCount] = input.length
+
+    val mapping = object : OffsetMapping {
+        override fun originalToTransformed(offset: Int): Int {
+            return origToTrans[offset.coerceIn(0, input.length)]
+        }
+
+        override fun transformedToOriginal(offset: Int): Int {
+            return transToOrig[offset.coerceIn(0, visibleCount)]
+        }
+    }
+    return TransformedText(annotated, mapping)
+}
+
+private fun findClosingMarker(input: String, contentStart: Int, limitEnd: Int, marker: String): Int {
+    if (contentStart >= limitEnd) return -1
+    if (input[contentStart].isWhitespace()) return -1
+    var search = contentStart
+    while (search < limitEnd) {
+        val idx = input.indexOf(marker, search)
+        if (idx < 0 || idx + marker.length > limitEnd) return -1
+        if (idx > contentStart && !input[idx - 1].isWhitespace()) {
+            val slice = input.substring(contentStart, idx)
+            if (!slice.contains('\n')) return idx
+        }
+        search = idx + 1
+    }
+    return -1
+}
+
+private fun findClosingSingleItalic(input: String, contentStart: Int, limitEnd: Int, ch: Char): Int {
+    if (contentStart >= limitEnd) return -1
+    if (input[contentStart].isWhitespace() || input[contentStart] == ch) return -1
+    var search = contentStart
+    while (search < limitEnd) {
+        val idx = input.indexOf(ch, search)
+        if (idx < 0 || idx >= limitEnd) return -1
+        if (idx > contentStart && !input[idx - 1].isWhitespace()) {
+            val slice = input.substring(contentStart, idx)
+            if (!slice.contains('\n')) return idx
+        }
+        search = idx + 1
+    }
+    return -1
+}
+
+private fun findClosingUnderscoreItalic(input: String, contentStart: Int, limitEnd: Int): Int {
+    if (contentStart >= limitEnd) return -1
+    if (input[contentStart].isWhitespace() || input[contentStart] == '_') return -1
+    var search = contentStart
+    while (search < limitEnd) {
+        val idx = input.indexOf('_', search)
+        if (idx < 0 || idx >= limitEnd) return -1
+        if (idx > contentStart && !input[idx - 1].isWhitespace() && isWordBoundaryAfter(input, idx)) {
+            val slice = input.substring(contentStart, idx)
+            if (!slice.contains('\n')) return idx
+        }
+        search = idx + 1
+    }
+    return -1
+}
+
+private fun isWordBoundaryBefore(input: String, index: Int): Boolean {
+    if (index <= 0) return true
+    val prev = input[index - 1]
+    return !prev.isLetterOrDigit() && prev != '_'
+}
+
+private fun isWordBoundaryAfter(input: String, index: Int): Boolean {
+    if (index + 1 >= input.length) return true
+    val next = input[index + 1]
+    return !next.isLetterOrDigit() && next != '_'
 }
 
 /**
@@ -662,19 +863,35 @@ fun NoteTableBlockCard(
                                                 color = MaterialTheme.colorScheme.onSurface
                                             )
                                         } else {
+                                            val cellCodeBg = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f)
+                                            val cellVisualTransform = remember(cellCodeBg) {
+                                                RichNoteVisualTransformation(codeBackground = cellCodeBg)
+                                            }
                                             BasicTextField(
                                                 value = cellValue,
-                                                onValueChange = { updatedText ->
+                                                onValueChange = { rawUpdatedText ->
+                                                    val normalizedCellText = if (rawUpdatedText.length - cellValue.length >= 2) {
+                                                        NoteOutlineManager.normalizeInlineMarkdown(rawUpdatedText)
+                                                    } else if (rawUpdatedText.length == cellValue.length - 1) {
+                                                        NoteOutlineManager.sanitizeMarkerBoundaryBackspace(
+                                                            oldText = cellValue,
+                                                            newText = rawUpdatedText,
+                                                            newCursorOffset = rawUpdatedText.length
+                                                        )?.text ?: rawUpdatedText
+                                                    } else {
+                                                        rawUpdatedText
+                                                    }
                                                     val updated = rows.mapIndexed { ri, r ->
                                                         val padded = if (r.size < colCount) r + List(colCount - r.size) { "" } else r
                                                         if (ri == rIdx) {
-                                                            padded.mapIndexed { ci, oldVal -> if (ci == cIdx) updatedText else oldVal }
+                                                            padded.mapIndexed { ci, oldVal -> if (ci == cIdx) normalizedCellText else oldVal }
                                                         } else {
                                                             padded
                                                         }
                                                     }
                                                     onRowsChange(updated)
                                                 },
+                                                visualTransformation = cellVisualTransform,
                                                 textStyle = cellTextStyle,
                                                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                                                 modifier = Modifier

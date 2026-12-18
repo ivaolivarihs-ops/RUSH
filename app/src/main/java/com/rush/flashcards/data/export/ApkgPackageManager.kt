@@ -838,20 +838,26 @@ class ApkgPackageManager(
 
             if (noteAttachmentStorage != null && stagedNoteMediaFiles.isNotEmpty()) {
                 stagedNoteMediaFiles.forEach { (safeName, stagedFile) ->
-                    val expectedSha = attachmentMetaByName[safeName]?.sha256?.takeIf { it.isNotBlank() }
-                    val savedName = runCatching {
+                    val meta = attachmentMetaByName[safeName]
+                    val expectedSha = meta?.sha256?.takeIf { it.isNotBlank() }
+                    val resolvedDisplayName = meta?.displayName?.takeIf { it.isNotBlank() } ?: safeName
+                    val resolvedMimeType = meta?.mimeType?.takeIf { it.isNotBlank() }
+                        ?: NoteAttachmentStorage.inferMimeTypeFromName(resolvedDisplayName)
+                    val savedAttachment = runCatching {
                         if (!stagedFile.exists() || stagedFile.length() == 0L) {
                             null
                         } else {
                             noteAttachmentStorage.saveValidatedAttachmentBytes(
-                                preferredFileName = safeName,
                                 bytes = stagedFile.readBytes(),
+                                preferredFileName = safeName,
+                                displayName = resolvedDisplayName,
+                                mimeType = resolvedMimeType,
                                 expectedSha256 = expectedSha
                             )
                         }
                     }.getOrNull()
-                    if (savedName != null) {
-                        remappedAttachments[safeName] = savedName
+                    if (savedAttachment != null) {
+                        remappedAttachments[safeName] = savedAttachment.fileName
                         restoredAttachmentCount++
                     } else {
                         corruptedOrMissingAttachmentCount++
@@ -980,7 +986,11 @@ class ApkgPackageManager(
                 }
                 stagedNoteMedia.forEach { (safeName, stagedFile) ->
                     if (!stagedFile.exists() || stagedFile.length() == 0L) return@forEach
-                    val expectedSha = metaByName[safeName]?.sha256?.takeIf { it.isNotBlank() }
+                    val meta = metaByName[safeName]
+                    val expectedSha = meta?.sha256?.takeIf { it.isNotBlank() }
+                    val resolvedDisplayName = meta?.displayName?.takeIf { it.isNotBlank() } ?: safeName
+                    val resolvedMimeType = meta?.mimeType?.takeIf { it.isNotBlank() }
+                        ?: NoteAttachmentStorage.inferMimeTypeFromName(resolvedDisplayName)
                     val existingDest = noteAttachmentStorage.getFile(safeName)
                     if (existingDest.exists() && existingDest.length() > 0L) {
                         // Already present on disk; verify checksum if available
@@ -991,8 +1001,10 @@ class ApkgPackageManager(
                     }
                     val saved = runCatching {
                         noteAttachmentStorage.saveValidatedAttachmentBytes(
-                            preferredFileName = safeName,
                             bytes = stagedFile.readBytes(),
+                            preferredFileName = safeName,
+                            displayName = resolvedDisplayName,
+                            mimeType = resolvedMimeType,
                             expectedSha256 = expectedSha
                         )
                     }.getOrNull()

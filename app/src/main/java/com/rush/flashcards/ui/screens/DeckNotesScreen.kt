@@ -65,6 +65,7 @@ import com.rush.flashcards.ui.components.NoteDocumentAttachmentCard
 import com.rush.flashcards.ui.components.NoteImageBlockCard
 import com.rush.flashcards.ui.components.NoteTableBlockCard
 import com.rush.flashcards.ui.components.RichNoteFormattingToolbar
+import com.rush.flashcards.ui.components.RichNoteVisualTransformation
 import com.rush.flashcards.ui.components.RushGlassSubSurface
 import com.rush.flashcards.ui.components.RushModernCard
 import kotlinx.coroutines.Dispatchers
@@ -855,7 +856,18 @@ private fun NoteEditorView(
         val targetBlock = docDraft.blocks.firstOrNull { it.id == targetId && isEditableTextBlock(it.type) }
         val align = targetBlock?.align ?: NoteTextAlign.LEFT
         val parsedBlocks = NoteOutlineManager.parsePastedTextIntoBlocks(pastedText, align)
-        val containsStructuredBlocks = parsedBlocks.any { it.type == NoteBlockType.HEADING } || parsedBlocks.size > 1
+        val containsStructuredBlocks = parsedBlocks.any { it.type != NoteBlockType.PARAGRAPH } || parsedBlocks.size > 1
+
+        if (isFullDocumentSelected && parsedBlocks.isNotEmpty()) {
+            docDraft = docDraft.copy(blocks = parsedBlocks)
+            val lastBlock = parsedBlocks.last()
+            activeBlockId = lastBlock.id
+            if (isEditableTextBlock(lastBlock.type)) {
+                textSelections = textSelections + (lastBlock.id to TextRange(lastBlock.text.length))
+            }
+            isFullDocumentSelected = false
+            return
+        }
 
         if (targetBlock != null && containsStructuredBlocks && parsedBlocks.isNotEmpty()) {
             val sel = textSelections[targetBlock.id] ?: TextRange(targetBlock.text.length)
@@ -879,15 +891,20 @@ private fun NoteEditorView(
                 mutable.removeAt(idx)
                 mutable.addAll(idx, replacement)
                 docDraft = docDraft.copy(blocks = mutable)
-                activeBlockId = replacement.last().id
+                val lastInserted = parsedBlocks.last()
+                activeBlockId = lastInserted.id
+                if (isEditableTextBlock(lastInserted.type)) {
+                    textSelections = textSelections + (lastInserted.id to TextRange(lastInserted.text.length))
+                }
             }
         } else if (targetBlock != null) {
             val sel = textSelections[targetBlock.id] ?: TextRange(targetBlock.text.length)
             val start = sel.min.coerceIn(0, targetBlock.text.length)
             val end = sel.max.coerceIn(start, targetBlock.text.length)
+            val normalizedPaste = NoteOutlineManager.normalizeInlineMarkdown(pastedText)
             val nextText = buildString {
                 append(targetBlock.text.substring(0, start))
-                append(pastedText)
+                append(normalizedPaste)
                 append(targetBlock.text.substring(end))
             }
             val inlineHeading = if (targetBlock.type == NoteBlockType.PARAGRAPH) {
@@ -895,30 +912,48 @@ private fun NoteEditorView(
             } else {
                 null
             }
+            val inlineList = if (targetBlock.type == NoteBlockType.PARAGRAPH && inlineHeading == null) {
+                NoteOutlineManager.parseMarkdownListPrefix(nextText)
+            } else {
+                null
+            }
             if (inlineHeading != null) {
+                val cleanedHeading = NoteOutlineManager.normalizeInlineMarkdown(inlineHeading.strippedText.trim())
                 docDraft = docDraft.copy(
                     blocks = docDraft.blocks.map {
                         if (it.id == targetBlock.id) {
                             it.copy(
                                 type = NoteBlockType.HEADING,
                                 headingLevel = inlineHeading.level,
-                                text = inlineHeading.strippedText.trim()
+                                text = cleanedHeading
                             )
                         } else {
                             it
                         }
                     }
                 )
-                textSelections = textSelections + (targetBlock.id to TextRange(inlineHeading.strippedText.trim().length))
+                textSelections = textSelections + (targetBlock.id to TextRange(cleanedHeading.length))
+            } else if (inlineList != null) {
+                val cleanedItem = NoteOutlineManager.normalizeInlineMarkdown(inlineList.strippedText.trim())
+                docDraft = docDraft.copy(
+                    blocks = docDraft.blocks.map {
+                        if (it.id == targetBlock.id) {
+                            it.copy(type = inlineList.type, text = cleanedItem)
+                        } else {
+                            it
+                        }
+                    }
+                )
+                textSelections = textSelections + (targetBlock.id to TextRange(cleanedItem.length))
             } else {
                 docDraft = docDraft.copy(
                     blocks = docDraft.blocks.map { if (it.id == targetBlock.id) it.copy(text = nextText) else it }
                 )
-                textSelections = textSelections + (targetBlock.id to TextRange(start + pastedText.length))
+                textSelections = textSelections + (targetBlock.id to TextRange(start + normalizedPaste.length))
             }
         } else {
             val toInsert = parsedBlocks.ifEmpty {
-                listOf(NoteBlock(type = NoteBlockType.PARAGRAPH, text = pastedText))
+                listOf(NoteBlock(type = NoteBlockType.PARAGRAPH, text = NoteOutlineManager.normalizeInlineMarkdown(pastedText)))
             }
             insertBlocksAfterActive(toInsert)
         }
@@ -1153,15 +1188,16 @@ private fun NoteEditorView(
                 onWrapInlineStyle = { marker ->
                     updateActiveTextBlock { block ->
                         val sel = textSelections[block.id] ?: TextRange(block.text.length)
-                        val start = sel.min.coerceIn(0, block.text.length)
-                        val end = sel.max.coerceIn(start, block.text.length)
-                        val updated = if (start < end) {
-                            val inner = block.text.substring(start, end)
-                            block.text.substring(0, start) + marker + inner + marker + block.text.substring(end)
-                        } else {
-                            block.text + marker + "text" + marker
-                        }
-                        block.copy(text = updated)
+                        val toggled = NoteOutlineManager.toggleInlineStyle(
+                            text = block.text,
+                            selectionStart = sel.start,
+                            selectionEnd = sel.end,
+                            marker = marker
+                        )
+                        textSelections = textSelections + (
+                            block.id to TextRange(toggled.selectionStart, toggled.selectionEnd)
+                        )
+                        block.copy(text = toggled.text)
                     }
                 },
                 onAddTable = { showTableSizeDialog = true },
@@ -1550,25 +1586,143 @@ private fun NoteEditorView(
                                                 modifier = Modifier.padding(end = 2.dp)
                                             )
                                         }
+                                        val editorCodeBg = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f)
+                                        val editorVisualTransformation = remember(editorCodeBg) {
+                                            RichNoteVisualTransformation(codeBackground = editorCodeBg)
+                                        }
                                         BasicTextField(
                                             value = fieldValue,
                                             onValueChange = { nextVal ->
                                                 if (isFullDocumentSelected) isFullDocumentSelected = false
-                                                // Detect pasted table directly into an active text field
-                                                if (nextVal.text.length - block.text.length >= 3) {
-                                                    val parsedTable = NoteOutlineManager.parseTableFromClipboard(nextVal.text)
-                                                    if (parsedTable != null && block.text.isBlank()) {
+
+                                                // Marker-safe Backspace: deleting at hidden bold/italic/underline/code boundaries
+                                                // removes the visible character cleanly without exposing raw Markdown symbols
+                                                if (nextVal.text.length == block.text.length - 1) {
+                                                    val safeEdit = NoteOutlineManager.sanitizeMarkerBoundaryBackspace(
+                                                        oldText = block.text,
+                                                        newText = nextVal.text,
+                                                        newCursorOffset = nextVal.selection.start
+                                                    )
+                                                    if (safeEdit != null) {
+                                                        val safeVal = TextFieldValue(
+                                                            text = safeEdit.text,
+                                                            selection = TextRange(safeEdit.cursorOffset)
+                                                        )
+                                                        fieldValue = safeVal
+                                                        textSelections = textSelections + (block.id to safeVal.selection)
+                                                        docDraft = docDraft.copy(
+                                                            blocks = docDraft.blocks.map {
+                                                                if (it.id == block.id) it.copy(text = safeEdit.text) else it
+                                                            }
+                                                        )
+                                                        return@BasicTextField
+                                                    }
+                                                }
+
+                                                // Automatic Markdown & Table detection on system/keyboard paste
+                                                val pasteSlice = extractInsertedPasteSlice(block.text, nextVal.text)
+                                                if (pasteSlice != null && pasteSlice.inserted.length >= 2) {
+                                                    val insertedText = pasteSlice.inserted
+                                                    val beforeText = pasteSlice.before.trimEnd()
+                                                    val afterText = pasteSlice.after.trimStart()
+
+                                                    // 1. Pasted TSV or Markdown pipe table
+                                                    val parsedTable = NoteOutlineManager.parseTableFromClipboard(insertedText)
+                                                    if (parsedTable != null) {
                                                         val currentIdx = docDraft.blocks.indexOfFirst { it.id == block.id }
                                                         if (currentIdx >= 0) {
                                                             val newTable = NoteBlock(
                                                                 type = NoteBlockType.TABLE,
                                                                 tableRows = parsedTable
                                                             )
+                                                            val replacement = buildList {
+                                                                if (beforeText.isNotBlank()) add(block.copy(text = beforeText))
+                                                                add(newTable)
+                                                                if (afterText.isNotBlank()) {
+                                                                    add(NoteBlock(type = NoteBlockType.PARAGRAPH, text = afterText, align = block.align))
+                                                                }
+                                                            }
                                                             val mutable = docDraft.blocks.toMutableList()
-                                                            mutable[currentIdx] = newTable
+                                                            mutable.removeAt(currentIdx)
+                                                            mutable.addAll(currentIdx, replacement)
                                                             docDraft = docDraft.copy(blocks = mutable)
                                                             activeBlockId = newTable.id
                                                             return@BasicTextField
+                                                        }
+                                                    }
+
+                                                    // 2. Pasted Markdown or multi-paragraph text
+                                                    if (insertedText.contains('\n') || NoteOutlineManager.containsMarkdownSyntax(insertedText)) {
+                                                        val pastedBlocks = NoteOutlineManager.parsePastedTextIntoBlocks(
+                                                            pastedText = insertedText,
+                                                            align = block.align
+                                                        )
+                                                        val isStructuredPaste = pastedBlocks.size > 1 ||
+                                                            pastedBlocks.any { it.type != NoteBlockType.PARAGRAPH }
+
+                                                        if (isStructuredPaste && pastedBlocks.isNotEmpty()) {
+                                                            val currentIdx = docDraft.blocks.indexOfFirst { it.id == block.id }
+                                                            if (currentIdx >= 0) {
+                                                                if (beforeText.isBlank() && afterText.isBlank() && pastedBlocks.size == 1 && isEditableTextBlock(pastedBlocks[0].type)) {
+                                                                    val converted = pastedBlocks[0]
+                                                                    val convertedVal = TextFieldValue(
+                                                                        text = converted.text,
+                                                                        selection = TextRange(converted.text.length)
+                                                                    )
+                                                                    fieldValue = convertedVal
+                                                                    textSelections = textSelections + (block.id to convertedVal.selection)
+                                                                    docDraft = docDraft.copy(
+                                                                        blocks = docDraft.blocks.map {
+                                                                            if (it.id == block.id) {
+                                                                                it.copy(
+                                                                                    type = converted.type,
+                                                                                    headingLevel = converted.headingLevel,
+                                                                                    text = converted.text
+                                                                                )
+                                                                            } else {
+                                                                                it
+                                                                            }
+                                                                        }
+                                                                    )
+                                                                    return@BasicTextField
+                                                                }
+                                                                val replacement = buildList {
+                                                                    if (beforeText.isNotBlank()) add(block.copy(text = beforeText))
+                                                                    addAll(pastedBlocks)
+                                                                    if (afterText.isNotBlank()) {
+                                                                        add(NoteBlock(type = NoteBlockType.PARAGRAPH, text = afterText, align = block.align))
+                                                                    }
+                                                                }
+                                                                val mutable = docDraft.blocks.toMutableList()
+                                                                mutable.removeAt(currentIdx)
+                                                                mutable.addAll(currentIdx, replacement)
+                                                                docDraft = docDraft.copy(blocks = mutable)
+                                                                val lastInserted = pastedBlocks.last()
+                                                                activeBlockId = lastInserted.id
+                                                                if (isEditableTextBlock(lastInserted.type)) {
+                                                                    textSelections = textSelections + (lastInserted.id to TextRange(lastInserted.text.length))
+                                                                }
+                                                                return@BasicTextField
+                                                            }
+                                                        } else {
+                                                            val normalizedInline = NoteOutlineManager.normalizeInlineMarkdown(insertedText)
+                                                            if (normalizedInline != insertedText) {
+                                                                val cleanedFull = pasteSlice.before + normalizedInline + pasteSlice.after
+                                                                val nextCursor = (pasteSlice.before.length + normalizedInline.length)
+                                                                    .coerceIn(0, cleanedFull.length)
+                                                                val cleanedVal = TextFieldValue(
+                                                                    text = cleanedFull,
+                                                                    selection = TextRange(nextCursor)
+                                                                )
+                                                                fieldValue = cleanedVal
+                                                                textSelections = textSelections + (block.id to cleanedVal.selection)
+                                                                docDraft = docDraft.copy(
+                                                                    blocks = docDraft.blocks.map {
+                                                                        if (it.id == block.id) it.copy(text = cleanedFull) else it
+                                                                    }
+                                                                )
+                                                                return@BasicTextField
+                                                            }
                                                         }
                                                     }
                                                 }
@@ -1629,22 +1783,33 @@ private fun NoteEditorView(
                                                         return@BasicTextField
                                                     }
 
-                                                    if (nextVal.text.contains('\n') && nextVal.text.length - block.text.length >= 2) {
-                                                        val pastedBlocks = NoteOutlineManager.parsePastedTextIntoBlocks(
-                                                            pastedText = nextVal.text,
-                                                            align = block.align
+                                                    val parsedList = NoteOutlineManager.parseMarkdownListPrefix(nextVal.text)
+                                                    if (parsedList != null) {
+                                                        val removedChars = (nextVal.text.length - parsedList.strippedText.length)
+                                                            .coerceAtLeast(0)
+                                                        val selStart = (nextVal.selection.start - removedChars)
+                                                            .coerceIn(0, parsedList.strippedText.length)
+                                                        val selEnd = (nextVal.selection.end - removedChars)
+                                                            .coerceIn(0, parsedList.strippedText.length)
+                                                        val adjustedVal = TextFieldValue(
+                                                            text = parsedList.strippedText,
+                                                            selection = TextRange(selStart, selEnd)
                                                         )
-                                                        if (pastedBlocks.any { it.type == NoteBlockType.HEADING }) {
-                                                            val currentIdx = docDraft.blocks.indexOfFirst { it.id == block.id }
-                                                            if (currentIdx >= 0) {
-                                                                val mutable = docDraft.blocks.toMutableList()
-                                                                mutable.removeAt(currentIdx)
-                                                                mutable.addAll(currentIdx, pastedBlocks)
-                                                                docDraft = docDraft.copy(blocks = mutable)
-                                                                activeBlockId = pastedBlocks.last().id
-                                                                return@BasicTextField
+                                                        fieldValue = adjustedVal
+                                                        textSelections = textSelections + (block.id to adjustedVal.selection)
+                                                        docDraft = docDraft.copy(
+                                                            blocks = docDraft.blocks.map {
+                                                                if (it.id == block.id) {
+                                                                    it.copy(
+                                                                        type = parsedList.type,
+                                                                        text = parsedList.strippedText
+                                                                    )
+                                                                } else {
+                                                                    it
+                                                                }
                                                             }
-                                                        }
+                                                        )
+                                                        return@BasicTextField
                                                     }
                                                 }
 
@@ -1656,6 +1821,7 @@ private fun NoteEditorView(
                                                     }
                                                 )
                                             },
+                                            visualTransformation = editorVisualTransformation,
                                             textStyle = textStyle.copy(
                                                 textAlign = resolvedAlign,
                                                 color = MaterialTheme.colorScheme.onBackground
@@ -2038,3 +2204,32 @@ private fun isEditableTextBlock(type: NoteBlockType): Boolean =
         type == NoteBlockType.PARAGRAPH ||
         type == NoteBlockType.BULLET_LIST ||
         type == NoteBlockType.NUMBERED_LIST
+
+private data class InsertedPasteSlice(
+    val before: String,
+    val inserted: String,
+    val after: String
+)
+
+private fun extractInsertedPasteSlice(oldText: String, newText: String): InsertedPasteSlice? {
+    if (oldText == newText || newText.isEmpty()) return null
+    var prefix = 0
+    val minLen = minOf(oldText.length, newText.length)
+    while (prefix < minLen && oldText[prefix] == newText[prefix]) {
+        prefix++
+    }
+    var suffix = 0
+    while (suffix < (minLen - prefix) &&
+        oldText[oldText.length - 1 - suffix] == newText[newText.length - 1 - suffix]
+    ) {
+        suffix++
+    }
+    val insertedEnd = newText.length - suffix
+    if (insertedEnd <= prefix) return null
+    val inserted = newText.substring(prefix, insertedEnd)
+    return InsertedPasteSlice(
+        before = newText.substring(0, prefix),
+        inserted = inserted,
+        after = newText.substring(insertedEnd)
+    )
+}

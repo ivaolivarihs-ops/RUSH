@@ -17,6 +17,11 @@ data class ParsedHeadingPrefix(
     val strippedText: String
 )
 
+data class ParsedListPrefix(
+    val type: NoteBlockType,
+    val strippedText: String
+)
+
 data class BlockStyleUpdateResult(
     val blocks: List<NoteBlock>,
     val focusedBlockId: String,
@@ -24,16 +29,49 @@ data class BlockStyleUpdateResult(
     val selectionEnd: Int
 )
 
+data class InlineStyleToggleResult(
+    val text: String,
+    val selectionStart: Int,
+    val selectionEnd: Int
+)
+
+data class MarkerSafeEditResult(
+    val text: String,
+    val cursorOffset: Int
+)
+
 /**
- * Pure outline extraction, Markdown H1-H3 recognition, selection-aware block formatting,
- * structured table clipboard serialization/parsing, and scroll-position active section tracking
- * for Deck Notes.
+ * Pure outline extraction, Markdown H1-H3 recognition, automatic Markdown paste conversion,
+ * selection-aware block & inline formatting, structured table clipboard serialization/parsing,
+ * and scroll-position active section tracking for Deck Notes.
  */
 object NoteOutlineManager {
 
     private val markdownHeadingRegex = Regex("""^(#{1,3})[ \t]+(.*)$""")
-    private val inlineFormattingMarkers = Regex("""\*\*|__|\*""")
+    private val pastedMarkdownHeadingRegex = Regex("""^(#{1,6})[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$""")
+    private val bulletListPrefixRegex = Regex("""^([ \t]*)(?:[-*+•])[ \t]+(.*)$""")
+    private val taskCheckboxUncheckedRegex = Regex("""^\[[ \t]\][ \t]+(.*)$""")
+    private val taskCheckboxCheckedRegex = Regex("""^\[[xX]\][ \t]+(.*)$""")
+    private val numberedListPrefixRegex = Regex("""^([ \t]*)\d{1,3}[.)][ \t]+(.*)$""")
+    private val blockquotePrefixRegex = Regex("""^[ \t]*>[ \t]?(.*)$""")
+    private val horizontalRuleRegex = Regex("""^[ \t]*(?:(?:-{3,})|(?:\*{3,})|(?:_{3,}))[ \t]*$""")
+    private val setextH1Regex = Regex("""^[ \t]*={3,}[ \t]*$""")
+    private val setextH2Regex = Regex("""^[ \t]*-{3,}[ \t]*$""")
+    private val codeFenceRegex = Regex("""^[ \t]*```.*$""")
+
+    private val inlineFormattingMarkers = Regex("""\*\*\*|\*\*|__|~~|`|\*""")
     private val markdownTableSeparatorCellRegex = Regex("""^:?-{2,}:?$""")
+    private val markdownImageRegex = Regex("""!\[([^\]\n]*)\]\(([^)\s]+(?:\s+"[^"]*")?)\)""")
+    private val markdownLinkRegex = Regex("""\[([^\]\n]+)\]\(([^)\s]+(?:\s+"[^"]*")?)\)""")
+    private val tripleUnderscoreRegex = Regex("""(?<![A-Za-z0-9_])___([^\s_](?:[^\n]*?[^\s_])?)___(?![A-Za-z0-9_])""")
+    private val singleUnderscoreItalicRegex = Regex("""(?<![A-Za-z0-9_])_([^\s_](?:[^_\n]*?[^\s_])?)_(?![A-Za-z0-9_])""")
+    private val inlineBoldRegex = Regex("""\*\*([^\s*](?:[^\n]*?[^\s*])?)\*\*""")
+    private val inlineBoldItalicRegex = Regex("""\*\*\*([^\s*](?:[^\n]*?[^\s*])?)\*\*\*""")
+    private val inlineItalicRegex = Regex("""(?<!\*)\*([^\s*](?:[^*\n]*?[^\s*])?)\*(?!\*)""")
+    private val inlineStrikeRegex = Regex("""~~([^\s~](?:[^\n]*?[^\s~])?)~~""")
+    private val inlineCodeRegex = Regex("""`([^`\n]+)`""")
+    private val escapedMarkdownSymbolRegex = Regex("""\\([#\[\]\(\)>+])""")
+    private val emptyInlinePairRegex = Regex("""\*\*\*\*|____|~~~~|``""")
 
     /**
      * Extracts Heading 1, 2, and 3 items in document order.
@@ -74,6 +112,112 @@ object NoteOutlineManager {
             level = hashes.length.coerceIn(1, 3),
             strippedText = content
         )
+    }
+
+    /**
+     * Recognizes Markdown bullet list (`- `, `* `, `+ `, `• `) and numbered list (`1. `, `2) `) prefixes
+     * on a single line, returning the target [NoteBlockType] and the stripped item content.
+     */
+    fun parseMarkdownListPrefix(text: String): ParsedListPrefix? {
+        if (text.contains('\n') || text.contains('\r')) return null
+        val bulletMatch = bulletListPrefixRegex.matchEntire(text)
+        if (bulletMatch != null) {
+            val rawItem = bulletMatch.groupValues[2]
+            val taskConverted = when {
+                taskCheckboxUncheckedRegex.matches(rawItem) ->
+                    "☐ " + taskCheckboxUncheckedRegex.matchEntire(rawItem)!!.groupValues[1]
+                taskCheckboxCheckedRegex.matches(rawItem) ->
+                    "☑ " + taskCheckboxCheckedRegex.matchEntire(rawItem)!!.groupValues[1]
+                else -> rawItem
+            }
+            return ParsedListPrefix(
+                type = NoteBlockType.BULLET_LIST,
+                strippedText = taskConverted
+            )
+        }
+        val numberedMatch = numberedListPrefixRegex.matchEntire(text)
+        if (numberedMatch != null) {
+            return ParsedListPrefix(
+                type = NoteBlockType.NUMBERED_LIST,
+                strippedText = numberedMatch.groupValues[2]
+            )
+        }
+        return null
+    }
+
+    private fun parsePastedMarkdownHeading(line: String): ParsedHeadingPrefix? {
+        val trimmed = line.trim()
+        val match = pastedMarkdownHeadingRegex.matchEntire(trimmed) ?: return null
+        val level = match.groupValues[1].length.coerceIn(1, 3)
+        val content = normalizeInlineMarkdown(match.groupValues[2].trim())
+        return ParsedHeadingPrefix(level = level, strippedText = content)
+    }
+
+    /**
+     * Returns true when [text] contains recognizable Markdown block or inline formatting syntax
+     * (headings, bullet/numbered lists, pipe tables, bold/italic/strikethrough/code, links, quotes,
+     * or fenced code blocks) that should be converted into native Deck Notes rich-text elements on paste.
+     */
+    fun containsMarkdownSyntax(text: String): Boolean {
+        if (text.isBlank()) return false
+        val normalized = text.replace("\r\n", "\n").replace('\r', '\n')
+        val lines = normalized.split('\n')
+        if (lines.any { line ->
+                val trimmed = line.trim()
+                trimmed.isNotEmpty() && (
+                    pastedMarkdownHeadingRegex.matches(trimmed) ||
+                        bulletListPrefixRegex.matches(line) ||
+                        numberedListPrefixRegex.matches(line) ||
+                        blockquotePrefixRegex.matches(line) ||
+                        codeFenceRegex.matches(line) ||
+                        horizontalRuleRegex.matches(line)
+                    )
+            }
+        ) {
+            return true
+        }
+        if (parseTableFromClipboard(normalized) != null) return true
+        return inlineBoldItalicRegex.containsMatchIn(normalized) ||
+            inlineBoldRegex.containsMatchIn(normalized) ||
+            inlineItalicRegex.containsMatchIn(normalized) ||
+            singleUnderscoreItalicRegex.containsMatchIn(normalized) ||
+            tripleUnderscoreRegex.containsMatchIn(normalized) ||
+            inlineStrikeRegex.containsMatchIn(normalized) ||
+            inlineCodeRegex.containsMatchIn(normalized) ||
+            markdownLinkRegex.containsMatchIn(normalized) ||
+            markdownImageRegex.containsMatchIn(normalized)
+    }
+
+    /**
+     * Normalizes pasted inline Markdown syntax into RUSH's canonical inline rich-text representation
+     * (which is rendered visually as bold, italic, underline, strikethrough, and inline code without
+     * showing raw Markdown symbols in both Edit mode and Read-Only mode).
+     * Preserves normal text, math operators (`2 * 3`), snake_case identifiers (`my_var_name`),
+     * hashtags (`#highYield`), and existing RUSH inline formatting.
+     */
+    fun normalizeInlineMarkdown(text: String): String {
+        if (text.isEmpty()) return text
+        var result = text
+        // Convert Markdown images `![alt](url)` -> `alt` and links `[label](url)` -> `label`
+        result = markdownImageRegex.replace(result) { match ->
+            match.groupValues[1].trim()
+        }
+        result = markdownLinkRegex.replace(result) { match ->
+            match.groupValues[1].ifBlank { match.groupValues[2] }
+        }
+        // Convert Markdown `___bold italic___` -> `***bold italic***`
+        result = tripleUnderscoreRegex.replace(result) { match ->
+            "***${match.groupValues[1]}***"
+        }
+        // Convert Markdown `_italic_` (word-boundary safe so snake_case is preserved) -> `*italic*`
+        result = singleUnderscoreItalicRegex.replace(result) { match ->
+            "*${match.groupValues[1]}*"
+        }
+        // Unescape common escaped Markdown punctuation (e.g. `\#`, `\[`, `\]`, `\>`)
+        result = escapedMarkdownSymbolRegex.replace(result) { match ->
+            match.groupValues[1]
+        }
+        return result
     }
 
     /**
@@ -172,6 +316,210 @@ object NoteOutlineManager {
     }
 
     /**
+     * Toggles an inline style marker (`**`, `*`, `__`) around the selected range in [text].
+     * If the selected slice is already wrapped by [marker] (either immediately outside or inside),
+     * unwraps it cleanly instead of stacking duplicate markers.
+     */
+    fun toggleInlineStyle(
+        text: String,
+        selectionStart: Int,
+        selectionEnd: Int,
+        marker: String
+    ): InlineStyleToggleResult {
+        val mLen = marker.length
+        val start = minOf(selectionStart, selectionEnd).coerceIn(0, text.length)
+        val end = maxOf(selectionStart, selectionEnd).coerceIn(start, text.length)
+        if (start == end) {
+            val placeholder = "text"
+            val next = text.substring(0, start) + marker + placeholder + marker + text.substring(end)
+            return InlineStyleToggleResult(
+                text = next,
+                selectionStart = start + mLen,
+                selectionEnd = start + mLen + placeholder.length
+            )
+        }
+
+        val selected = text.substring(start, end)
+        val hasOuterMarkers = start >= mLen &&
+            end + mLen <= text.length &&
+            text.substring(start - mLen, start) == marker &&
+            text.substring(end, end + mLen) == marker &&
+            // Avoid mistaking `**` for `*`
+            !(marker == "*" && start >= 2 && text.substring(start - 2, start) == "**" &&
+                end + 2 <= text.length && text.substring(end, end + 2) == "**")
+
+        if (hasOuterMarkers) {
+            val unwrapped = text.substring(0, start - mLen) + selected + text.substring(end + mLen)
+            return InlineStyleToggleResult(
+                text = unwrapped,
+                selectionStart = start - mLen,
+                selectionEnd = end - mLen
+            )
+        }
+
+        val hasInnerMarkers = selected.length > mLen * 2 &&
+            selected.startsWith(marker) &&
+            selected.endsWith(marker) &&
+            !(marker == "*" && selected.startsWith("**") && selected.endsWith("**"))
+
+        if (hasInnerMarkers) {
+            val inner = selected.substring(mLen, selected.length - mLen)
+            val unwrapped = text.substring(0, start) + inner + text.substring(end)
+            return InlineStyleToggleResult(
+                text = unwrapped,
+                selectionStart = start,
+                selectionEnd = start + inner.length
+            )
+        }
+
+        val wrapped = text.substring(0, start) + marker + selected + marker + text.substring(end)
+        return InlineStyleToggleResult(
+            text = wrapped,
+            selectionStart = start + mLen,
+            selectionEnd = end + mLen
+        )
+    }
+
+    /**
+     * Protects hidden inline formatting markers (`**`, `*`, `__`, `~~`, `` ` ``) during single-character
+     * Backspace edits in the visual rich-text editor so deleting at the boundary of a formatted span
+     * deletes the adjacent visible character instead of leaving stray raw Markdown symbols behind.
+     * Returns `null` when no special marker adjustment is needed.
+     */
+    fun sanitizeMarkerBoundaryBackspace(
+        oldText: String,
+        newText: String,
+        newCursorOffset: Int
+    ): MarkerSafeEditResult? {
+        if (oldText.length != newText.length + 1) return null
+        // Find the single deleted index in oldText
+        var deletedIndex = 0
+        while (deletedIndex < newText.length && oldText[deletedIndex] == newText[deletedIndex]) {
+            deletedIndex++
+        }
+        val deletedChar = oldText.getOrNull(deletedIndex) ?: return null
+        if (deletedChar != '*' && deletedChar != '_' && deletedChar != '~' && deletedChar != '`') {
+            return null
+        }
+
+        // Check whether deletedIndex belonged to an active inline span delimiter in oldText
+        val spans = findTopLevelInlineSpans(oldText)
+        for (span in spans) {
+            // Backspaced on the closing delimiter -> delete the last visible character inside the span instead
+            if (deletedIndex in span.closeStart until span.closeEnd) {
+                val innerContent = oldText.substring(span.contentStart, span.contentEnd)
+                return if (innerContent.length <= 1) {
+                    val cleaned = oldText.removeRange(span.openStart, span.closeEnd)
+                    MarkerSafeEditResult(cleaned, span.openStart.coerceIn(0, cleaned.length))
+                } else {
+                    val removePos = span.contentEnd - 1
+                    val cleaned = oldText.removeRange(removePos, removePos + 1)
+                    val nextCursor = (span.closeEnd - 1).coerceIn(0, cleaned.length)
+                    MarkerSafeEditResult(cleaned, nextCursor)
+                }
+            }
+            // Backspaced on the opening delimiter -> delete the character right before the opening delimiter
+            if (deletedIndex in span.openStart until span.openEnd) {
+                return if (span.openStart > 0) {
+                    val cleaned = oldText.removeRange(span.openStart - 1, span.openStart)
+                    val nextCursor = (span.openEnd - 1).coerceIn(0, cleaned.length)
+                    MarkerSafeEditResult(cleaned, nextCursor)
+                } else {
+                    MarkerSafeEditResult(oldText, span.openEnd.coerceIn(0, oldText.length))
+                }
+            }
+        }
+
+        // Clean any empty leftover pairs like `****` or `____`
+        val strippedEmpty = emptyInlinePairRegex.replace(newText, "")
+        if (strippedEmpty != newText) {
+            return MarkerSafeEditResult(
+                text = strippedEmpty,
+                cursorOffset = newCursorOffset.coerceIn(0, strippedEmpty.length)
+            )
+        }
+        return null
+    }
+
+    private data class InlineSpanRange(
+        val openStart: Int,
+        val openEnd: Int,
+        val contentStart: Int,
+        val contentEnd: Int,
+        val closeStart: Int,
+        val closeEnd: Int
+    )
+
+    private fun findTopLevelInlineSpans(input: String): List<InlineSpanRange> {
+        val result = mutableListOf<InlineSpanRange>()
+        var i = 0
+        while (i < input.length) {
+            val matched = when {
+                input.startsWith("***", i) -> findDelimiterSpan(input, i, "***")
+                input.startsWith("**", i) -> findDelimiterSpan(input, i, "**")
+                input.startsWith("__", i) -> findDelimiterSpan(input, i, "__")
+                input.startsWith("~~", i) -> findDelimiterSpan(input, i, "~~")
+                input[i] == '`' -> findDelimiterSpan(input, i, "`")
+                input[i] == '*' -> findSingleAsteriskSpan(input, i)
+                else -> null
+            }
+            if (matched != null) {
+                result.add(matched)
+                i = matched.closeEnd
+            } else {
+                i++
+            }
+        }
+        return result
+    }
+
+    private fun findDelimiterSpan(input: String, start: Int, delimiter: String): InlineSpanRange? {
+        val dLen = delimiter.length
+        val contentStart = start + dLen
+        if (contentStart >= input.length) return null
+        if (delimiter != "`" && input[contentStart].isWhitespace()) return null
+        val closeStart = input.indexOf(delimiter, contentStart)
+        if (closeStart <= contentStart) return null
+        if (delimiter != "`" && input[closeStart - 1].isWhitespace()) return null
+        val inside = input.substring(contentStart, closeStart)
+        if (inside.contains('\n')) return null
+        return InlineSpanRange(
+            openStart = start,
+            openEnd = contentStart,
+            contentStart = contentStart,
+            contentEnd = closeStart,
+            closeStart = closeStart,
+            closeEnd = closeStart + dLen
+        )
+    }
+
+    private fun findSingleAsteriskSpan(input: String, start: Int): InlineSpanRange? {
+        val contentStart = start + 1
+        if (contentStart >= input.length) return null
+        if (input[contentStart].isWhitespace() || input[contentStart] == '*') return null
+        var searchFrom = contentStart
+        while (searchFrom < input.length) {
+            val idx = input.indexOf('*', searchFrom)
+            if (idx < 0) return null
+            if (idx > contentStart && !input[idx - 1].isWhitespace()) {
+                val inside = input.substring(contentStart, idx)
+                if (!inside.contains('\n')) {
+                    return InlineSpanRange(
+                        openStart = start,
+                        openEnd = contentStart,
+                        contentStart = contentStart,
+                        contentEnd = idx,
+                        closeStart = idx,
+                        closeEnd = idx + 1
+                    )
+                }
+            }
+            searchFrom = idx + 1
+        }
+        return null
+    }
+
+    /**
      * Serializes a note table to tab-separated values (TSV) so copying preserves rows, columns,
      * multi-line cells, and inline formatting (`**bold**`, `*italic*`, `__underline__`),
      * while remaining compatible with Google Docs, Sheets, and spreadsheets.
@@ -193,7 +541,7 @@ object NoteOutlineManager {
     /**
      * Parses structured table data from clipboard text — supporting both TSV tables
      * (RUSH Copy Table, Google Docs, Sheets, Excel) and Markdown pipe tables (`| A | B |`) —
-     * preserving cell structure and inline formatting markers (`**bold**`, `*italic*`, `__underline__`).
+     * preserving cell structure and normalized inline formatting.
      * Returns `null` if the text is not a recognizable table.
      */
     fun parseTableFromClipboard(pastedText: String): List<List<String>>? {
@@ -210,7 +558,7 @@ object NoteOutlineManager {
         if (isTsvTable) {
             val rawRows = nonEmptyLines.map { line ->
                 line.split('\t').map { rawCell ->
-                    rawCell.replace("\\n", "\n")
+                    normalizeInlineMarkdown(rawCell.replace("\\n", "\n"))
                 }
             }
             val colCount = rawRows.maxOfOrNull { it.size }?.coerceAtLeast(2) ?: return null
@@ -220,31 +568,40 @@ object NoteOutlineManager {
         }
 
         // 2. Markdown pipe table (`| Header 1 | Header 2 |\n| --- | --- |\n| Val 1 | Val 2 |`)
-        if (nonEmptyLines.size >= 2 && nonEmptyLines.all { it.trim().contains('|') }) {
-            val parsedPipeRows = mutableListOf<List<String>>()
-            for (line in nonEmptyLines) {
-                val trimmed = line.trim().removePrefix("|").removeSuffix("|")
-                val cells = trimmed.split('|').map { it.trim().replace("\\n", "\n") }
-                if (cells.size < 2) return null
-                val isSeparatorRow = cells.all { it.isNotEmpty() && markdownTableSeparatorCellRegex.matches(it) }
-                if (!isSeparatorRow) {
-                    parsedPipeRows.add(cells)
-                }
+        return parseMarkdownPipeTableLines(nonEmptyLines)
+    }
+
+    private fun parseMarkdownPipeTableLines(lines: List<String>): List<List<String>>? {
+        if (lines.size < 2 || !lines.all { it.trim().contains('|') }) return null
+        val parsedPipeRows = mutableListOf<List<String>>()
+        for (line in lines) {
+            val trimmed = line.trim().removePrefix("|").removeSuffix("|")
+            val cells = trimmed.split('|').map {
+                normalizeInlineMarkdown(it.trim().replace("\\n", "\n"))
             }
-            if (parsedPipeRows.size >= 2) {
-                val colCount = parsedPipeRows.maxOfOrNull { it.size }?.coerceAtLeast(2) ?: return null
-                return parsedPipeRows.map { row ->
-                    if (row.size < colCount) row + List(colCount - row.size) { "" } else row
-                }
+            if (cells.size < 2) return null
+            val isSeparatorRow = cells.all { it.isNotEmpty() && markdownTableSeparatorCellRegex.matches(it) }
+            if (!isSeparatorRow) {
+                parsedPipeRows.add(cells)
             }
         }
-
-        return null
+        if (parsedPipeRows.size < 2) return null
+        val colCount = parsedPipeRows.maxOfOrNull { it.size }?.coerceAtLeast(2) ?: return null
+        return parsedPipeRows.map { row ->
+            if (row.size < colCount) row + List(colCount - row.size) { "" } else row
+        }
     }
 
     /**
-     * Parses pasted text into structured [NoteBlock]s, recognizing Markdown `# `, `## `, and `### `
-     * lines as H1-H3 headings while keeping ordinary lines and multi-line prose as PARAGRAPH blocks.
+     * Parses pasted text (plain or Markdown) into structured [NoteBlock]s:
+     * - `#`–`######` ATX headings and Setext headings -> [NoteBlockType.HEADING] (level 1–3, `#` stripped)
+     * - `- `, `* `, `+ `, `• ` and task list items -> [NoteBlockType.BULLET_LIST] (marker stripped)
+     * - `1. `, `2) ` ordered items -> [NoteBlockType.NUMBERED_LIST] (marker stripped)
+     * - Embedded Markdown pipe tables (`| A | B |`) -> [NoteBlockType.TABLE]
+     * - Fenced code blocks and blockquotes -> clean [NoteBlockType.PARAGRAPH] without raw delimiters
+     * - Inline Markdown (`**bold**`, `*italic*`, `_italic_`, `~~strike~~`, `` `code` ``, `[label](url)`)
+     *   is normalized so rich-text rendering displays zero visible Markdown symbols while preserving
+     *   normal prose, paragraph spacing, and existing formatting.
      */
     fun parsePastedTextIntoBlocks(
         pastedText: String,
@@ -264,7 +621,7 @@ object NoteOutlineManager {
                 result.add(
                     NoteBlock(
                         type = NoteBlockType.PARAGRAPH,
-                        text = joined,
+                        text = normalizeInlineMarkdown(joined),
                         align = align
                     )
                 )
@@ -272,26 +629,137 @@ object NoteOutlineManager {
             paragraphBuffer.clear()
         }
 
-        for (rawLine in lines) {
+        var idx = 0
+        while (idx < lines.size) {
+            val rawLine = lines[idx]
             val trimmed = rawLine.trim()
+
+            // Blank line -> preserve paragraph spacing by flushing current paragraph
             if (trimmed.isEmpty()) {
                 flushParagraph()
+                idx++
                 continue
             }
-            val parsedHeading = parseMarkdownHeadingPrefix(trimmed)
+
+            // Fenced code block (``` ... ```)
+            if (codeFenceRegex.matches(rawLine)) {
+                flushParagraph()
+                idx++
+                val codeLines = mutableListOf<String>()
+                while (idx < lines.size && !codeFenceRegex.matches(lines[idx])) {
+                    codeLines.add(lines[idx])
+                    idx++
+                }
+                if (idx < lines.size && codeFenceRegex.matches(lines[idx])) {
+                    idx++
+                }
+                val codeText = codeLines.joinToString("\n").trimEnd()
+                if (codeText.isNotBlank()) {
+                    result.add(
+                        NoteBlock(
+                            type = NoteBlockType.PARAGRAPH,
+                            text = codeText,
+                            align = align
+                        )
+                    )
+                }
+                continue
+            }
+
+            // Setext heading underline (`Title\n===` or `Subtitle\n---`) when single line buffered
+            if (paragraphBuffer.size == 1 && (setextH1Regex.matches(rawLine) || setextH2Regex.matches(rawLine))) {
+                val headingText = normalizeInlineMarkdown(paragraphBuffer.removeAt(0).trim())
+                val level = if (setextH1Regex.matches(rawLine)) 1 else 2
+                if (headingText.isNotEmpty()) {
+                    result.add(
+                        NoteBlock(
+                            type = NoteBlockType.HEADING,
+                            headingLevel = level,
+                            text = headingText,
+                            align = align
+                        )
+                    )
+                }
+                idx++
+                continue
+            }
+
+            // Horizontal rule (`---`, `***`, `___`) -> clean section break without visible symbols
+            if (horizontalRuleRegex.matches(rawLine)) {
+                flushParagraph()
+                idx++
+                continue
+            }
+
+            // Embedded Markdown pipe table (contiguous lines containing `|`)
+            if (trimmed.contains('|') && idx + 1 < lines.size && lines[idx + 1].trim().contains('|')) {
+                val tableCandidate = mutableListOf<String>()
+                var lookAhead = idx
+                while (lookAhead < lines.size && lines[lookAhead].trim().isNotEmpty() && lines[lookAhead].trim().contains('|')) {
+                    tableCandidate.add(lines[lookAhead])
+                    lookAhead++
+                }
+                val parsedTable = parseMarkdownPipeTableLines(tableCandidate)
+                if (parsedTable != null) {
+                    flushParagraph()
+                    result.add(
+                        NoteBlock(
+                            type = NoteBlockType.TABLE,
+                            tableRows = parsedTable
+                        )
+                    )
+                    idx = lookAhead
+                    continue
+                }
+            }
+
+            // ATX Markdown Heading (`# ` through `###### `, clamped to H1-H3)
+            val parsedHeading = parsePastedMarkdownHeading(trimmed)
             if (parsedHeading != null) {
                 flushParagraph()
                 result.add(
                     NoteBlock(
                         type = NoteBlockType.HEADING,
                         headingLevel = parsedHeading.level,
-                        text = parsedHeading.strippedText.trim(),
+                        text = parsedHeading.strippedText,
                         align = align
                     )
                 )
-            } else {
-                paragraphBuffer.add(rawLine)
+                idx++
+                continue
             }
+
+            // Markdown Bullet List or Numbered List item
+            val parsedList = parseMarkdownListPrefix(rawLine)
+            if (parsedList != null) {
+                flushParagraph()
+                result.add(
+                    NoteBlock(
+                        type = parsedList.type,
+                        text = normalizeInlineMarkdown(parsedList.strippedText.trim()),
+                        align = align
+                    )
+                )
+                idx++
+                continue
+            }
+
+            // Blockquote (`> Quote text`) -> strip `> ` marker and preserve clean text
+            val quoteMatch = blockquotePrefixRegex.matchEntire(rawLine)
+            if (quoteMatch != null) {
+                val innerQuote = quoteMatch.groupValues[1].trim()
+                if (innerQuote.isEmpty()) {
+                    flushParagraph()
+                } else {
+                    paragraphBuffer.add(innerQuote)
+                }
+                idx++
+                continue
+            }
+
+            // Ordinary prose line
+            paragraphBuffer.add(rawLine)
+            idx++
         }
         flushParagraph()
 
@@ -489,9 +957,12 @@ object NoteOutlineManager {
     private fun inlineMarkupToHtml(raw: String): String {
         val escaped = escapeHtml(raw)
         return escaped
+            .replace(Regex("""\*\*\*(.+?)\*\*\*"""), "<strong><em>$1</em></strong>")
             .replace(Regex("""\*\*(.+?)\*\*"""), "<strong>$1</strong>")
             .replace(Regex("""__(.+?)__"""), "<u>$1</u>")
-            .replace(Regex("""\*(.+?)\*"""), "<em>$1</em>")
+            .replace(Regex("""~~(.+?)~~"""), "<del>$1</del>")
+            .replace(Regex("""`([^`\n]+)`"""), "<code>$1</code>")
+            .replace(Regex("""(?<!\*)\*([^\s*](?:[^*\n]*?[^\s*])?)\*(?!\*)"""), "<em>$1</em>")
     }
 
     private fun escapeHtml(text: String): String {

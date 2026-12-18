@@ -264,4 +264,90 @@ class NoteOutlineManagerTest {
         org.junit.Assert.assertTrue(html.contains("Nitroglycerin"))
         org.junit.Assert.assertTrue(html.contains("ACC Guidelines.pdf"))
     }
+
+    @Test
+    fun `parsePastedTextIntoBlocks converts markdown headings, lists, tables, links, and inline formatting while preserving normal text`() {
+        val markdown = """
+            ## Renal Physiology
+
+            **Glomerular Filtration** depends on _hydrostatic pressure_ and *Starling forces*.
+
+            - **PCT:** Reabsorbs 65% of Na+
+            * *Loop of Henle:* Creates medullary gradient
+            - [x] Memorize nephron segments
+            1. Collecting duct responds to `ADH`
+            2) Aldosterone acts on principal cells
+
+            | Segment | Transporter |
+            | --- | --- |
+            | **PCT** | SGLT2 |
+            | TAL | NKCC2 |
+
+            See [KDIGO Guidelines](https://kdigo.org) for 2 * 3 = 6 and snake_case_ref.
+        """.trimIndent()
+
+        org.junit.Assert.assertTrue(NoteOutlineManager.containsMarkdownSyntax(markdown))
+        val blocks = NoteOutlineManager.parsePastedTextIntoBlocks(markdown)
+
+        assertEquals(9, blocks.size)
+        assertEquals(NoteBlockType.HEADING, blocks[0].type)
+        assertEquals(2, blocks[0].headingLevel)
+        assertEquals("Renal Physiology", blocks[0].text)
+
+        assertEquals(NoteBlockType.PARAGRAPH, blocks[1].type)
+        assertEquals("**Glomerular Filtration** depends on *hydrostatic pressure* and *Starling forces*.", blocks[1].text)
+
+        assertEquals(NoteBlockType.BULLET_LIST, blocks[2].type)
+        assertEquals("**PCT:** Reabsorbs 65% of Na+", blocks[2].text)
+
+        assertEquals(NoteBlockType.BULLET_LIST, blocks[3].type)
+        assertEquals("*Loop of Henle:* Creates medullary gradient", blocks[3].text)
+
+        assertEquals(NoteBlockType.BULLET_LIST, blocks[4].type)
+        assertEquals("☑ Memorize nephron segments", blocks[4].text)
+
+        assertEquals(NoteBlockType.NUMBERED_LIST, blocks[5].type)
+        assertEquals("Collecting duct responds to `ADH`", blocks[5].text)
+
+        assertEquals(NoteBlockType.NUMBERED_LIST, blocks[6].type)
+        assertEquals("Aldosterone acts on principal cells", blocks[6].text)
+
+        assertEquals(NoteBlockType.TABLE, blocks[7].type)
+        assertEquals(listOf("Segment", "Transporter"), blocks[7].tableRows[0])
+        assertEquals(listOf("**PCT**", "SGLT2"), blocks[7].tableRows[1])
+
+        assertEquals(NoteBlockType.PARAGRAPH, blocks[8].type)
+        assertEquals("See KDIGO Guidelines for 2 * 3 = 6 and snake_case_ref.", blocks[8].text)
+    }
+
+    @Test
+    fun `toggleInlineStyle wraps and unwraps markers cleanly and sanitizeMarkerBoundaryBackspace protects hidden symbols`() {
+        val wrapped = NoteOutlineManager.toggleInlineStyle("Hello world", 6, 11, "**")
+        assertEquals("Hello **world**", wrapped.text)
+        assertEquals(8, wrapped.selectionStart)
+        assertEquals(13, wrapped.selectionEnd)
+
+        val unwrapped = NoteOutlineManager.toggleInlineStyle(wrapped.text, wrapped.selectionStart, wrapped.selectionEnd, "**")
+        assertEquals("Hello world", unwrapped.text)
+        assertEquals(6, unwrapped.selectionStart)
+        assertEquals(11, unwrapped.selectionEnd)
+
+        // Deleting last '*' of "Hello **world**" should delete 'd' instead of leaving "Hello **world*"
+        val safeBackspace = NoteOutlineManager.sanitizeMarkerBoundaryBackspace(
+            oldText = "Hello **world**",
+            newText = "Hello **world*",
+            newCursorOffset = 14
+        )
+        assertNotNull(safeBackspace)
+        assertEquals("Hello **worl**", safeBackspace!!.text)
+
+        // Deleting the last remaining letter inside "**a**" removes the empty marker pair completely
+        val safeClear = NoteOutlineManager.sanitizeMarkerBoundaryBackspace(
+            oldText = "Hi **a**",
+            newText = "Hi **a*",
+            newCursorOffset = 7
+        )
+        assertNotNull(safeClear)
+        assertEquals("Hi ", safeClear!!.text)
+    }
 }

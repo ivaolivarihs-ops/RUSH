@@ -136,9 +136,12 @@ object NoteRichCodec {
             }
         }
         val joined = parts.joinToString("\n")
+            .replace(Regex("\\*\\*\\*(.+?)\\*\\*\\*"), "$1")
             .replace(Regex("\\*\\*(.+?)\\*\\*"), "$1")
-            .replace(Regex("\\*(.+?)\\*"), "$1")
             .replace(Regex("__(.+?)__"), "$1")
+            .replace(Regex("~~(.+?)~~"), "$1")
+            .replace(Regex("`([^`\\n]+)`"), "$1")
+            .replace(Regex("(?<!\\*)\\*([^\\s*](?:[^*\\n]*?[^\\s*])?)\\*(?!\\*)"), "$1")
             .trim()
         return if (joined.length <= maxLength) joined else joined.take(maxLength).trimEnd() + "..."
     }

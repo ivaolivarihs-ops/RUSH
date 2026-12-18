@@ -185,8 +185,8 @@ class NoteAttachmentStorage(private val context: Context) {
     fun saveValidatedAttachmentBytes(
         bytes: ByteArray,
         preferredFileName: String,
-        displayName: String,
-        mimeType: String,
+        displayName: String = preferredFileName,
+        mimeType: String = "",
         expectedSha256: String? = null
     ): StoredNoteAttachment? {
         if (bytes.isEmpty()) return null
