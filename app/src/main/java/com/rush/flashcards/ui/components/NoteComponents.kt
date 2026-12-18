@@ -14,6 +14,7 @@ import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -49,6 +50,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.rush.flashcards.data.local.entity.NoteBlock
 import com.rush.flashcards.data.local.entity.NoteBlockType
 import com.rush.flashcards.data.local.entity.NoteTextAlign
+import com.rush.flashcards.domain.NoteOutlineItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -451,6 +453,7 @@ fun NoteImageBlockCard(
     imageFile: File?,
     onCaptionChange: (String) -> Unit,
     onRemoveBlock: () -> Unit,
+    isPreviewMode: Boolean = false,
     canMoveUp: Boolean = false,
     canMoveDown: Boolean = false,
     onMoveUp: (() -> Unit)? = null,
@@ -505,14 +508,16 @@ fun NoteImageBlockCard(
                     )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (onMoveUp != null) {
-                        IconButton(onClick = onMoveUp, enabled = canMoveUp, modifier = Modifier.size(26.dp)) {
-                            Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = "Move up", modifier = Modifier.size(16.dp))
+                    if (!isPreviewMode) {
+                        if (onMoveUp != null) {
+                            IconButton(onClick = onMoveUp, enabled = canMoveUp, modifier = Modifier.size(26.dp)) {
+                                Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = "Move up", modifier = Modifier.size(16.dp))
+                            }
                         }
-                    }
-                    if (onMoveDown != null) {
-                        IconButton(onClick = onMoveDown, enabled = canMoveDown, modifier = Modifier.size(26.dp)) {
-                            Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Move down", modifier = Modifier.size(16.dp))
+                        if (onMoveDown != null) {
+                            IconButton(onClick = onMoveDown, enabled = canMoveDown, modifier = Modifier.size(26.dp)) {
+                                Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Move down", modifier = Modifier.size(16.dp))
+                            }
                         }
                     }
                     if (loadedBitmap != null) {
@@ -520,8 +525,10 @@ fun NoteImageBlockCard(
                             Icon(Icons.Rounded.Fullscreen, contentDescription = "Expand image", modifier = Modifier.size(18.dp))
                         }
                     }
-                    IconButton(onClick = onRemoveBlock, modifier = Modifier.size(28.dp)) {
-                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remove image", modifier = Modifier.size(16.dp))
+                    if (!isPreviewMode) {
+                        IconButton(onClick = onRemoveBlock, modifier = Modifier.size(28.dp)) {
+                            Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remove image", modifier = Modifier.size(16.dp))
+                        }
                     }
                 }
             }
@@ -554,14 +561,27 @@ fun NoteImageBlockCard(
                 }
             }
 
-            OutlinedTextField(
-                value = block.text,
-                onValueChange = onCaptionChange,
-                placeholder = { Text("Caption (optional)") },
-                singleLine = true,
-                textStyle = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.fillMaxWidth()
-            )
+            if (isPreviewMode) {
+                if (block.text.isNotBlank()) {
+                    Text(
+                        text = block.text,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp, vertical = 2.dp)
+                    )
+                }
+            } else {
+                OutlinedTextField(
+                    value = block.text,
+                    onValueChange = onCaptionChange,
+                    placeholder = { Text("Caption (optional)") },
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
         }
     }
 
@@ -626,6 +646,7 @@ fun NoteDocumentAttachmentCard(
     documentFile: File?,
     onOpenExternally: () -> Unit,
     onRemoveBlock: () -> Unit,
+    isPreviewMode: Boolean = false,
     canMoveUp: Boolean = false,
     canMoveDown: Boolean = false,
     onMoveUp: (() -> Unit)? = null,
@@ -679,18 +700,20 @@ fun NoteDocumentAttachmentCard(
                     )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (onMoveUp != null) {
-                        IconButton(onClick = onMoveUp, enabled = canMoveUp, modifier = Modifier.size(26.dp)) {
-                            Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = "Move up", modifier = Modifier.size(16.dp))
+                    if (!isPreviewMode) {
+                        if (onMoveUp != null) {
+                            IconButton(onClick = onMoveUp, enabled = canMoveUp, modifier = Modifier.size(26.dp)) {
+                                Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = "Move up", modifier = Modifier.size(16.dp))
+                            }
                         }
-                    }
-                    if (onMoveDown != null) {
-                        IconButton(onClick = onMoveDown, enabled = canMoveDown, modifier = Modifier.size(26.dp)) {
-                            Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Move down", modifier = Modifier.size(16.dp))
+                        if (onMoveDown != null) {
+                            IconButton(onClick = onMoveDown, enabled = canMoveDown, modifier = Modifier.size(26.dp)) {
+                                Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Move down", modifier = Modifier.size(16.dp))
+                            }
                         }
-                    }
-                    IconButton(onClick = onRemoveBlock, modifier = Modifier.size(28.dp)) {
-                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remove attachment", modifier = Modifier.size(16.dp))
+                        IconButton(onClick = onRemoveBlock, modifier = Modifier.size(28.dp)) {
+                            Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remove attachment", modifier = Modifier.size(16.dp))
+                        }
                     }
                 }
             }
@@ -988,4 +1011,175 @@ private fun formatAttachmentSize(bytes: Long): String {
     val kb = bytes / 1024.0
     if (kb < 1024.0) return "${kb.toInt().coerceAtLeast(1)} KB"
     return String.format(java.util.Locale.US, "%.1f MB", kb / 1024.0)
+}
+
+/**
+ * Word-style hierarchical Navigation Pane displaying Heading 1, 2, and 3 sections.
+ * Supports duplicate heading names via stable [NoteOutlineItem.blockId] keys and highlights
+ * whichever heading matches the currently viewed section.
+ */
+@Composable
+fun DeckNotesNavigationPane(
+    outlineItems: List<NoteOutlineItem>,
+    activeHeadingId: String?,
+    onSelectHeading: (NoteOutlineItem) -> Unit,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.98f),
+        tonalElevation = 6.dp,
+        shadowElevation = 12.dp,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = modifier
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxHeight()
+                .padding(horizontal = 12.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Navigation",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = if (outlineItems.isEmpty()) "Document outline"
+                        else "${outlineItems.size} heading(s)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                IconButton(onClick = onClose, modifier = Modifier.size(32.dp)) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Close navigation pane",
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
+
+            if (outlineItems.isEmpty()) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp)
+                ) {
+                    Text(
+                        text = "No headings yet.
+
+Format text as Heading 1, 2, or 3 (or start a line with #, ##, or ###) to build an interactive outline.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            } else {
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                ) {
+                    itemsIndexed(
+                        items = outlineItems,
+                        key = { _, item -> item.blockId }
+                    ) { _, item ->
+                        val isActive = item.blockId == activeHeadingId
+                        val indentDp = when (item.level) {
+                            1 -> 8.dp
+                            2 -> 20.dp
+                            else -> 32.dp
+                        }
+                        val levelBadge = when (item.level) {
+                            1 -> "H1"
+                            2 -> "H2"
+                            else -> "H3"
+                        }
+                        val titleStyle = when (item.level) {
+                            1 -> MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold)
+                            2 -> MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold)
+                            else -> MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Normal)
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (isActive) {
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.78f)
+                            } else {
+                                Color.Transparent
+                            },
+                            border = if (isActive) {
+                                BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.75f))
+                            } else {
+                                null
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { onSelectHeading(item) }
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(
+                                        start = indentDp,
+                                        end = 8.dp,
+                                        top = 8.dp,
+                                        bottom = 8.dp
+                                    )
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(3.dp)
+                                        .height(if (item.level == 1) 18.dp else 14.dp)
+                                        .clip(RoundedCornerShape(2.dp))
+                                        .background(
+                                            if (isActive) MaterialTheme.colorScheme.primary
+                                            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
+                                        )
+                                )
+                                Text(
+                                    text = levelBadge,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isActive) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
+                                    }
+                                )
+                                Text(
+                                    text = item.title,
+                                    style = titleStyle,
+                                    color = if (isActive) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    },
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

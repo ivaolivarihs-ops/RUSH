@@ -129,6 +129,16 @@ private data class PendingQuizletSetImport(
 
 private enum class QuizletReviewContext { SINGLE, BULK, FOLDER }
 
+data class ActiveMcqCramUiState(
+    val deckId: String? = null,
+    val difficultyFilterKey: String? = null,
+    val session: CramSessionEntity? = null,
+    val orderedCards: List<CardEntity> = emptyList(),
+    val questionStatesByCardId: Map<String, CramQuestionStateEntity> = emptyMap(),
+    val imagesByCard: Map<String, List<CardImageEntity>> = emptyMap(),
+    val isLoading: Boolean = false
+)
+
 data class DiagnosticActiveSessionState(
     val assessment: DiagnosticAssessmentEntity? = null,
     val results: List<DiagnosticQuestionResultEntity> = emptyList(),
@@ -370,6 +380,9 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _diagnosticPoolPreview = MutableStateFlow<DiagnosticPoolPreview?>(null)
     val diagnosticPoolPreview: StateFlow<DiagnosticPoolPreview?> = _diagnosticPoolPreview.asStateFlow()
+
+    private val _activeMcqCramSession = MutableStateFlow(ActiveMcqCramUiState())
+    val activeMcqCramSession: StateFlow<ActiveMcqCramUiState> = _activeMcqCramSession.asStateFlow()
 
     private val _activeDiagnosticSession = MutableStateFlow(DiagnosticActiveSessionState())
     val activeDiagnosticSession: StateFlow<DiagnosticActiveSessionState> = _activeDiagnosticSession.asStateFlow()
@@ -2067,6 +2080,216 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     fun updateSchedulingSettings(updated: SchedulingSettings) { _schedulingSettings.value = updated }
     fun buildQueue(cards: List<CardEntity>): List<CardEntity> = DeckOrganizer.buildStudyQueue(cards)
     fun nextDueTimestamp(cards: List<CardEntity>): Long? = DeckOrganizer.nextDueTimestamp(cards)
+
+    // --- Persistent Multiple Choice Cram Sessions ---
+
+    suspend fun getUnfinishedMcqCramSession(
+        deckId: String,
+        filterDifficulties: Set<CramDifficulty>
+    ): CramSessionEntity? = repo.getUnfinishedMcqCramSession(deckId, filterDifficulties)
+
+    fun loadMcqCramSession(
+        deckId: String,
+        filterDifficulties: Set<CramDifficulty>,
+        resetExisting: Boolean
+    ) {
+        val difficultyKey = CramSessionEngine.canonicalDifficultyFilterKey(filterDifficulties)
+        _activeMcqCramSession.value = ActiveMcqCramUiState(
+            deckId = deckId,
+            difficultyFilterKey = difficultyKey,
+            isLoading = true
+        )
+        viewModelScope.launch {
+            val loaded = repo.startOrResumeMcqCramSession(
+                deckId = deckId,
+                filterDifficulties = filterDifficulties,
+                resetExisting = resetExisting
+            )
+            _activeMcqCramSession.value = ActiveMcqCramUiState(
+                deckId = deckId,
+                difficultyFilterKey = difficultyKey,
+                session = loaded.session,
+                orderedCards = loaded.orderedCards,
+                questionStatesByCardId = loaded.questionStatesByCardId,
+                imagesByCard = loaded.imagesByCard,
+                isLoading = false
+            )
+        }
+    }
+
+    fun selectMcqCramChoice(sessionId: String, cardId: String, orderIndex: Int, choiceLabel: String) {
+        val now = System.currentTimeMillis()
+        _activeMcqCramSession.update { state ->
+            if (state.session?.id != sessionId) return@update state
+            val prev = state.questionStatesByCardId[cardId]
+            val optimistic = prev?.copy(
+                orderIndex = orderIndex.coerceAtLeast(0),
+                selectedChoiceLabel = choiceLabel,
+                updatedAt = now
+            ) ?: CramQuestionStateEntity(
+                id = "pending_$cardId",
+                sessionId = sessionId,
+                cardId = cardId,
+                orderIndex = orderIndex.coerceAtLeast(0),
+                selectedChoiceLabel = choiceLabel,
+                isRationaleRevealed = false,
+                evaluation = null,
+                updatedAt = now
+            )
+            state.copy(
+                session = state.session.copy(updatedAt = now),
+                questionStatesByCardId = state.questionStatesByCardId + (cardId to optimistic)
+            )
+        }
+        viewModelScope.launch {
+            val persisted = repo.saveCramSelectedChoice(sessionId, cardId, orderIndex, choiceLabel)
+            if (persisted != null) {
+                _activeMcqCramSession.update { state ->
+                    if (state.session?.id != sessionId) state
+                    else state.copy(questionStatesByCardId = state.questionStatesByCardId + (cardId to persisted))
+                }
+            }
+        }
+    }
+
+    fun revealMcqCramRationale(sessionId: String, cardId: String, orderIndex: Int) {
+        val now = System.currentTimeMillis()
+        _activeMcqCramSession.update { state ->
+            if (state.session?.id != sessionId) return@update state
+            val prev = state.questionStatesByCardId[cardId]
+            val optimistic = prev?.copy(
+                orderIndex = orderIndex.coerceAtLeast(0),
+                isRationaleRevealed = true,
+                updatedAt = now
+            ) ?: CramQuestionStateEntity(
+                id = "pending_$cardId",
+                sessionId = sessionId,
+                cardId = cardId,
+                orderIndex = orderIndex.coerceAtLeast(0),
+                selectedChoiceLabel = null,
+                isRationaleRevealed = true,
+                evaluation = null,
+                updatedAt = now
+            )
+            state.copy(
+                session = state.session.copy(updatedAt = now),
+                questionStatesByCardId = state.questionStatesByCardId + (cardId to optimistic)
+            )
+        }
+        viewModelScope.launch {
+            val persisted = repo.saveCramRationaleRevealed(sessionId, cardId, orderIndex)
+            if (persisted != null) {
+                _activeMcqCramSession.update { state ->
+                    if (state.session?.id != sessionId) state
+                    else state.copy(questionStatesByCardId = state.questionStatesByCardId + (cardId to persisted))
+                }
+            }
+        }
+    }
+
+    fun evaluateMcqCramQuestion(
+        sessionId: String,
+        cardId: String,
+        orderIndex: Int,
+        evaluation: CramEvaluation
+    ) {
+        val now = System.currentTimeMillis()
+        _activeMcqCramSession.update { state ->
+            val currentSession = state.session ?: return@update state
+            if (currentSession.id != sessionId) return@update state
+            val existingList = state.questionStatesByCardId.values.toList()
+            val (updatedSession, updatedList) = CramSessionEngine.applyManualEvaluation(
+                session = currentSession,
+                existingStates = existingList,
+                cardId = cardId,
+                orderIndex = orderIndex,
+                evaluation = evaluation,
+                nowMs = now
+            )
+            state.copy(
+                session = updatedSession,
+                questionStatesByCardId = updatedList.associateBy { it.cardId }
+            )
+        }
+        viewModelScope.launch {
+            val persisted = repo.saveCramManualEvaluation(sessionId, cardId, orderIndex, evaluation)
+            if (persisted != null) {
+                _activeMcqCramSession.update { state ->
+                    if (state.session?.id != sessionId) state
+                    else state.copy(
+                        session = persisted.first,
+                        questionStatesByCardId = persisted.second.associateBy { it.cardId }
+                    )
+                }
+            }
+        }
+    }
+
+    fun setMcqCramCurrentIndex(sessionId: String, nextIndex: Int) {
+        val now = System.currentTimeMillis()
+        _activeMcqCramSession.update { state ->
+            val s = state.session ?: return@update state
+            if (s.id != sessionId) return@update state
+            val clamped = nextIndex.coerceIn(0, (state.orderedCards.size - 1).coerceAtLeast(0))
+            state.copy(session = s.copy(currentIndex = clamped, updatedAt = now))
+        }
+        viewModelScope.launch {
+            repo.updateCramSessionProgress(sessionId, nextIndex)
+        }
+    }
+
+    fun shuffleRemainingMcqCramQueue(sessionId: String, fromIndex: Int) {
+        val cur = _activeMcqCramSession.value
+        val s = cur.session ?: return
+        if (s.id != sessionId) return
+        val cards = cur.orderedCards
+        if (fromIndex !in 0 until cards.lastIndex) return
+        val prefix = cards.subList(0, fromIndex)
+        val remaining = cards.subList(fromIndex, cards.size).shuffled()
+        val reordered = prefix + remaining
+        val reorderedIds = reordered.map { it.id }
+        val now = System.currentTimeMillis()
+        _activeMcqCramSession.update { state ->
+            if (state.session?.id != sessionId) return@update state
+            state.copy(
+                session = state.session.copy(
+                    currentIndex = fromIndex,
+                    cardIdsOrderJson = CramSessionEngine.encodeCardIdsOrder(reorderedIds),
+                    updatedAt = now
+                ),
+                orderedCards = reordered
+            )
+        }
+        viewModelScope.launch {
+            repo.updateCramSessionProgress(sessionId, fromIndex, reorderedIds)
+        }
+    }
+
+    fun completeMcqCramSession(sessionId: String) {
+        val now = System.currentTimeMillis()
+        _activeMcqCramSession.update { state ->
+            val s = state.session ?: return@update state
+            if (s.id != sessionId) return@update state
+            val finalized = CramSessionEngine.finalizeSession(
+                session = s,
+                states = state.questionStatesByCardId.values.toList(),
+                nowMs = now
+            )
+            state.copy(session = finalized)
+        }
+        viewModelScope.launch {
+            val persisted = repo.completeMcqCramSession(sessionId)
+            if (persisted != null) {
+                _activeMcqCramSession.update { state ->
+                    if (state.session?.id != sessionId) state
+                    else state.copy(
+                        session = persisted.first,
+                        questionStatesByCardId = persisted.second.associateBy { it.cardId }
+                    )
+                }
+            }
+        }
+    }
 
     // --- Smart Weekly Diagnostic Assessment Actions ---
 

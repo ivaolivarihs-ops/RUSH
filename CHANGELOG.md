@@ -12,6 +12,40 @@ Use the following structure when recording future updates:
 
 ---
 
+## [2026-12-17] — MCQ Cram White Selection, Manual RIGHT/WRONG Evaluation, Session Recovery & Results; Read-Only Deck Notes & Word-Style Navigation Pane
+- **Summary:**
+  - **MCQ Cram Selection & Manual Evaluation:** Removed automatic green/red highlighting when selecting an answer or revealing rationale in Multiple Choice Cram; selected options now display a crisp white outline, white outer glow, and selection dot that remain visible after revealing rationale. Added **WRONG** (left, red) and **RIGHT** (right, green) manual evaluation buttons after rationale reveal, applying red/green evaluation styling only after manual evaluation and allowing evaluation changes without duplicate scoring records.
+  - **Persistent MCQ Cram Session Recovery & Results:** Added Room persistence (`cram_sessions` and `cram_question_states` with `UNIQUE(sessionId, cardId)`), `CramSessionEngine`, backup/sync payload support (`ApkjPayload`, `RushSyncPayload`), and a **CONTINUE** / **RESET** recovery popup when starting Multiple Choice Cram with an unfinished session for that deck/difficulty filter scope. **CONTINUE** restores exact queue order, index, selected answer, rationale visibility, prior evaluations, and score; **RESET** starts fresh from 0; completed sessions never trigger recovery. Added the Cram Results screen showing Total Questions, Correct, Wrong, Final Score (`X/100`), and Accuracy percentage (counting only manually evaluated answers), with **REVIEW ANSWERS** (including inline RIGHT/WRONG re-evaluation), **RESTART**, and **BACK TO DECK**.
+  - **Deck Notes Read-Only Editing & Word-Style Navigation Pane:** Switched Deck Notes to open in read-only mode by default (`isPreviewMode = true`), removed 350ms debounced/dispose auto-save overwrites, locked title/captions/tables/attachment deletions in read-only mode, added explicit **Edit** and **Save** actions (returning to read-only after saving), and added an Unsaved Changes (**Save** / **Discard** / **Cancel**) guard on exit. Added `NoteOutlineManager` and a collapsible right-docked `DeckNotesNavigationPane` (hidden by default, toggled from the right side of the Notes top bar) with strict Markdown `# ` / `## ` / `### ` heading detection on typing or pasting (never misclassifying ordinary paragraphs or `#hashtags`), hierarchical H1–H3 indentation, duplicate-heading safety via `NoteBlock.id`, click-to-scroll, live outline updates, and active-section highlighting.
+- **Affected Files (Created / Modified / Deleted):**
+  - **Created:**
+    - `app/src/main/java/com/rush/flashcards/data/local/entity/CramSessionEntity.kt`
+    - `app/src/main/java/com/rush/flashcards/data/local/dao/CramSessionDao.kt`
+    - `app/src/main/java/com/rush/flashcards/domain/CramSessionEngine.kt`
+    - `app/src/main/java/com/rush/flashcards/domain/NoteOutlineManager.kt`
+    - `app/src/test/java/com/rush/flashcards/CramSessionEngineTest.kt`
+    - `app/src/test/java/com/rush/flashcards/NoteOutlineManagerTest.kt`
+  - **Modified:**
+    - `app/src/main/java/com/rush/flashcards/MainActivity.kt`
+    - `app/src/main/java/com/rush/flashcards/data/backup/ApkjBackupManager.kt`
+    - `app/src/main/java/com/rush/flashcards/data/backup/ApkjFormat.kt`
+    - `app/src/main/java/com/rush/flashcards/data/drive/RushSyncMetadata.kt`
+    - `app/src/main/java/com/rush/flashcards/data/local/RushDatabase.kt`
+    - `app/src/main/java/com/rush/flashcards/data/local/entity/Converters.kt`
+    - `app/src/main/java/com/rush/flashcards/data/repository/RushRepository.kt`
+    - `app/src/main/java/com/rush/flashcards/ui/RushViewModel.kt`
+    - `app/src/main/java/com/rush/flashcards/ui/components/NoteComponents.kt`
+    - `app/src/main/java/com/rush/flashcards/ui/navigation/RushRoutes.kt`
+    - `app/src/main/java/com/rush/flashcards/ui/screens/DeckDetailScreen.kt`
+    - `app/src/main/java/com/rush/flashcards/ui/screens/DeckNotesScreen.kt`
+    - `app/src/main/java/com/rush/flashcards/ui/screens/ReviewerScreen.kt`
+    - `CHANGELOG.md`
+  - **Deleted:** None
+- **Database / Migration Impact:** Bumped `RushDatabase` `version = 11` -> `12` with `MIGRATION_11_12` creating `cram_sessions` and `cram_question_states` (`CASCADE` foreign keys and `UNIQUE` index on `(sessionId, cardId)`).
+- **Verification:** Added JVM unit tests (`CramSessionEngineTest`, `NoteOutlineManagerTest`) and verified delimiter balance, Room `MIGRATION_11_12` schema parity, route/ViewModel/screen signatures, and ZIP archive integrity via Python static checks; **Android Gradle build and JUnit test execution were not run** because JDK, Gradle, and the Android SDK are not installed in this container.
+
+---
+
 ## [2026-12-17] — Rounded App Icons, APKG Icon & Categorization/Notes Packaging, Full MCQ Answer Reveal & Offline Deck Notes
 - **Summary:** Standardized Material icons across all screens and UI components to crisp `Icons.Rounded.*` and `Icons.AutoMirrored.Rounded.*` alongside uniform `2.0f`-stroke `RushIcons`. Integrated exact APKG icon asset (`app/src/main/assets/rush_apkg_icon.webp`) via `RushApkgIconBadge` and `.apkg` archive bundling; upgraded APKG export/backup to automatically include RUSH categorization (`rush_categories_meta.json`: category hierarchy, decks, cards) and deck-scoped notes + `rush_notes_media/*` without prompting on export, while showing `Include Categorization` vs `Skip Categorization` on APKG import only when categorization metadata is detected. Enhanced `ReviewerScreen` post-answer MCQ reveal (`buildMcqBackRevealSections`) to show distinct `Answer Details`, `Rationale`, `Notes`, and back-side images cleanly below unchanged green/red option highlights. Added Offline Notes Per Deck (`RushDatabase` v11 `deck_notes`, `MIGRATION_10_11`, `NoteDao`, `NoteAttachmentStorage` SHA-256 deduplication, `NoteDocumentParser` DOCX/DOC/PDF extraction, `NoteComponents` with lazy `PdfRenderer` + bounded `LruCache` viewer and editable tables/images, `DeckNotesScreen`, and `Icons.Rounded.MenuBook` entry point directly below `MoreVert` on `DeckDetailScreen`).
 - **Affected Files:**

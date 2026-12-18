@@ -9,14 +9,23 @@ import android.provider.MediaStore
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.FormatListBulleted
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -37,6 +46,8 @@ import com.rush.flashcards.data.local.entity.NoteBlockType
 import com.rush.flashcards.data.local.entity.NoteRichCodec
 import com.rush.flashcards.data.local.entity.NoteRichDocument
 import com.rush.flashcards.data.local.entity.NoteTextAlign
+import com.rush.flashcards.domain.NoteOutlineManager
+import com.rush.flashcards.ui.components.DeckNotesNavigationPane
 import com.rush.flashcards.ui.components.FormattedNoteText
 import com.rush.flashcards.ui.components.NoteDocumentAttachmentCard
 import com.rush.flashcards.ui.components.NoteImageBlockCard
@@ -45,7 +56,6 @@ import com.rush.flashcards.ui.components.RichNoteFormattingToolbar
 import com.rush.flashcards.ui.components.RushGlassSubSurface
 import com.rush.flashcards.ui.components.RushModernCard
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -381,48 +391,123 @@ private fun NoteEditorView(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+
+    // Read-only by default; Edit enables explicit editing, Save returns to read-only.
+    var isEditing by remember(note.id) { mutableStateOf(false) }
+    val isPreviewMode = !isEditing
+
+    // Navigation Pane is hidden by default on open.
+    var isNavPaneOpen by remember(note.id) { mutableStateOf(false) }
+
+    var savedTitleBaseline by remember(note.id) { mutableStateOf(note.title) }
+    var savedDocBaseline by remember(note.id) { mutableStateOf(NoteRichCodec.decode(note.contentJson)) }
     var titleDraft by remember(note.id) { mutableStateOf(note.title) }
     var docDraft by remember(note.id) { mutableStateOf(NoteRichCodec.decode(note.contentJson)) }
-    var activeBlockId by remember(note.id) { mutableStateOf(docDraft.blocks.firstOrNull()?.id) }
-    var textSelections by remember(note.id) { mutableStateOf<Map<String, TextRange>>(emptyMap()) }
-    var isPreviewMode by remember(note.id) { mutableStateOf(false) }
-    var isSaving by remember { mutableStateOf(false) }
-    var showDeleteConfirm by remember { mutableStateOf(false) }
-    var showTableSizeDialog by remember { mutableStateOf(false) }
 
-    val latestTitle by rememberUpdatedState(titleDraft)
-    val latestDoc by rememberUpdatedState(docDraft)
-
-    suspend fun flushNow() {
-        isSaving = true
-        onSaveNote(note.id, latestTitle, latestDoc)
-        isSaving = false
-    }
-
-    LaunchedEffect(note.id, titleDraft, docDraft) {
-        delay(350L)
-        isSaving = true
-        onSaveNote(note.id, titleDraft, docDraft)
-        isSaving = false
-    }
-
-    DisposableEffect(note.id) {
-        onDispose {
-            scope.launch {
-                onSaveNote(note.id, latestTitle, latestDoc)
-            }
+    // Keep baseline synced with external updates only when not actively editing.
+    LaunchedEffect(note.id, note.title, note.contentJson) {
+        if (!isEditing) {
+            val decoded = NoteRichCodec.decode(note.contentJson)
+            titleDraft = note.title
+            docDraft = decoded
+            savedTitleBaseline = note.title
+            savedDocBaseline = decoded
         }
     }
 
-    BackHandler {
-        scope.launch {
-            flushNow()
+    var activeBlockId by remember(note.id) { mutableStateOf(docDraft.blocks.firstOrNull()?.id) }
+    var textSelections by remember(note.id) { mutableStateOf<Map<String, TextRange>>(emptyMap()) }
+    var isSaving by remember(note.id) { mutableStateOf(false) }
+    var showDeleteConfirm by remember(note.id) { mutableStateOf(false) }
+    var showUnsavedChangesDialog by remember(note.id) { mutableStateOf(false) }
+    var showTableSizeDialog by remember(note.id) { mutableStateOf(false) }
+
+    val hasUnsavedChanges = remember(isEditing, titleDraft, docDraft, savedTitleBaseline, savedDocBaseline) {
+        isEditing && (titleDraft != savedTitleBaseline || docDraft != savedDocBaseline)
+    }
+
+    val listState = rememberLazyListState()
+    val outlineItems = remember(docDraft.blocks) {
+        NoteOutlineManager.extractOutline(docDraft.blocks)
+    }
+
+    var clickedHeadingOverride by remember(note.id) { mutableStateOf<String?>(null) }
+    var isProgrammaticScroll by remember(note.id) { mutableStateOf(false) }
+
+    LaunchedEffect(listState.isScrollInProgress, isProgrammaticScroll) {
+        if (listState.isScrollInProgress && !isProgrammaticScroll) {
+            clickedHeadingOverride = null
+        }
+    }
+
+    val scrollActiveHeadingId by remember(docDraft.blocks) {
+        derivedStateOf {
+            val visibleIndices = listState.layoutInfo.visibleItemsInfo.map { it.index }
+            NoteOutlineManager.resolveActiveHeadingId(
+                blocks = docDraft.blocks,
+                firstVisibleBlockIndex = listState.firstVisibleItemIndex,
+                visibleBlockIndices = visibleIndices
+            )
+        }
+    }
+
+    val activeHeadingId = remember(clickedHeadingOverride, scrollActiveHeadingId, outlineItems) {
+        val overrideId = clickedHeadingOverride
+        if (overrideId != null && outlineItems.any { it.blockId == overrideId }) {
+            overrideId
+        } else {
+            scrollActiveHeadingId
+        }
+    }
+
+    suspend fun saveCurrentNote(exitToReadOnly: Boolean): Boolean {
+        if (isSaving) return false
+        isSaving = true
+        val normalizedTitle = titleDraft.trim().ifBlank {
+            savedTitleBaseline.ifBlank { "Untitled Note" }
+        }
+        val savedEntity = onSaveNote(note.id, normalizedTitle, docDraft)
+        if (savedEntity != null) {
+            val decodedSaved = NoteRichCodec.decode(savedEntity.contentJson)
+            titleDraft = savedEntity.title
+            docDraft = decodedSaved
+            savedTitleBaseline = savedEntity.title
+            savedDocBaseline = decodedSaved
+        } else {
+            titleDraft = normalizedTitle
+            savedTitleBaseline = normalizedTitle
+            savedDocBaseline = docDraft
+        }
+        isSaving = false
+        if (exitToReadOnly) {
+            isEditing = false
+        }
+        return true
+    }
+
+    fun discardUnsavedAndExit() {
+        titleDraft = savedTitleBaseline
+        docDraft = savedDocBaseline
+        isEditing = false
+        showUnsavedChangesDialog = false
+        onBackToList()
+    }
+
+    fun handleAttemptBack() {
+        if (hasUnsavedChanges) {
+            showUnsavedChangesDialog = true
+        } else {
+            isEditing = false
             onBackToList()
         }
     }
 
+    BackHandler {
+        handleAttemptBack()
+    }
+
     fun insertBlocksAfterActive(newBlocks: List<NoteBlock>) {
-        if (newBlocks.isEmpty()) return
+        if (newBlocks.isEmpty() || !isEditing) return
         val idx = docDraft.blocks.indexOfFirst { it.id == activeBlockId }
         val updated = if (idx >= 0) {
             docDraft.blocks.toMutableList().apply { addAll(idx + 1, newBlocks) }
@@ -434,6 +519,7 @@ private fun NoteEditorView(
     }
 
     fun moveBlock(blockId: String, delta: Int) {
+        if (!isEditing) return
         val blocks = docDraft.blocks
         val idx = blocks.indexOfFirst { it.id == blockId }
         val target = idx + delta
@@ -448,7 +534,7 @@ private fun NoteEditorView(
     val imagePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
     ) { uri ->
-        if (uri != null) {
+        if (uri != null && isEditing) {
             scope.launch {
                 val block = onAddImageFromUri(uri)
                 if (block != null) {
@@ -461,7 +547,7 @@ private fun NoteEditorView(
     val docPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
-        if (uri != null) {
+        if (uri != null && isEditing) {
             scope.launch {
                 val extracted = onExtractDocumentBlocksForUri(uri)
                 if (extracted != null) {
@@ -477,6 +563,7 @@ private fun NoteEditorView(
     val activeBlock = docDraft.blocks.firstOrNull { it.id == activeBlockId }
 
     fun updateActiveTextBlock(transform: (NoteBlock) -> NoteBlock) {
+        if (!isEditing) return
         val targetId = activeBlockId ?: docDraft.blocks.lastOrNull { isEditableTextBlock(it.type) }?.id
         if (targetId == null) {
             val fresh = transform(NoteBlock(type = NoteBlockType.PARAGRAPH, text = ""))
@@ -492,6 +579,7 @@ private fun NoteEditorView(
     }
 
     fun handlePasteFromClipboard() {
+        if (!isEditing) return
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
         val clip = clipboard.primaryClip ?: return
         if (clip.itemCount == 0) return
@@ -528,7 +616,35 @@ private fun NoteEditorView(
         if (pastedText.isNotEmpty()) {
             val targetId = activeBlockId
             val targetBlock = docDraft.blocks.firstOrNull { it.id == targetId && isEditableTextBlock(it.type) }
-            if (targetBlock != null) {
+            val align = targetBlock?.align ?: NoteTextAlign.LEFT
+            val parsedBlocks = NoteOutlineManager.parsePastedTextIntoBlocks(pastedText, align)
+            val containsStructuredBlocks = parsedBlocks.any { it.type == NoteBlockType.HEADING } || parsedBlocks.size > 1
+
+            if (targetBlock != null && containsStructuredBlocks && parsedBlocks.isNotEmpty()) {
+                val sel = textSelections[targetBlock.id] ?: TextRange(targetBlock.text.length)
+                val start = sel.min.coerceIn(0, targetBlock.text.length)
+                val end = sel.max.coerceIn(start, targetBlock.text.length)
+                val beforeText = targetBlock.text.substring(0, start).trimEnd()
+                val afterText = targetBlock.text.substring(end).trimStart()
+
+                val replacement = buildList {
+                    if (beforeText.isNotBlank()) {
+                        add(targetBlock.copy(text = beforeText))
+                    }
+                    addAll(parsedBlocks)
+                    if (afterText.isNotBlank()) {
+                        add(NoteBlock(type = NoteBlockType.PARAGRAPH, text = afterText, align = align))
+                    }
+                }
+                val idx = docDraft.blocks.indexOfFirst { it.id == targetBlock.id }
+                if (idx >= 0) {
+                    val mutable = docDraft.blocks.toMutableList()
+                    mutable.removeAt(idx)
+                    mutable.addAll(idx, replacement)
+                    docDraft = docDraft.copy(blocks = mutable)
+                    activeBlockId = replacement.last().id
+                }
+            } else if (targetBlock != null) {
                 val sel = textSelections[targetBlock.id] ?: TextRange(targetBlock.text.length)
                 val start = sel.min.coerceIn(0, targetBlock.text.length)
                 val end = sel.max.coerceIn(start, targetBlock.text.length)
@@ -537,13 +653,37 @@ private fun NoteEditorView(
                     append(pastedText)
                     append(targetBlock.text.substring(end))
                 }
-                docDraft = docDraft.copy(
-                    blocks = docDraft.blocks.map { if (it.id == targetBlock.id) it.copy(text = nextText) else it }
-                )
-                textSelections = textSelections + (targetBlock.id to TextRange(start + pastedText.length))
+                val inlineHeading = if (targetBlock.type == NoteBlockType.PARAGRAPH) {
+                    NoteOutlineManager.parseMarkdownHeadingPrefix(nextText)
+                } else {
+                    null
+                }
+                if (inlineHeading != null) {
+                    docDraft = docDraft.copy(
+                        blocks = docDraft.blocks.map {
+                            if (it.id == targetBlock.id) {
+                                it.copy(
+                                    type = NoteBlockType.HEADING,
+                                    headingLevel = inlineHeading.level,
+                                    text = inlineHeading.strippedText.trim()
+                                )
+                            } else {
+                                it
+                            }
+                        }
+                    )
+                    textSelections = textSelections + (targetBlock.id to TextRange(inlineHeading.strippedText.trim().length))
+                } else {
+                    docDraft = docDraft.copy(
+                        blocks = docDraft.blocks.map { if (it.id == targetBlock.id) it.copy(text = nextText) else it }
+                    )
+                    textSelections = textSelections + (targetBlock.id to TextRange(start + pastedText.length))
+                }
             } else {
-                val fresh = NoteBlock(type = NoteBlockType.PARAGRAPH, text = pastedText)
-                insertBlocksAfterActive(listOf(fresh))
+                val toInsert = parsedBlocks.ifEmpty {
+                    listOf(NoteBlock(type = NoteBlockType.PARAGRAPH, text = pastedText))
+                }
+                insertBlocksAfterActive(toInsert)
             }
         }
     }
@@ -554,40 +694,100 @@ private fun NoteEditorView(
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        // Header bar: Back, Title (read-only Text vs OutlinedTextField), Edit/Save, Right-side Nav Pane toggle, Delete
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
             IconButton(
-                onClick = {
-                    scope.launch {
-                        flushNow()
-                        onBackToList()
-                    }
-                }
+                onClick = { handleAttemptBack() },
+                modifier = Modifier.size(40.dp)
             ) {
                 Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back to notes")
             }
-            OutlinedTextField(
-                value = titleDraft,
-                onValueChange = { titleDraft = it },
-                placeholder = { Text("Note title") },
-                singleLine = true,
-                textStyle = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                modifier = Modifier.weight(1f)
-            )
-            IconButton(onClick = { isPreviewMode = !isPreviewMode }) {
-                Icon(
-                    imageVector = if (isPreviewMode) Icons.Rounded.EditNote else Icons.Rounded.Visibility,
-                    contentDescription = if (isPreviewMode) "Edit note" else "Preview formatted note"
+
+            if (isEditing) {
+                OutlinedTextField(
+                    value = titleDraft,
+                    onValueChange = { titleDraft = it },
+                    placeholder = { Text("Note title") },
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    modifier = Modifier.weight(1f)
+                )
+            } else {
+                Text(
+                    text = titleDraft.ifBlank { "Untitled Note" },
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 6.dp)
                 )
             }
-            IconButton(onClick = { showDeleteConfirm = true }) {
+
+            if (isEditing) {
+                Button(
+                    onClick = {
+                        scope.launch {
+                            saveCurrentNote(exitToReadOnly = true)
+                        }
+                    },
+                    enabled = !isSaving,
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                ) {
+                    Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(if (isSaving) "Saving..." else "Save", maxLines = 1)
+                }
+            } else {
+                FilledTonalButton(
+                    onClick = { isEditing = true },
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                ) {
+                    Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Edit", maxLines = 1)
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = if (isNavPaneOpen) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+                modifier = Modifier.size(38.dp)
+            ) {
+                IconButton(
+                    onClick = { isNavPaneOpen = !isNavPaneOpen },
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.FormatListBulleted,
+                        contentDescription = if (isNavPaneOpen) "Close navigation pane" else "Open navigation pane",
+                        tint = if (isNavPaneOpen) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        },
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+
+            IconButton(
+                onClick = { showDeleteConfirm = true },
+                modifier = Modifier.size(38.dp)
+            ) {
                 Icon(
                     Icons.Rounded.DeleteOutline,
                     contentDescription = "Delete note",
-                    tint = MaterialTheme.colorScheme.error
+                    tint = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.size(20.dp)
                 )
             }
         }
@@ -595,21 +795,38 @@ private fun NoteEditorView(
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp)
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp)
         ) {
             Text(
-                text = if (isSaving) "Saving..." else "Saved offline",
+                text = when {
+                    isSaving -> "Saving..."
+                    hasUnsavedChanges -> "Editing • Unsaved changes"
+                    isEditing -> "Editing mode"
+                    else -> "Read-only"
+                },
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                fontWeight = if (hasUnsavedChanges) FontWeight.SemiBold else FontWeight.Normal,
+                color = if (hasUnsavedChanges) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                }
             )
+            val outlineSummary = if (outlineItems.isNotEmpty()) {
+                "${docDraft.blocks.size} block(s) • ${outlineItems.size} heading(s)"
+            } else {
+                "${docDraft.blocks.size} block(s)"
+            }
             Text(
-                text = "${docDraft.blocks.size} block(s)",
+                text = outlineSummary,
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
 
-        if (!isPreviewMode) {
+        if (isEditing) {
             RichNoteFormattingToolbar(
                 activeBlock = activeBlock,
                 onSetHeading = { level ->
@@ -662,306 +879,505 @@ private fun NoteEditorView(
             }
         }
 
-        LazyColumn(
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-            modifier = Modifier.weight(1f).fillMaxWidth()
+        val noteAppearsEmpty = remember(docDraft.blocks) {
+            docDraft.blocks.all { block ->
+                isEditableTextBlock(block.type) && block.text.isBlank()
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
         ) {
-            itemsIndexed(docDraft.blocks, key = { _, block -> block.id }) { index, block ->
-                val itemNumber = numberedOrdinals[block.id] ?: 1
+            LazyColumn(
+                state = listState,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                itemsIndexed(docDraft.blocks, key = { _, block -> block.id }) { index, block ->
+                    val itemNumber = numberedOrdinals[block.id] ?: 1
 
-                when (block.type) {
-                    NoteBlockType.HEADING,
-                    NoteBlockType.PARAGRAPH,
-                    NoteBlockType.BULLET_LIST,
-                    NoteBlockType.NUMBERED_LIST -> {
-                        val textStyle = when (block.type) {
-                            NoteBlockType.HEADING -> when (block.headingLevel) {
-                                1 -> MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold)
-                                2 -> MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
-                                else -> MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
-                            }
-                            else -> MaterialTheme.typography.bodyMedium
-                        }
-                        val resolvedAlign = when (block.align) {
-                            NoteTextAlign.LEFT -> TextAlign.Start
-                            NoteTextAlign.CENTER -> TextAlign.Center
-                            NoteTextAlign.RIGHT -> TextAlign.End
-                        }
-                        val prefix = when (block.type) {
-                            NoteBlockType.BULLET_LIST -> "• "
-                            NoteBlockType.NUMBERED_LIST -> "$itemNumber. "
-                            else -> ""
-                        }
-
-                        if (isPreviewMode) {
-                            SelectionContainer {
-                                Row(
-                                    verticalAlignment = Alignment.Top,
-                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp)
-                                ) {
-                                    if (prefix.isNotEmpty()) {
-                                        Text(
-                                            text = prefix,
-                                            style = textStyle,
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.primary
-                                        )
-                                    }
-                                    FormattedNoteText(
-                                        text = block.text,
-                                        style = textStyle,
-                                        color = MaterialTheme.colorScheme.onBackground,
-                                        textAlign = block.align,
-                                        modifier = Modifier.weight(1f)
-                                    )
+                    when (block.type) {
+                        NoteBlockType.HEADING,
+                        NoteBlockType.PARAGRAPH,
+                        NoteBlockType.BULLET_LIST,
+                        NoteBlockType.NUMBERED_LIST -> {
+                            val textStyle = when (block.type) {
+                                NoteBlockType.HEADING -> when (block.headingLevel) {
+                                    1 -> MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold)
+                                    2 -> MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
+                                    else -> MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
                                 }
+                                else -> MaterialTheme.typography.bodyMedium
                             }
-                        } else {
-                            RushGlassSubSurface(
-                                highlighted = activeBlockId == block.id,
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.Top,
-                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp)
-                                ) {
-                                    if (prefix.isNotEmpty()) {
-                                        Text(
-                                            text = prefix,
-                                            style = textStyle,
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.padding(top = 14.dp, end = 4.dp)
-                                        )
-                                    }
-                                    var fieldValue by remember(block.id) {
-                                        mutableStateOf(TextFieldValue(block.text, TextRange(block.text.length)))
-                                    }
-                                    LaunchedEffect(block.text) {
-                                        if (fieldValue.text != block.text) {
-                                            fieldValue = TextFieldValue(
-                                                text = block.text,
-                                                selection = TextRange(block.text.length)
-                                            )
-                                        }
-                                    }
-                                    OutlinedTextField(
-                                        value = fieldValue,
-                                        onValueChange = { nextVal ->
-                                            fieldValue = nextVal
-                                            textSelections = textSelections + (block.id to nextVal.selection)
-                                            docDraft = docDraft.copy(
-                                                blocks = docDraft.blocks.map {
-                                                    if (it.id == block.id) it.copy(text = nextVal.text) else it
-                                                }
-                                            )
-                                        },
-                                        placeholder = {
-                                            Text(
-                                                when (block.type) {
-                                                    NoteBlockType.HEADING -> "Heading ${block.headingLevel}"
-                                                    NoteBlockType.BULLET_LIST -> "List item"
-                                                    NoteBlockType.NUMBERED_LIST -> "Numbered item"
-                                                    else -> "Write study notes..."
-                                                }
-                                            )
-                                        },
-                                        textStyle = textStyle.copy(
-                                            textAlign = resolvedAlign,
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        ),
-                                        colors = OutlinedTextFieldDefaults.colors(
-                                            focusedBorderColor = Color.Transparent,
-                                            unfocusedBorderColor = Color.Transparent
-                                        ),
+                            val resolvedAlign = when (block.align) {
+                                NoteTextAlign.LEFT -> TextAlign.Start
+                                NoteTextAlign.CENTER -> TextAlign.Center
+                                NoteTextAlign.RIGHT -> TextAlign.End
+                            }
+                            val prefix = when (block.type) {
+                                NoteBlockType.BULLET_LIST -> "• "
+                                NoteBlockType.NUMBERED_LIST -> "$itemNumber. "
+                                else -> ""
+                            }
+
+                            if (isPreviewMode) {
+                                SelectionContainer {
+                                    Row(
+                                        verticalAlignment = Alignment.Top,
                                         modifier = Modifier
-                                            .weight(1f)
-                                            .onFocusChanged { focusState ->
-                                                if (focusState.isFocused) activeBlockId = block.id
-                                            }
-                                    )
-                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                        if (index > 0) {
-                                            IconButton(onClick = { moveBlock(block.id, -1) }, modifier = Modifier.size(24.dp)) {
-                                                Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = "Move block up", modifier = Modifier.size(15.dp))
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 4.dp, vertical = 2.dp)
+                                    ) {
+                                        if (prefix.isNotEmpty()) {
+                                            Text(
+                                                text = prefix,
+                                                style = textStyle,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                        FormattedNoteText(
+                                            text = block.text,
+                                            style = textStyle,
+                                            color = MaterialTheme.colorScheme.onBackground,
+                                            textAlign = block.align,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                }
+                            } else {
+                                RushGlassSubSurface(
+                                    highlighted = activeBlockId == block.id,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.Top,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                                    ) {
+                                        if (prefix.isNotEmpty()) {
+                                            Text(
+                                                text = prefix,
+                                                style = textStyle,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.padding(top = 14.dp, end = 4.dp)
+                                            )
+                                        }
+                                        var fieldValue by remember(block.id) {
+                                            mutableStateOf(TextFieldValue(block.text, TextRange(block.text.length)))
+                                        }
+                                        LaunchedEffect(block.text) {
+                                            if (fieldValue.text != block.text) {
+                                                fieldValue = TextFieldValue(
+                                                    text = block.text,
+                                                    selection = TextRange(block.text.length)
+                                                )
                                             }
                                         }
-                                        if (index < docDraft.blocks.lastIndex) {
-                                            IconButton(onClick = { moveBlock(block.id, 1) }, modifier = Modifier.size(24.dp)) {
-                                                Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Move block down", modifier = Modifier.size(15.dp))
+                                        OutlinedTextField(
+                                            value = fieldValue,
+                                            onValueChange = { nextVal ->
+                                                if (block.type == NoteBlockType.PARAGRAPH) {
+                                                    val parsedHeading = NoteOutlineManager.parseMarkdownHeadingPrefix(nextVal.text)
+                                                    if (parsedHeading != null) {
+                                                        val removedChars = (nextVal.text.length - parsedHeading.strippedText.length)
+                                                            .coerceAtLeast(0)
+                                                        val selStart = (nextVal.selection.start - removedChars)
+                                                            .coerceIn(0, parsedHeading.strippedText.length)
+                                                        val selEnd = (nextVal.selection.end - removedChars)
+                                                            .coerceIn(0, parsedHeading.strippedText.length)
+                                                        val adjustedVal = TextFieldValue(
+                                                            text = parsedHeading.strippedText,
+                                                            selection = TextRange(selStart, selEnd)
+                                                        )
+                                                        fieldValue = adjustedVal
+                                                        textSelections = textSelections + (block.id to adjustedVal.selection)
+                                                        docDraft = docDraft.copy(
+                                                            blocks = docDraft.blocks.map {
+                                                                if (it.id == block.id) {
+                                                                    it.copy(
+                                                                        type = NoteBlockType.HEADING,
+                                                                        headingLevel = parsedHeading.level,
+                                                                        text = parsedHeading.strippedText
+                                                                    )
+                                                                } else {
+                                                                    it
+                                                                }
+                                                            }
+                                                        )
+                                                        return@OutlinedTextField
+                                                    }
+
+                                                    if (nextVal.text.contains('\n') && nextVal.text.length - block.text.length >= 2) {
+                                                        val pastedBlocks = NoteOutlineManager.parsePastedTextIntoBlocks(
+                                                            pastedText = nextVal.text,
+                                                            align = block.align
+                                                        )
+                                                        if (pastedBlocks.any { it.type == NoteBlockType.HEADING }) {
+                                                            val currentIdx = docDraft.blocks.indexOfFirst { it.id == block.id }
+                                                            if (currentIdx >= 0) {
+                                                                val mutable = docDraft.blocks.toMutableList()
+                                                                mutable.removeAt(currentIdx)
+                                                                mutable.addAll(currentIdx, pastedBlocks)
+                                                                docDraft = docDraft.copy(blocks = mutable)
+                                                                activeBlockId = pastedBlocks.last().id
+                                                                return@OutlinedTextField
+                                                            }
+                                                        }
+                                                    }
+                                                }
+
+                                                fieldValue = nextVal
+                                                textSelections = textSelections + (block.id to nextVal.selection)
+                                                docDraft = docDraft.copy(
+                                                    blocks = docDraft.blocks.map {
+                                                        if (it.id == block.id) it.copy(text = nextVal.text) else it
+                                                    }
+                                                )
+                                            },
+                                            placeholder = {
+                                                Text(
+                                                    when (block.type) {
+                                                        NoteBlockType.HEADING -> "Heading ${block.headingLevel}"
+                                                        NoteBlockType.BULLET_LIST -> "List item"
+                                                        NoteBlockType.NUMBERED_LIST -> "Numbered item"
+                                                        else -> "Write study notes..."
+                                                    }
+                                                )
+                                            },
+                                            textStyle = textStyle.copy(
+                                                textAlign = resolvedAlign,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            ),
+                                            colors = OutlinedTextFieldDefaults.colors(
+                                                focusedBorderColor = Color.Transparent,
+                                                unfocusedBorderColor = Color.Transparent
+                                            ),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .onFocusChanged { focusState ->
+                                                    if (focusState.isFocused) activeBlockId = block.id
+                                                }
+                                        )
+                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                            if (index > 0) {
+                                                IconButton(onClick = { moveBlock(block.id, -1) }, modifier = Modifier.size(24.dp)) {
+                                                    Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = "Move block up", modifier = Modifier.size(15.dp))
+                                                }
                                             }
-                                        }
-                                        if (docDraft.blocks.size > 1) {
-                                            IconButton(
-                                                onClick = {
-                                                    docDraft = docDraft.copy(
-                                                        blocks = docDraft.blocks.filterNot { it.id == block.id }
-                                                    )
-                                                },
-                                                modifier = Modifier.size(26.dp)
-                                            ) {
-                                                Icon(Icons.Rounded.Close, contentDescription = "Remove block", modifier = Modifier.size(15.dp))
+                                            if (index < docDraft.blocks.lastIndex) {
+                                                IconButton(onClick = { moveBlock(block.id, 1) }, modifier = Modifier.size(24.dp)) {
+                                                    Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Move block down", modifier = Modifier.size(15.dp))
+                                                }
+                                            }
+                                            if (docDraft.blocks.size > 1) {
+                                                IconButton(
+                                                    onClick = {
+                                                        val remaining = docDraft.blocks.filterNot { it.id == block.id }
+                                                        docDraft = docDraft.copy(blocks = remaining)
+                                                        if (activeBlockId == block.id) {
+                                                            activeBlockId = remaining.firstOrNull()?.id
+                                                        }
+                                                    },
+                                                    modifier = Modifier.size(26.dp)
+                                                ) {
+                                                    Icon(Icons.Rounded.Close, contentDescription = "Remove block", modifier = Modifier.size(15.dp))
+                                                }
                                             }
                                         }
                                     }
                                 }
                             }
                         }
-                    }
 
-                    NoteBlockType.TABLE -> {
-                        if (isPreviewMode) {
-                            SelectionContainer {
+                        NoteBlockType.TABLE -> {
+                            if (isPreviewMode) {
+                                SelectionContainer {
+                                    NoteTableBlockCard(
+                                        block = block,
+                                        onRowsChange = {},
+                                        onRemoveBlock = {},
+                                        isPreviewMode = true,
+                                        canMoveUp = false,
+                                        canMoveDown = false
+                                    )
+                                }
+                            } else {
                                 NoteTableBlockCard(
                                     block = block,
-                                    onRowsChange = {},
-                                    onRemoveBlock = {},
-                                    isPreviewMode = true,
-                                    canMoveUp = false,
-                                    canMoveDown = false
+                                    onRowsChange = { updatedRows ->
+                                        docDraft = docDraft.copy(
+                                            blocks = docDraft.blocks.map {
+                                                if (it.id == block.id) it.copy(tableRows = updatedRows) else it
+                                            }
+                                        )
+                                    },
+                                    onRemoveBlock = {
+                                        docDraft = docDraft.copy(
+                                            blocks = docDraft.blocks.filterNot { it.id == block.id }
+                                        )
+                                    },
+                                    isPreviewMode = false,
+                                    canMoveUp = index > 0,
+                                    canMoveDown = index < docDraft.blocks.lastIndex,
+                                    onMoveUp = { moveBlock(block.id, -1) },
+                                    onMoveDown = { moveBlock(block.id, 1) }
                                 )
                             }
-                        } else {
-                            NoteTableBlockCard(
+                        }
+
+                        NoteBlockType.IMAGE -> {
+                            val file = block.attachmentFileName?.let(noteFileProvider)
+                            NoteImageBlockCard(
                                 block = block,
-                                onRowsChange = { updatedRows ->
-                                    docDraft = docDraft.copy(
-                                        blocks = docDraft.blocks.map {
-                                            if (it.id == block.id) it.copy(tableRows = updatedRows) else it
-                                        }
-                                    )
+                                imageFile = file,
+                                onCaptionChange = { caption ->
+                                    if (isEditing) {
+                                        docDraft = docDraft.copy(
+                                            blocks = docDraft.blocks.map {
+                                                if (it.id == block.id) it.copy(text = caption) else it
+                                            }
+                                        )
+                                    }
                                 },
                                 onRemoveBlock = {
-                                    docDraft = docDraft.copy(
-                                        blocks = docDraft.blocks.filterNot { it.id == block.id }
-                                    )
+                                    if (isEditing) {
+                                        docDraft = docDraft.copy(
+                                            blocks = docDraft.blocks.filterNot { it.id == block.id }
+                                        )
+                                    }
                                 },
-                                isPreviewMode = false,
+                                isPreviewMode = isPreviewMode,
                                 canMoveUp = index > 0,
                                 canMoveDown = index < docDraft.blocks.lastIndex,
-                                onMoveUp = { moveBlock(block.id, -1) },
-                                onMoveDown = { moveBlock(block.id, 1) }
+                                onMoveUp = if (isEditing) ({ moveBlock(block.id, -1) }) else null,
+                                onMoveDown = if (isEditing) ({ moveBlock(block.id, 1) }) else null
+                            )
+                        }
+
+                        NoteBlockType.DOCUMENT -> {
+                            val file = block.attachmentFileName?.let(noteFileProvider)
+                            NoteDocumentAttachmentCard(
+                                block = block,
+                                documentFile = file,
+                                onOpenExternally = {
+                                    block.attachmentFileName?.let { storedName ->
+                                        onOpenDocumentExternally(
+                                            storedName,
+                                            block.attachmentMimeType.orEmpty()
+                                        )
+                                    }
+                                },
+                                onRemoveBlock = {
+                                    if (isEditing) {
+                                        docDraft = docDraft.copy(
+                                            blocks = docDraft.blocks.filterNot { it.id == block.id }
+                                        )
+                                    }
+                                },
+                                isPreviewMode = isPreviewMode,
+                                canMoveUp = index > 0,
+                                canMoveDown = index < docDraft.blocks.lastIndex,
+                                onMoveUp = if (isEditing) ({ moveBlock(block.id, -1) }) else null,
+                                onMoveDown = if (isEditing) ({ moveBlock(block.id, 1) }) else null
                             )
                         }
                     }
+                }
 
-                    NoteBlockType.IMAGE -> {
-                        val file = block.attachmentFileName?.let(noteFileProvider)
-                        NoteImageBlockCard(
-                            block = block,
-                            imageFile = file,
-                            onCaptionChange = { caption ->
-                                docDraft = docDraft.copy(
-                                    blocks = docDraft.blocks.map {
-                                        if (it.id == block.id) it.copy(text = caption) else it
-                                    }
+                if (isPreviewMode && noteAppearsEmpty) {
+                    item(key = "read_only_empty_hint") {
+                        RushGlassSubSurface(
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(20.dp)
+                            ) {
+                                Text(
+                                    text = "This note is currently empty.",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface
                                 )
-                            },
-                            onRemoveBlock = {
-                                docDraft = docDraft.copy(
-                                    blocks = docDraft.blocks.filterNot { it.id == block.id }
+                                Text(
+                                    text = "Notes open in read-only mode to prevent accidental changes. Tap Edit above to start writing.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center
                                 )
-                            },
-                            canMoveUp = index > 0,
-                            canMoveDown = index < docDraft.blocks.lastIndex,
-                            onMoveUp = if (!isPreviewMode) ({ moveBlock(block.id, -1) }) else null,
-                            onMoveDown = if (!isPreviewMode) ({ moveBlock(block.id, 1) }) else null
-                        )
+                            }
+                        }
                     }
+                }
 
-                    NoteBlockType.DOCUMENT -> {
-                        val file = block.attachmentFileName?.let(noteFileProvider)
-                        NoteDocumentAttachmentCard(
-                            block = block,
-                            documentFile = file,
-                            onOpenExternally = {
-                                block.attachmentFileName?.let { storedName ->
-                                    onOpenDocumentExternally(
-                                        storedName,
-                                        block.attachmentMimeType.orEmpty()
-                                    )
+                if (isEditing) {
+                    item(key = "add_block_footer") {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 4.dp)
+                        ) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        insertBlocksAfterActive(listOf(NoteBlock(type = NoteBlockType.PARAGRAPH, text = "")))
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Add Paragraph", maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
-                            },
-                            onRemoveBlock = {
-                                docDraft = docDraft.copy(
-                                    blocks = docDraft.blocks.filterNot { it.id == block.id }
-                                )
-                            },
-                            canMoveUp = index > 0,
-                            canMoveDown = index < docDraft.blocks.lastIndex,
-                            onMoveUp = if (!isPreviewMode) ({ moveBlock(block.id, -1) }) else null,
-                            onMoveDown = if (!isPreviewMode) ({ moveBlock(block.id, 1) }) else null
-                        )
+                                OutlinedButton(
+                                    onClick = {
+                                        insertBlocksAfterActive(listOf(NoteBlock(type = NoteBlockType.HEADING, headingLevel = 2, text = "")))
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(Icons.Rounded.Title, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Add Heading", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                OutlinedButton(
+                                    onClick = { showTableSizeDialog = true },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(Icons.Rounded.TableChart, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Add Table", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                OutlinedButton(
+                                    onClick = { imagePicker.launch("image/*") },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(Icons.Rounded.Image, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Add Image", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                            FilledTonalButton(
+                                onClick = { docPicker.launch(NOTE_DOCUMENT_MIME_TYPES) },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Upload PDF / DOC", maxLines = 1)
+                            }
+                        }
                     }
                 }
             }
 
-            if (!isPreviewMode) {
-                item(key = "add_block_footer") {
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
-                    ) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.fillMaxWidth()
+            // Collapsible Word-style Navigation Pane overlay docked on the right side.
+            // Does not permanently occupy screen width when closed.
+            AnimatedVisibility(
+                visible = isNavPaneOpen,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.matchParentSize()
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.22f))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
                         ) {
-                            OutlinedButton(
-                                onClick = {
-                                    insertBlocksAfterActive(listOf(NoteBlock(type = NoteBlockType.PARAGRAPH, text = "")))
-                                },
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Add Paragraph", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                            OutlinedButton(
-                                onClick = {
-                                    insertBlocksAfterActive(listOf(NoteBlock(type = NoteBlockType.HEADING, headingLevel = 2, text = "")))
-                                },
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Icon(Icons.Rounded.Title, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Add Heading", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            isNavPaneOpen = false
+                        }
+                )
+            }
+
+            AnimatedVisibility(
+                visible = isNavPaneOpen,
+                enter = slideInHorizontally(initialOffsetX = { it }) + fadeIn(),
+                exit = slideOutHorizontally(targetOffsetX = { it }) + fadeOut(),
+                modifier = Modifier.align(Alignment.CenterEnd)
+            ) {
+                DeckNotesNavigationPane(
+                    outlineItems = outlineItems,
+                    activeHeadingId = activeHeadingId,
+                    onSelectHeading = { item ->
+                        clickedHeadingOverride = item.blockId
+                        activeBlockId = item.blockId
+                        scope.launch {
+                            if (item.blockIndex in docDraft.blocks.indices) {
+                                isProgrammaticScroll = true
+                                try {
+                                    listState.animateScrollToItem(item.blockIndex)
+                                } finally {
+                                    isProgrammaticScroll = false
+                                }
                             }
                         }
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            OutlinedButton(
-                                onClick = { showTableSizeDialog = true },
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Icon(Icons.Rounded.TableChart, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Add Table", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                            OutlinedButton(
-                                onClick = { imagePicker.launch("image/*") },
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Icon(Icons.Rounded.Image, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Add Image", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                        }
-                        FilledTonalButton(
-                            onClick = { docPicker.launch(NOTE_DOCUMENT_MIME_TYPES) },
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Upload PDF / DOC", maxLines = 1)
-                        }
-                    }
-                }
+                    },
+                    onClose = { isNavPaneOpen = false },
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .widthIn(min = 220.dp, max = 280.dp)
+                        .fillMaxWidth(0.72f)
+                )
             }
         }
+    }
+
+    if (showUnsavedChangesDialog) {
+        AlertDialog(
+            onDismissRequest = { showUnsavedChangesDialog = false },
+            title = { Text("Unsaved Changes") },
+            text = { Text("You have unsaved edits in '${titleDraft.ifBlank { note.title }}'. What would you like to do?") },
+            confirmButton = {
+                Button(
+                    enabled = !isSaving,
+                    onClick = {
+                        scope.launch {
+                            val saved = saveCurrentNote(exitToReadOnly = true)
+                            if (saved) {
+                                showUnsavedChangesDialog = false
+                                onBackToList()
+                            }
+                        }
+                    }
+                ) {
+                    Text(if (isSaving) "Saving..." else "Save")
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(
+                        onClick = { showUnsavedChangesDialog = false }
+                    ) {
+                        Text("Cancel")
+                    }
+                    TextButton(
+                        onClick = { discardUnsavedAndExit() }
+                    ) {
+                        Text("Discard", color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            }
+        )
     }
 
     if (showTableSizeDialog) {

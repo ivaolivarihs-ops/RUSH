@@ -35,7 +35,9 @@ data class ApkjPayload(
     val settings: List<AppSettingsEntity> = emptyList(),
     val diagnosticAssessments: List<DiagnosticAssessmentEntity> = emptyList(),
     val diagnosticQuestionResults: List<DiagnosticQuestionResultEntity> = emptyList(),
-    val deckNotes: List<DeckNoteEntity> = emptyList()
+    val deckNotes: List<DeckNoteEntity> = emptyList(),
+    val cramSessions: List<CramSessionEntity> = emptyList(),
+    val cramQuestionStates: List<CramQuestionStateEntity> = emptyList()
 )
 
 data class ApkjInspectResult(

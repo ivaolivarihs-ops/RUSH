@@ -167,7 +167,12 @@ class ApkjBackupManager(
             settings = emptyList(),
             diagnosticAssessments = emptyList(),
             diagnosticQuestionResults = emptyList(),
-            deckNotes = fullPayload.deckNotes.filter { it.deckId in deckIdSet }
+            deckNotes = fullPayload.deckNotes.filter { it.deckId in deckIdSet },
+            cramSessions = fullPayload.cramSessions.filter { it.deckId in deckIdSet },
+            cramQuestionStates = run {
+                val sessionIds = fullPayload.cramSessions.filter { it.deckId in deckIdSet }.map { it.id }.toSet()
+                fullPayload.cramQuestionStates.filter { it.sessionId in sessionIds }
+            }
         )
     }
 
