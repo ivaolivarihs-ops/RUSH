@@ -5,6 +5,7 @@ import com.rush.flashcards.data.local.entity.NoteBlockType
 import com.rush.flashcards.domain.NoteOutlineManager
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Test
 
@@ -142,5 +143,211 @@ class NoteOutlineManagerTest {
                 visibleBlockIndices = listOf(4)
             )
         )
+    }
+
+    @Test
+    fun `applyBlockStyleToSelection converts highlighted text into heading and splits surrounding prose`() {
+        val initial = listOf(
+            NoteBlock(
+                id = "p1",
+                type = NoteBlockType.PARAGRAPH,
+                text = "Intro line\nKey Topic\nFollow-up body"
+            )
+        )
+        val start = initial[0].text.indexOf("Key Topic")
+        val end = start + "Key Topic".length
+
+        val result = NoteOutlineManager.applyBlockStyleToSelection(
+            blocks = initial,
+            targetBlockId = "p1",
+            selectionStart = start,
+            selectionEnd = end,
+            targetType = NoteBlockType.HEADING,
+            headingLevel = 2
+        )
+
+        assertEquals(3, result.blocks.size)
+        assertEquals(NoteBlockType.PARAGRAPH, result.blocks[0].type)
+        assertEquals("Intro line", result.blocks[0].text)
+        assertEquals(NoteBlockType.HEADING, result.blocks[1].type)
+        assertEquals(2, result.blocks[1].headingLevel)
+        assertEquals("Key Topic", result.blocks[1].text)
+        assertEquals(result.blocks[1].id, result.focusedBlockId)
+        assertEquals(NoteBlockType.PARAGRAPH, result.blocks[2].type)
+        assertEquals("Follow-up body", result.blocks[2].text)
+
+        // Converting the heading back to paragraph with collapsed cursor updates in place
+        val reverted = NoteOutlineManager.applyBlockStyleToSelection(
+            blocks = result.blocks,
+            targetBlockId = result.focusedBlockId,
+            selectionStart = 0,
+            selectionEnd = 0,
+            targetType = NoteBlockType.PARAGRAPH
+        )
+        assertEquals(3, reverted.blocks.size)
+        assertEquals(NoteBlockType.PARAGRAPH, reverted.blocks[1].type)
+    }
+
+    @Test
+    fun `table clipboard serialize and parse preserve rows, multi-line cells, and inline formatting`() {
+        val rows = listOf(
+            listOf("**Drug**", "__Mechanism__", "*Adverse Effect*"),
+            listOf("Lisinopril", "ACE inhibitor\nReduces Ang II", "Dry cough")
+        )
+
+        val tsv = NoteOutlineManager.serializeTableToClipboard(rows)
+        val parsedTsv = NoteOutlineManager.parseTableFromClipboard(tsv)
+        assertNotNull(parsedTsv)
+        assertEquals(rows, parsedTsv)
+
+        val markdownTable = """
+            | **Enzyme** | Role |
+            | --- | --- |
+            | *Hexokinase* | Phosphorylates glucose |
+        """.trimIndent()
+        val parsedMd = NoteOutlineManager.parseTableFromClipboard(markdownTable)
+        assertNotNull(parsedMd)
+        assertEquals(2, parsedMd!!.size)
+        assertEquals(listOf("**Enzyme**", "Role"), parsedMd[0])
+        assertEquals(listOf("*Hexokinase*", "Phosphorylates glucose"), parsedMd[1])
+
+        // Regular prose must never be misparsed as a table
+        assertNull(NoteOutlineManager.parseTableFromClipboard("Just a normal study note paragraph."))
+    }
+
+    @Test
+    fun `serializeDocumentToClipboard and serializeDocumentToHtml include headings, lists, tables, images, and documents`() {
+        val doc = com.rush.flashcards.data.local.entity.NoteRichDocument(
+            blocks = listOf(
+                NoteBlock(id = "h1", type = NoteBlockType.HEADING, headingLevel = 1, text = "Cardiology Review"),
+                NoteBlock(id = "p1", type = NoteBlockType.PARAGRAPH, text = "**Key Concept:** Preload increases stroke volume."),
+                NoteBlock(id = "b1", type = NoteBlockType.BULLET_LIST, text = "Frank-Starling law"),
+                NoteBlock(id = "n1", type = NoteBlockType.NUMBERED_LIST, text = "Diastolic filling"),
+                NoteBlock(
+                    id = "t1",
+                    type = NoteBlockType.TABLE,
+                    tableRows = listOf(listOf("Drug", "Effect"), listOf("Nitroglycerin", "Venodilation")),
+                    tableColumnWidthsDp = listOf(140f, 180f)
+                ),
+                NoteBlock(
+                    id = "img1",
+                    type = NoteBlockType.IMAGE,
+                    attachmentFileName = "ecg.webp",
+                    attachmentDisplayName = "Lead II ECG",
+                    text = "Normal sinus rhythm"
+                ),
+                NoteBlock(
+                    id = "doc1",
+                    type = NoteBlockType.DOCUMENT,
+                    attachmentFileName = "guidelines.pdf",
+                    attachmentDisplayName = "ACC Guidelines.pdf"
+                )
+            )
+        )
+
+        val plain = NoteOutlineManager.serializeDocumentToClipboard("Heart Failure Notes", doc)
+        org.junit.Assert.assertTrue(plain.contains("Heart Failure Notes"))
+        org.junit.Assert.assertTrue(plain.contains("# Cardiology Review"))
+        org.junit.Assert.assertTrue(plain.contains("Frank-Starling law"))
+        org.junit.Assert.assertTrue(plain.contains("1. Diastolic filling"))
+        org.junit.Assert.assertTrue(plain.contains("Drug\tEffect"))
+        org.junit.Assert.assertTrue(plain.contains("Nitroglycerin\tVenodilation"))
+        org.junit.Assert.assertTrue(plain.contains("Lead II ECG"))
+        org.junit.Assert.assertTrue(plain.contains("ACC Guidelines.pdf"))
+
+        val html = NoteOutlineManager.serializeDocumentToHtml("Heart Failure Notes", doc)
+        org.junit.Assert.assertTrue(html.contains("<h1>Cardiology Review</h1>"))
+        org.junit.Assert.assertTrue(html.contains("<strong>Key Concept:</strong>"))
+        org.junit.Assert.assertTrue(html.contains("<ul><li>Frank-Starling law</li></ul>"))
+        org.junit.Assert.assertTrue(html.contains("<ol><li>Diastolic filling</li></ol>"))
+        org.junit.Assert.assertTrue(html.contains("<table"))
+        org.junit.Assert.assertTrue(html.contains("Nitroglycerin"))
+        org.junit.Assert.assertTrue(html.contains("ACC Guidelines.pdf"))
+    }
+
+    @Test
+    fun `parsePastedTextIntoBlocks converts markdown headings, lists, tables, links, and inline formatting while preserving normal text`() {
+        val markdown = """
+            ## Renal Physiology
+
+            **Glomerular Filtration** depends on _hydrostatic pressure_ and *Starling forces*.
+
+            - **PCT:** Reabsorbs 65% of Na+
+            * *Loop of Henle:* Creates medullary gradient
+            - [x] Memorize nephron segments
+            1. Collecting duct responds to `ADH`
+            2) Aldosterone acts on principal cells
+
+            | Segment | Transporter |
+            | --- | --- |
+            | **PCT** | SGLT2 |
+            | TAL | NKCC2 |
+
+            See [KDIGO Guidelines](https://kdigo.org) for 2 * 3 = 6 and snake_case_ref.
+        """.trimIndent()
+
+        org.junit.Assert.assertTrue(NoteOutlineManager.containsMarkdownSyntax(markdown))
+        val blocks = NoteOutlineManager.parsePastedTextIntoBlocks(markdown)
+
+        assertEquals(9, blocks.size)
+        assertEquals(NoteBlockType.HEADING, blocks[0].type)
+        assertEquals(2, blocks[0].headingLevel)
+        assertEquals("Renal Physiology", blocks[0].text)
+
+        assertEquals(NoteBlockType.PARAGRAPH, blocks[1].type)
+        assertEquals("**Glomerular Filtration** depends on *hydrostatic pressure* and *Starling forces*.", blocks[1].text)
+
+        assertEquals(NoteBlockType.BULLET_LIST, blocks[2].type)
+        assertEquals("**PCT:** Reabsorbs 65% of Na+", blocks[2].text)
+
+        assertEquals(NoteBlockType.BULLET_LIST, blocks[3].type)
+        assertEquals("*Loop of Henle:* Creates medullary gradient", blocks[3].text)
+
+        assertEquals(NoteBlockType.BULLET_LIST, blocks[4].type)
+        assertEquals("☑ Memorize nephron segments", blocks[4].text)
+
+        assertEquals(NoteBlockType.NUMBERED_LIST, blocks[5].type)
+        assertEquals("Collecting duct responds to `ADH`", blocks[5].text)
+
+        assertEquals(NoteBlockType.NUMBERED_LIST, blocks[6].type)
+        assertEquals("Aldosterone acts on principal cells", blocks[6].text)
+
+        assertEquals(NoteBlockType.TABLE, blocks[7].type)
+        assertEquals(listOf("Segment", "Transporter"), blocks[7].tableRows[0])
+        assertEquals(listOf("**PCT**", "SGLT2"), blocks[7].tableRows[1])
+
+        assertEquals(NoteBlockType.PARAGRAPH, blocks[8].type)
+        assertEquals("See KDIGO Guidelines for 2 * 3 = 6 and snake_case_ref.", blocks[8].text)
+    }
+
+    @Test
+    fun `toggleInlineStyle wraps and unwraps markers cleanly and sanitizeMarkerBoundaryBackspace protects hidden symbols`() {
+        val wrapped = NoteOutlineManager.toggleInlineStyle("Hello world", 6, 11, "**")
+        assertEquals("Hello **world**", wrapped.text)
+        assertEquals(8, wrapped.selectionStart)
+        assertEquals(13, wrapped.selectionEnd)
+
+        val unwrapped = NoteOutlineManager.toggleInlineStyle(wrapped.text, wrapped.selectionStart, wrapped.selectionEnd, "**")
+        assertEquals("Hello world", unwrapped.text)
+        assertEquals(6, unwrapped.selectionStart)
+        assertEquals(11, unwrapped.selectionEnd)
+
+        // Deleting last '*' of "Hello **world**" should delete 'd' instead of leaving "Hello **world*"
+        val safeBackspace = NoteOutlineManager.sanitizeMarkerBoundaryBackspace(
+            oldText = "Hello **world**",
+            newText = "Hello **world*",
+            newCursorOffset = 14
+        )
+        assertNotNull(safeBackspace)
+        assertEquals("Hello **worl**", safeBackspace!!.text)
+
+        // Deleting the last remaining letter inside "**a**" removes the empty marker pair completely
+        val safeClear = NoteOutlineManager.sanitizeMarkerBoundaryBackspace(
+            oldText = "Hi **a**",
+            newText = "Hi **a*",
+            newCursorOffset = 7
+        )
+        assertNotNull(safeClear)
+        assertEquals("Hi ", safeClear!!.text)
     }
 }

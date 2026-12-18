@@ -64,7 +64,8 @@ data class ApkgDuplicatePreview(
     val hasCategorizationMetadata: Boolean = false,
     val categorizedDeckCount: Int = 0,
     val categorizedCardCount: Int = 0,
-    val noteCount: Int = 0
+    val noteCount: Int = 0,
+    val noteAttachmentCount: Int = 0
 )
 
 data class ApkgDuplicateCard(
@@ -84,7 +85,9 @@ data class ApkgImportSummary(
     val progressNote: String? = null,
     val cardsUpdated: Int = 0,
     val categoriesRestored: Int = 0,
-    val notesImported: Int = 0
+    val notesImported: Int = 0,
+    val noteAttachmentsRestored: Int = 0,
+    val missingNoteAttachments: Int = 0
 )
 
 class RushRepository(
@@ -652,7 +655,7 @@ class RushRepository(
             noteAttachmentStorage = null
         )
         val importedDecks = packageResult.decks
-        if (importedDecks.isEmpty()) return ApkgDuplicatePreview(0, 0, 0)
+        if (importedDecks.isEmpty() && packageResult.notes.isEmpty()) return ApkgDuplicatePreview(0, 0, 0)
 
         var totalCards = 0
         val duplicateRows = mutableListOf<ApkgDuplicateCard>()
@@ -678,6 +681,10 @@ class RushRepository(
                 duplicateIndex.add(c.front, c.back)
             }
         }
+        val attachmentRefs = packageResult.notes
+            .flatMap { NoteRichCodec.extractAttachmentFileNames(NoteRichCodec.decode(it.contentJson)) }
+            .distinct()
+            .size
         return ApkgDuplicatePreview(
             totalCards = totalCards,
             duplicateCount = duplicateRows.size,
@@ -686,7 +693,8 @@ class RushRepository(
             hasCategorizationMetadata = packageResult.categoryMetadata.hasCategorization,
             categorizedDeckCount = packageResult.categoryMetadata.deckCategories.size,
             categorizedCardCount = packageResult.categoryMetadata.cardCategories.size,
-            noteCount = packageResult.notes.size
+            noteCount = packageResult.notes.size,
+            noteAttachmentCount = attachmentRefs
         )
     }
 
@@ -707,7 +715,7 @@ class RushRepository(
             noteAttachmentStorage = noteAttachmentStorage
         )
         val importedDecks = packageResult.decks
-        if (importedDecks.isEmpty()) {
+        if (importedDecks.isEmpty() && packageResult.notes.isEmpty()) {
             return ApkgImportSummary(0, 0, 0, 0, null, 0, 0, 0)
         }
 
@@ -1059,71 +1067,152 @@ class RushRepository(
 
             if (packageResult.notes.isNotEmpty()) {
                 val existingHashesByDeck = mutableMapOf<String, MutableSet<String>>()
+                val existingNotesByIdByDeck = mutableMapOf<String, MutableMap<String, DeckNoteEntity>>()
                 val existingCountByDeck = mutableMapOf<String, Int>()
-                val notesToInsert = mutableListOf<DeckNoteEntity>()
+                val notesToUpsert = mutableListOf<DeckNoteEntity>()
 
                 val existingPathLookup = existingDecks.associateBy { existingDeck ->
                     DeckOrganizer.buildBreadcrumbs(existingDeck.id, existingDecks)
                         .joinToString("::") { it.title.trim() }
                         .lowercase()
-                }
-                packageResult.notes.forEach { impNote ->
-                    val normalizedNotePath = impNote.deckPath.trim().lowercase()
-                    val leafTitle = impNote.deckPath.substringAfterLast("::").trim()
-                    val targetDeck = createdByPath[impNote.deckPath]
-                        ?: createdByPathLower[normalizedNotePath]
-                        ?: existingPathLookup[normalizedNotePath]
+                }.toMutableMap()
+
+                suspend fun ensureNoteTargetDeck(deckPath: String): DeckEntity? {
+                    val cleanPath = deckPath.trim()
+                    if (cleanPath.isBlank()) return null
+                    val normalized = cleanPath.lowercase()
+                    val leafTitle = cleanPath.substringAfterLast("::").trim()
+                    val direct = createdByPath[cleanPath]
+                        ?: createdByPathLower[normalized]
+                        ?: existingPathLookup[normalized]
                         ?: existingDecks.firstOrNull { it.title.equals(leafTitle, ignoreCase = true) }
-                        ?: return@forEach
+                    if (direct != null) return direct
+
+                    val segments = cleanPath.split("::").map { it.trim() }.filter { it.isNotBlank() }
+                    if (segments.isEmpty()) return null
+                    var parentId: String? = null
+                    var leaf: DeckEntity? = null
+                    val resolvedCategoryId = resolveOrCreateCategoryId(
+                        packageResult.categoryMetadata.deckCategories[cleanPath]
+                    )
+                    segments.forEachIndexed { segIdx, segTitle ->
+                        val pathKey = segments.take(segIdx + 1).joinToString("::")
+                        val isLeaf = segIdx == segments.lastIndex
+                        val existing = createdByPath[pathKey]
+                            ?: existingDecks.firstOrNull {
+                                it.parentDeckId == parentId && it.title.equals(segTitle, ignoreCase = true)
+                            }
+                        if (existing != null) {
+                            createdByPath[pathKey] = existing
+                            createdByPathLower[pathKey.lowercase()] = existing
+                            parentId = existing.id
+                            if (isLeaf) leaf = existing
+                        } else {
+                            val created = DeckEntity(
+                                id = UUID.randomUUID().toString(),
+                                title = segTitle,
+                                description = if (isLeaf) "Imported from Anki (.apkg)" else "Imported Anki Deck",
+                                categoryId = if (includeCategorization && isLeaf) resolvedCategoryId else null,
+                                parentDeckId = parentId,
+                                isMainDeck = !isLeaf,
+                                sourceType = DeckSourceType.LOCAL,
+                                createdAt = now,
+                                updatedAt = now
+                            )
+                            deckDao.upsert(created)
+                            existingDecks.add(created)
+                            createdByPath[pathKey] = created
+                            createdByPathLower[pathKey.lowercase()] = created
+                            existingPathLookup[pathKey.lowercase()] = created
+                            totalDecks++
+                            parentId = created.id
+                            if (isLeaf) leaf = created
+                        }
+                    }
+                    if (firstDeckId == null && leaf != null) {
+                        firstDeckId = leaf?.id
+                        firstDeckTitle = leaf?.title ?: firstDeckTitle
+                    }
+                    return leaf
+                }
+
+                packageResult.notes.forEach { impNote ->
+                    val targetDeck = ensureNoteTargetDeck(impNote.deckPath) ?: return@forEach
 
                     val hashSet = existingHashesByDeck.getOrPut(targetDeck.id) {
                         val currentNotes = noteDao.getByDeckOnce(targetDeck.id)
                         existingCountByDeck[targetDeck.id] = currentNotes.size
+                        existingNotesByIdByDeck[targetDeck.id] = currentNotes.associateBy { it.id }.toMutableMap()
                         currentNotes.map { n ->
                             n.contentHash.ifBlank { NoteRichCodec.computeContentHash(n.title, NoteRichCodec.decode(n.contentJson)) }
                         }.toMutableSet()
                     }
+                    val byIdMap = existingNotesByIdByDeck.getOrPut(targetDeck.id) { mutableMapOf() }
 
                     val doc = NoteRichCodec.decode(impNote.contentJson)
                     val cleanTitle = impNote.title.trim().ifBlank { "Untitled Note" }
                     val computedHash = impNote.contentHash.ifBlank { NoteRichCodec.computeContentHash(cleanTitle, doc) }
-                    if (hashSet.add(computedHash)) {
-                        val nextOrder = existingCountByDeck[targetDeck.id] ?: 0
-                        existingCountByDeck[targetDeck.id] = nextOrder + 1
-                        notesToInsert.add(
-                            DeckNoteEntity(
-                                id = UUID.randomUUID().toString(),
-                                deckId = targetDeck.id,
+                    val existingSameId = impNote.id.takeIf { it.isNotBlank() }?.let { byIdMap[it] }
+
+                    if (existingSameId != null) {
+                        val incomingUpdatedAt = impNote.updatedAt.takeIf { it > 0L } ?: now
+                        if (incomingUpdatedAt > existingSameId.updatedAt && existingSameId.contentHash != computedHash) {
+                            val updatedNote = existingSameId.copy(
                                 title = cleanTitle,
                                 contentJson = NoteRichCodec.encode(doc),
                                 plainTextPreview = NoteRichCodec.buildPlainTextPreview(doc),
                                 contentHash = computedHash,
-                                sortOrder = nextOrder,
-                                createdAt = impNote.createdAt.takeIf { it > 0L } ?: now,
-                                updatedAt = impNote.updatedAt.takeIf { it > 0L } ?: now
+                                updatedAt = incomingUpdatedAt
                             )
+                            notesToUpsert.add(updatedNote)
+                            byIdMap[updatedNote.id] = updatedNote
+                            hashSet.add(computedHash)
+                            notesImported++
+                        }
+                    } else if (hashSet.add(computedHash)) {
+                        val nextOrder = existingCountByDeck[targetDeck.id] ?: 0
+                        existingCountByDeck[targetDeck.id] = nextOrder + 1
+                        val newNote = DeckNoteEntity(
+                            id = impNote.id.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString(),
+                            deckId = targetDeck.id,
+                            title = cleanTitle,
+                            contentJson = NoteRichCodec.encode(doc),
+                            plainTextPreview = NoteRichCodec.buildPlainTextPreview(doc),
+                            contentHash = computedHash,
+                            sortOrder = nextOrder,
+                            createdAt = impNote.createdAt.takeIf { it > 0L } ?: now,
+                            updatedAt = impNote.updatedAt.takeIf { it > 0L } ?: now
                         )
+                        notesToUpsert.add(newNote)
+                        byIdMap[newNote.id] = newNote
                         notesImported++
                     }
                 }
-                if (notesToInsert.isNotEmpty()) {
-                    notesToInsert.chunked(200).forEach { noteDao.upsertAll(it) }
+                if (notesToUpsert.isNotEmpty()) {
+                    notesToUpsert.chunked(200).forEach { noteDao.upsertAll(it) }
                 }
             }
         }
         val modeLabel = if (includeProgress) "with progress" else "without progress"
+        val notesDetail = if (notesImported > 0) " • $notesImported note(s)" else ""
         logActivity(
             type = ActivityType.APKG_IMPORTED,
             itemName = firstDeckTitle,
             deckId = firstDeckId,
-            details = "APKG import • $totalCards cards imported • $duplicatesSkipped duplicates skipped • $cardsUpdated updated ($modeLabel)"
+            details = "APKG import • $totalCards cards imported$notesDetail • $duplicatesSkipped duplicates skipped • $cardsUpdated updated ($modeLabel)"
         )
         notifyMutated()
-        val note = if (includeProgress && reviewsImported == 0 && (totalCards > 0 || cardsUpdated > 0)) {
-            "Anki scheduling intervals were mapped to FSRS; no revlog entries were present in this .apkg."
-        } else if (includeProgress) {
-            "Anki SM-2 ease & intervals were converted to FSRS scheduling."
-        } else null
+        val note = buildString {
+            if (includeProgress && reviewsImported == 0 && (totalCards > 0 || cardsUpdated > 0)) {
+                append("Anki scheduling intervals were mapped to FSRS; no revlog entries were present in this .apkg.")
+            } else if (includeProgress && (totalCards > 0 || cardsUpdated > 0)) {
+                append("Anki SM-2 ease & intervals were converted to FSRS scheduling.")
+            }
+            if (packageResult.missingAttachmentCount > 0) {
+                if (isNotEmpty()) append(" ")
+                append("${packageResult.missingAttachmentCount} note attachment(s) could not be restored (missing or corrupted).")
+            }
+        }.takeIf { it.isNotBlank() }
         return ApkgImportSummary(
             decksAdded = totalDecks,
             cardsAdded = totalCards,
@@ -1132,7 +1221,9 @@ class RushRepository(
             progressNote = note,
             cardsUpdated = cardsUpdated,
             categoriesRestored = categoriesRestored,
-            notesImported = notesImported
+            notesImported = notesImported,
+            noteAttachmentsRestored = packageResult.restoredAttachmentCount,
+            missingNoteAttachments = packageResult.missingAttachmentCount
         )
     }
 
@@ -1984,13 +2075,21 @@ class RushRepository(
                 apkgIconBytes = apkgIconBytesProvider?.invoke()
             )
             val modeText = if (includeProgress) "with progress" else "without progress"
+            val notesSummaryText = buildString {
+                if (summary.noteCount > 0) {
+                    append(", ${summary.noteCount} note(s)")
+                    if (summary.noteAttachmentCount > 0) {
+                        append(" (${summary.noteAttachmentCount} attachment(s))")
+                    }
+                }
+            }
             logActivity(
                 type = ActivityType.APKG_EXPORTED,
                 itemName = targetDecks.firstOrNull()?.title ?: "Collection",
                 deckId = targetDecks.firstOrNull()?.id,
-                details = "${summary.cardCount} card(s) ($modeText)"
+                details = "${summary.cardCount} card(s)$notesSummaryText ($modeText)"
             )
-            return "Exported ${summary.deckCount} deck(s), ${summary.cardCount} card(s) ($modeText) to .apkg"
+            return "Exported ${summary.deckCount} deck(s), ${summary.cardCount} card(s)$notesSummaryText ($modeText) to .apkg"
         }
 
         val count = deckExporter.exportTextFormat(format, targetDecks, cardsByDeck, outputStream)
@@ -2125,11 +2224,12 @@ class RushRepository(
         val latestDeck = deckDao.getLatestUpdatedAt() ?: 0L
         val latestCard = cardDao.getLatestUpdatedAt() ?: 0L
         val latestReview = historyDao.getLatestReviewedAt() ?: 0L
+        val latestNote = noteDao.getAllOnce().maxOfOrNull { it.updatedAt } ?: 0L
         return LocalDataSummary(
             deckCount = decks.size,
             cardCount = cards.size,
             reviewCount = history.size,
-            latestActivityAt = maxOf(latestDeck, latestCard, latestReview)
+            latestActivityAt = maxOf(latestDeck, latestCard, latestReview, latestNote)
         )
     }
 
@@ -2149,7 +2249,12 @@ class RushRepository(
         val activityLogs = activityLogDao.getAllOnce()
         val diagnosticAssessments = diagnosticDao.getAllAssessmentsOnce()
         val diagnosticQuestionResults = diagnosticDao.getAllQuestionResultsOnce()
-        val deckNotes = noteDao.getAllOnce()
+        val deckNotes = noteDao.getAllOnce().map { apkgManager.sanitizeNoteEntityForPortableExport(it) }
+        val activeDeckNotes = deckNotes.filter { it.deletedAt == null }
+        val noteAttachmentCount = activeDeckNotes
+            .flatMap { NoteRichCodec.extractAttachmentFileNames(NoteRichCodec.decode(it.contentJson)) }
+            .distinct()
+            .size
         val cramSessions = cramSessionDao.getAllSessionsOnce()
         val cramQuestionStates = cramSessionDao.getAllQuestionStatesOnce()
 
@@ -2175,7 +2280,9 @@ class RushRepository(
             historyCount = reviewHistory.size,
             payloadSha256 = payloadSha,
             apkgSha256 = "",
-            payload = payload
+            payload = payload,
+            noteCount = activeDeckNotes.size,
+            noteAttachmentCount = noteAttachmentCount
         )
         val embeddedJson = RushSyncMetadata.encode(embeddedMeta)
 
@@ -2266,12 +2373,17 @@ class RushRepository(
     ): ApkjRestoreSummary {
         val dir = cacheDir ?: error("Cache directory unavailable")
         if (rushMetadata != null) {
-            imageStorage?.let { storage ->
+            if (imageStorage != null || noteAttachmentStorage != null) {
                 java.io.BufferedInputStream(java.io.FileInputStream(apkgFile), 65_536).use {
-                    apkgManager.extractNamedMediaToStorage(it, storage, dir, noteAttachmentStorage)
+                    apkgManager.extractNamedMediaToStorage(it, imageStorage, dir, noteAttachmentStorage)
                 }
             }
-            return restoreFromRushSyncPayload(rushMetadata.payload, replaceExisting = replaceExisting)
+            val sanitizedPayload = rushMetadata.payload.copy(
+                deckNotes = rushMetadata.payload.deckNotes.map {
+                    apkgManager.sanitizeNoteEntityForPortableExport(it)
+                }
+            )
+            return restoreFromRushSyncPayload(sanitizedPayload, replaceExisting = replaceExisting)
         } else {
             val summary = java.io.BufferedInputStream(java.io.FileInputStream(apkgFile), 65_536).use {
                 importApkg(it, includeProgress = true)
@@ -3269,7 +3381,7 @@ class RushRepository(
         val now = System.currentTimeMillis()
         val existingCount = noteDao.getByDeckOnce(deckId).size
         val cleanTitle = title.trim().ifBlank { "Untitled Note" }
-        val normalizedDoc = if (document.blocks.isEmpty()) NoteRichCodec.emptyDocument() else document
+        val normalizedDoc = NoteRichCodec.sanitizeDocument(document)
         val entity = DeckNoteEntity(
             id = UUID.randomUUID().toString(),
             deckId = deckId,
@@ -3293,7 +3405,7 @@ class RushRepository(
     ): DeckNoteEntity? = withContext(Dispatchers.IO) {
         val existing = noteDao.getById(noteId) ?: return@withContext null
         val cleanTitle = title.trim().ifBlank { "Untitled Note" }
-        val normalizedDoc = if (document.blocks.isEmpty()) NoteRichCodec.emptyDocument() else document
+        val normalizedDoc = NoteRichCodec.sanitizeDocument(document)
         val updated = existing.copy(
             title = cleanTitle,
             contentJson = NoteRichCodec.encode(normalizedDoc),
@@ -3421,8 +3533,9 @@ class RushRepository(
     private suspend fun mergeNotesInTransaction(incomingNotes: List<DeckNoteEntity>): Int {
         if (incomingNotes.isEmpty()) return 0
         val validDeckIds = deckDao.getAllOnce().map { it.id }.toSet()
-        val existingByDeck = noteDao.getAllOnce().groupBy { it.deckId }
-        val existingIds = noteDao.getAllIncludingDeletedOnce().map { it.id }.toSet()
+        val existingActive = noteDao.getAllOnce()
+        val existingByDeck = existingActive.groupBy { it.deckId }
+        val existingById = noteDao.getAllIncludingDeletedOnce().associateBy { it.id }
         val hashSetsByDeck = existingByDeck.mapValues { (_, list) ->
             list.map { n ->
                 n.contentHash.ifBlank { NoteRichCodec.computeContentHash(n.title, NoteRichCodec.decode(n.contentJson)) }
@@ -3430,23 +3543,38 @@ class RushRepository(
         }.toMutableMap()
 
         val toInsert = mutableListOf<DeckNoteEntity>()
-        incomingNotes.forEach { incoming ->
-            if (incoming.deletedAt != null || incoming.deckId !in validDeckIds) return@forEach
+        val toUpdate = mutableListOf<DeckNoteEntity>()
+        incomingNotes.forEach { rawIncoming ->
+            if (rawIncoming.deletedAt != null || rawIncoming.deckId !in validDeckIds) return@forEach
+            val incoming = apkgManager.sanitizeNoteEntityForPortableExport(rawIncoming)
             val doc = NoteRichCodec.decode(incoming.contentJson)
             val hash = incoming.contentHash.ifBlank { NoteRichCodec.computeContentHash(incoming.title, doc) }
-            val deckHashes = hashSetsByDeck.getOrPut(incoming.deckId) { mutableSetOf() }
-            if (incoming.id in existingIds || !deckHashes.add(hash)) return@forEach
-            toInsert.add(
-                incoming.copy(
-                    plainTextPreview = incoming.plainTextPreview.ifBlank { NoteRichCodec.buildPlainTextPreview(doc) },
-                    contentHash = hash
-                )
+            val normalized = incoming.copy(
+                plainTextPreview = incoming.plainTextPreview.ifBlank { NoteRichCodec.buildPlainTextPreview(doc) },
+                contentHash = hash
             )
+            val deckHashes = hashSetsByDeck.getOrPut(incoming.deckId) { mutableSetOf() }
+            val existingSameId = existingById[incoming.id]
+            if (existingSameId != null) {
+                if (existingSameId.deletedAt == null &&
+                    incoming.updatedAt > existingSameId.updatedAt &&
+                    existingSameId.contentHash != hash
+                ) {
+                    toUpdate.add(normalized)
+                    deckHashes.add(hash)
+                }
+                return@forEach
+            }
+            if (!deckHashes.add(hash)) return@forEach
+            toInsert.add(normalized)
         }
         if (toInsert.isNotEmpty()) {
             toInsert.chunked(200).forEach { noteDao.insertIgnore(it) }
         }
-        return toInsert.size
+        if (toUpdate.isNotEmpty()) {
+            toUpdate.chunked(200).forEach { noteDao.upsertAll(it) }
+        }
+        return toInsert.size + toUpdate.size
     }
 }
 

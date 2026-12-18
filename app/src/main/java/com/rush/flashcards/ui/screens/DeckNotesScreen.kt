@@ -1,5 +1,6 @@
 package com.rush.flashcards.ui.screens
 
+import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.ImageDecoder
@@ -9,11 +10,11 @@ import android.provider.MediaStore
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -21,8 +22,11 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.FormatListBulleted
@@ -31,9 +35,17 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalTextToolbar
+import androidx.compose.ui.platform.TextToolbar
+import androidx.compose.ui.platform.TextToolbarStatus
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
@@ -53,6 +65,7 @@ import com.rush.flashcards.ui.components.NoteDocumentAttachmentCard
 import com.rush.flashcards.ui.components.NoteImageBlockCard
 import com.rush.flashcards.ui.components.NoteTableBlockCard
 import com.rush.flashcards.ui.components.RichNoteFormattingToolbar
+import com.rush.flashcards.ui.components.RichNoteVisualTransformation
 import com.rush.flashcards.ui.components.RushGlassSubSurface
 import com.rush.flashcards.ui.components.RushModernCard
 import kotlinx.coroutines.Dispatchers
@@ -61,6 +74,63 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.DateFormat
 import java.util.Date
+import java.util.UUID
+
+/**
+ * In-memory companion cache for copied RUSH note tables so pasting back into any note
+ * preserves resized column widths alongside the TSV system clipboard payload.
+ */
+private object NoteTableClipboardCache {
+    var lastTsv: String? = null
+    var lastColumnWidthsDp: List<Float> = emptyList()
+}
+
+/**
+ * In-memory companion cache for full-document Select All copy so pasting back into any RUSH note
+ * losslessly preserves headings, paragraphs, lists, tables (with column widths), images, and attachments.
+ */
+private object NoteDocumentClipboardCache {
+    var lastPlainText: String? = null
+    var lastBlocks: List<NoteBlock> = emptyList()
+}
+
+/**
+ * Intercepts the Android system text-selection toolbar's "Select All" action so long-pressing
+ * any text block and choosing Select All selects the entire Deck Notes document (headers,
+ * paragraphs, lists, tables, images, and attached documents) rather than only the local block.
+ */
+private class DocumentSelectAllTextToolbar(
+    private val delegate: TextToolbar,
+    private val onSelectAllDocument: () -> Unit
+) : TextToolbar {
+    override val status: TextToolbarStatus
+        get() = runCatching { delegate.status }.getOrDefault(TextToolbarStatus.Hidden)
+
+    override fun showMenu(
+        rect: Rect,
+        onCopyRequested: (() -> Unit)?,
+        onPasteRequested: (() -> Unit)?,
+        onCutRequested: (() -> Unit)?,
+        onSelectAllRequested: (() -> Unit)?
+    ) {
+        runCatching {
+            delegate.showMenu(
+                rect = rect,
+                onCopyRequested = onCopyRequested,
+                onPasteRequested = onPasteRequested,
+                onCutRequested = onCutRequested,
+                onSelectAllRequested = {
+                    runCatching { delegate.hide() }
+                    onSelectAllDocument()
+                }
+            )
+        }
+    }
+
+    override fun hide() {
+        runCatching { delegate.hide() }
+    }
+}
 
 @Composable
 fun DeckNotesScreen(
@@ -79,18 +149,32 @@ fun DeckNotesScreen(
     onOpenDocumentExternally: (fileName: String, mimeType: String) -> Unit
 ) {
     var selectedNoteId by remember { mutableStateOf<String?>(null) }
+    var pendingCreatedNote by remember { mutableStateOf<DeckNoteEntity?>(null) }
     var showCreateNoteDialog by remember { mutableStateOf(false) }
     var renamingNoteTarget by remember { mutableStateOf<DeckNoteEntity?>(null) }
     var deletingNoteTarget by remember { mutableStateOf<DeckNoteEntity?>(null) }
     var isImportingDoc by remember { mutableStateOf(false) }
 
-    val selectedNote = remember(notes, selectedNoteId) {
+    val selectedNote = remember(notes, selectedNoteId, pendingCreatedNote) {
         notes.firstOrNull { it.id == selectedNoteId }
+            ?: pendingCreatedNote?.takeIf { it.id == selectedNoteId }
     }
 
-    LaunchedEffect(notes, selectedNoteId) {
+    LaunchedEffect(notes, selectedNoteId, pendingCreatedNote) {
+        val pendingId = pendingCreatedNote?.id
+        if (pendingId != null && notes.any { it.id == pendingId }) {
+            pendingCreatedNote = null
+        }
         if (selectedNoteId != null && selectedNote == null) {
             selectedNoteId = null
+        }
+    }
+
+    // Safety guard so failed document imports never leave the Upload Document button stuck
+    LaunchedEffect(isImportingDoc) {
+        if (isImportingDoc) {
+            kotlinx.coroutines.delay(15_000)
+            isImportingDoc = false
         }
     }
 
@@ -101,6 +185,7 @@ fun DeckNotesScreen(
             isImportingDoc = true
             onImportDocumentAsNewNote(uri) { created ->
                 isImportingDoc = false
+                pendingCreatedNote = created
                 selectedNoteId = created.id
             }
         }
@@ -110,10 +195,14 @@ fun DeckNotesScreen(
         NoteEditorView(
             note = selectedNote,
             noteFileProvider = noteFileProvider,
-            onBackToList = { selectedNoteId = null },
+            onBackToList = {
+                pendingCreatedNote = null
+                selectedNoteId = null
+            },
             onSaveNote = onSaveNote,
             onDeleteNote = {
                 onDeleteNote(selectedNote.id)
+                pendingCreatedNote = null
                 selectedNoteId = null
             },
             onAddImageFromUri = onAddImageFromUri,
@@ -184,7 +273,7 @@ fun DeckNotesScreen(
                         ) {
                             Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text(if (isImportingDoc) "Uploading..." else "Upload PDF / DOC", maxLines = 1)
+                            Text(if (isImportingDoc) "Uploading..." else "Upload Document", maxLines = 1)
                         }
                     }
                 }
@@ -253,16 +342,46 @@ fun DeckNotesScreen(
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f)
                                     )
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        IconButton(onClick = { renamingNoteTarget = note }, modifier = Modifier.size(32.dp)) {
-                                            Icon(Icons.Rounded.Edit, contentDescription = "Rename note", modifier = Modifier.size(18.dp))
-                                        }
-                                        IconButton(onClick = { deletingNoteTarget = note }, modifier = Modifier.size(32.dp)) {
+                                    var showCardMenu by remember(note.id) { mutableStateOf(false) }
+                                    Box {
+                                        IconButton(
+                                            onClick = { showCardMenu = true },
+                                            modifier = Modifier.size(32.dp)
+                                        ) {
                                             Icon(
-                                                Icons.Rounded.DeleteOutline,
-                                                contentDescription = "Delete note",
-                                                tint = MaterialTheme.colorScheme.error,
+                                                Icons.Rounded.MoreVert,
+                                                contentDescription = "Note options",
                                                 modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                        DropdownMenu(
+                                            expanded = showCardMenu,
+                                            onDismissRequest = { showCardMenu = false }
+                                        ) {
+                                            DropdownMenuItem(
+                                                text = { Text("Rename") },
+                                                leadingIcon = {
+                                                    Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
+                                                },
+                                                onClick = {
+                                                    showCardMenu = false
+                                                    renamingNoteTarget = note
+                                                }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        Icons.Rounded.DeleteOutline,
+                                                        contentDescription = null,
+                                                        tint = MaterialTheme.colorScheme.error,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                },
+                                                onClick = {
+                                                    showCardMenu = false
+                                                    deletingNoteTarget = note
+                                                }
                                             )
                                         }
                                     }
@@ -317,6 +436,7 @@ fun DeckNotesScreen(
                         val finalTitle = titleDraft.trim().ifBlank { "Untitled Note" }
                         showCreateNoteDialog = false
                         onCreateBlankNote(finalTitle) { created ->
+                            pendingCreatedNote = created
                             selectedNoteId = created.id
                         }
                     }
@@ -392,41 +512,59 @@ private fun NoteEditorView(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    // Read-only by default; Edit enables explicit editing, Save returns to read-only.
+    // Read-only by default; Edit (from upper-right three-dot menu) enables editing, Save returns to read-only.
     var isEditing by remember(note.id) { mutableStateOf(false) }
     val isPreviewMode = !isEditing
 
-    // Navigation Pane is hidden by default on open.
+    // Navigation Pane is hidden by default and controlled strictly separately from the three-dot menu.
     var isNavPaneOpen by remember(note.id) { mutableStateOf(false) }
+    var showOverflowMenu by remember(note.id) { mutableStateOf(false) }
 
+    val initialDecodedDoc = remember(note.id) { NoteRichCodec.decode(note.contentJson) }
+    var lastSyncedTitle by remember(note.id) { mutableStateOf(note.title) }
+    var lastSyncedJson by remember(note.id) { mutableStateOf(note.contentJson) }
     var savedTitleBaseline by remember(note.id) { mutableStateOf(note.title) }
-    var savedDocBaseline by remember(note.id) { mutableStateOf(NoteRichCodec.decode(note.contentJson)) }
+    var savedDocBaseline by remember(note.id) { mutableStateOf(initialDecodedDoc) }
     var titleDraft by remember(note.id) { mutableStateOf(note.title) }
-    var docDraft by remember(note.id) { mutableStateOf(NoteRichCodec.decode(note.contentJson)) }
+    var docDraft by remember(note.id) { mutableStateOf(initialDecodedDoc) }
 
-    // Keep baseline synced with external updates only when not actively editing.
+    // Keep baseline synced with external updates only when not actively editing and payload actually changed.
     LaunchedEffect(note.id, note.title, note.contentJson) {
-        if (!isEditing) {
+        if (!isEditing && (note.title != lastSyncedTitle || note.contentJson != lastSyncedJson)) {
             val decoded = NoteRichCodec.decode(note.contentJson)
             titleDraft = note.title
             docDraft = decoded
             savedTitleBaseline = note.title
             savedDocBaseline = decoded
+            lastSyncedTitle = note.title
+            lastSyncedJson = note.contentJson
         }
     }
 
     var activeBlockId by remember(note.id) { mutableStateOf(docDraft.blocks.firstOrNull()?.id) }
     var textSelections by remember(note.id) { mutableStateOf<Map<String, TextRange>>(emptyMap()) }
+    var selectionSyncVersion by remember(note.id) { mutableIntStateOf(0) }
+    var isFullDocumentSelected by remember(note.id) { mutableStateOf(false) }
+    var fullDocCopiedFeedback by remember(note.id) { mutableStateOf(false) }
     var isSaving by remember(note.id) { mutableStateOf(false) }
     var showDeleteConfirm by remember(note.id) { mutableStateOf(false) }
     var showUnsavedChangesDialog by remember(note.id) { mutableStateOf(false) }
     var showTableSizeDialog by remember(note.id) { mutableStateOf(false) }
+
+    LaunchedEffect(fullDocCopiedFeedback) {
+        if (fullDocCopiedFeedback) {
+            kotlinx.coroutines.delay(1500)
+            fullDocCopiedFeedback = false
+        }
+    }
 
     val hasUnsavedChanges = remember(isEditing, titleDraft, docDraft, savedTitleBaseline, savedDocBaseline) {
         isEditing && (titleDraft != savedTitleBaseline || docDraft != savedDocBaseline)
     }
 
     val listState = rememberLazyListState()
+    val previewScrollState = rememberScrollState()
+    val previewBlockOffsetsPx = remember(note.id) { mutableStateMapOf<Int, Int>() }
     val outlineItems = remember(docDraft.blocks) {
         NoteOutlineManager.extractOutline(docDraft.blocks)
     }
@@ -434,20 +572,34 @@ private fun NoteEditorView(
     var clickedHeadingOverride by remember(note.id) { mutableStateOf<String?>(null) }
     var isProgrammaticScroll by remember(note.id) { mutableStateOf(false) }
 
-    LaunchedEffect(listState.isScrollInProgress, isProgrammaticScroll) {
-        if (listState.isScrollInProgress && !isProgrammaticScroll) {
+    LaunchedEffect(listState.isScrollInProgress, previewScrollState.isScrollInProgress, isProgrammaticScroll) {
+        if ((listState.isScrollInProgress || previewScrollState.isScrollInProgress) && !isProgrammaticScroll) {
             clickedHeadingOverride = null
         }
     }
 
-    val scrollActiveHeadingId by remember(docDraft.blocks) {
+    val scrollActiveHeadingId by remember(docDraft.blocks, isPreviewMode) {
         derivedStateOf {
-            val visibleIndices = listState.layoutInfo.visibleItemsInfo.map { it.index }
-            NoteOutlineManager.resolveActiveHeadingId(
-                blocks = docDraft.blocks,
-                firstVisibleBlockIndex = listState.firstVisibleItemIndex,
-                visibleBlockIndices = visibleIndices
-            )
+            if (isPreviewMode) {
+                val scrollY = previewScrollState.value
+                val sortedOffsets = previewBlockOffsetsPx.entries.sortedBy { it.key }
+                val firstIdx = sortedOffsets.lastOrNull { it.value <= scrollY + 24 }?.key ?: 0
+                val visibleIndices = sortedOffsets
+                    .filter { it.value >= scrollY - 40 }
+                    .map { it.key }
+                NoteOutlineManager.resolveActiveHeadingId(
+                    blocks = docDraft.blocks,
+                    firstVisibleBlockIndex = firstIdx,
+                    visibleBlockIndices = visibleIndices
+                )
+            } else {
+                val visibleIndices = listState.layoutInfo.visibleItemsInfo.map { it.index }
+                NoteOutlineManager.resolveActiveHeadingId(
+                    blocks = docDraft.blocks,
+                    firstVisibleBlockIndex = listState.firstVisibleItemIndex,
+                    visibleBlockIndices = visibleIndices
+                )
+            }
         }
     }
 
@@ -463,26 +615,35 @@ private fun NoteEditorView(
     suspend fun saveCurrentNote(exitToReadOnly: Boolean): Boolean {
         if (isSaving) return false
         isSaving = true
-        val normalizedTitle = titleDraft.trim().ifBlank {
-            savedTitleBaseline.ifBlank { "Untitled Note" }
+        return try {
+            val normalizedTitle = titleDraft.trim().ifBlank {
+                savedTitleBaseline.ifBlank { "Untitled Note" }
+            }
+            val sanitizedDraft = NoteRichCodec.sanitizeDocument(docDraft)
+            val savedEntity = runCatching {
+                onSaveNote(note.id, normalizedTitle, sanitizedDraft)
+            }.getOrNull()
+            if (savedEntity != null) {
+                val decodedSaved = NoteRichCodec.decode(savedEntity.contentJson)
+                titleDraft = savedEntity.title
+                docDraft = decodedSaved
+                savedTitleBaseline = savedEntity.title
+                savedDocBaseline = decodedSaved
+                lastSyncedTitle = savedEntity.title
+                lastSyncedJson = savedEntity.contentJson
+            } else {
+                titleDraft = normalizedTitle
+                docDraft = sanitizedDraft
+                savedTitleBaseline = normalizedTitle
+                savedDocBaseline = sanitizedDraft
+            }
+            if (exitToReadOnly) {
+                isEditing = false
+            }
+            true
+        } finally {
+            isSaving = false
         }
-        val savedEntity = onSaveNote(note.id, normalizedTitle, docDraft)
-        if (savedEntity != null) {
-            val decodedSaved = NoteRichCodec.decode(savedEntity.contentJson)
-            titleDraft = savedEntity.title
-            docDraft = decodedSaved
-            savedTitleBaseline = savedEntity.title
-            savedDocBaseline = decodedSaved
-        } else {
-            titleDraft = normalizedTitle
-            savedTitleBaseline = normalizedTitle
-            savedDocBaseline = docDraft
-        }
-        isSaving = false
-        if (exitToReadOnly) {
-            isEditing = false
-        }
-        return true
     }
 
     fun discardUnsavedAndExit() {
@@ -494,6 +655,10 @@ private fun NoteEditorView(
     }
 
     fun handleAttemptBack() {
+        if (isFullDocumentSelected) {
+            isFullDocumentSelected = false
+            return
+        }
         if (hasUnsavedChanges) {
             showUnsavedChangesDialog = true
         } else {
@@ -508,14 +673,19 @@ private fun NoteEditorView(
 
     fun insertBlocksAfterActive(newBlocks: List<NoteBlock>) {
         if (newBlocks.isEmpty() || !isEditing) return
+        val existingIds = docDraft.blocks.mapTo(HashSet()) { it.id }
+        val uniqueNewBlocks = newBlocks.map { b ->
+            if (b.id.isNotBlank() && existingIds.add(b.id)) b
+            else b.copy(id = UUID.randomUUID().toString()).also { existingIds.add(it.id) }
+        }
         val idx = docDraft.blocks.indexOfFirst { it.id == activeBlockId }
         val updated = if (idx >= 0) {
-            docDraft.blocks.toMutableList().apply { addAll(idx + 1, newBlocks) }
+            docDraft.blocks.toMutableList().apply { addAll(idx + 1, uniqueNewBlocks) }
         } else {
-            docDraft.blocks + newBlocks
+            docDraft.blocks + uniqueNewBlocks
         }
         docDraft = docDraft.copy(blocks = updated)
-        activeBlockId = newBlocks.last().id
+        activeBlockId = uniqueNewBlocks.last().id
     }
 
     fun moveBlock(blockId: String, delta: Int) {
@@ -529,6 +699,57 @@ private fun NoteEditorView(
             mutable.add(target, item)
             docDraft = docDraft.copy(blocks = mutable)
         }
+    }
+
+    fun removeBlock(blockId: String) {
+        if (!isEditing || docDraft.blocks.size <= 1) return
+        val idx = docDraft.blocks.indexOfFirst { it.id == blockId }
+        val remaining = docDraft.blocks.filterNot { it.id == blockId }
+        if (remaining.isEmpty()) return
+        docDraft = docDraft.copy(blocks = remaining)
+        if (activeBlockId == blockId) {
+            activeBlockId = remaining.getOrNull((idx - 1).coerceAtLeast(0))?.id ?: remaining.firstOrNull()?.id
+        }
+    }
+
+    fun copyTableToClipboard(rows: List<List<String>>, columnWidthsDp: List<Float>) {
+        val tsv = NoteOutlineManager.serializeTableToClipboard(rows)
+        if (tsv.isEmpty()) return
+        NoteTableClipboardCache.lastTsv = tsv
+        NoteTableClipboardCache.lastColumnWidthsDp = columnWidthsDp.map {
+            if (it.isFinite() && it > 0f) it.coerceIn(68f, 360f) else 132f
+        }
+        runCatching {
+            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+            clipboard.setPrimaryClip(ClipData.newPlainText("RUSH Table", tsv))
+        }
+    }
+
+    fun copyEntireDocumentToClipboard(): Boolean {
+        val plainText = NoteOutlineManager.serializeDocumentToClipboard(titleDraft, docDraft)
+        val html = NoteOutlineManager.serializeDocumentToHtml(titleDraft, docDraft)
+        if (plainText.isBlank() && docDraft.blocks.isEmpty()) return false
+        NoteDocumentClipboardCache.lastPlainText = plainText
+        NoteDocumentClipboardCache.lastBlocks = docDraft.blocks.map { it.copy() }
+        val copied = runCatching {
+            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return false
+            clipboard.setPrimaryClip(ClipData.newHtmlText("RUSH Note", plainText, html))
+            true
+        }.getOrDefault(false)
+        if (copied) {
+            fullDocCopiedFeedback = true
+        }
+        return copied
+    }
+
+    fun cutEntireDocument() {
+        if (!isEditing) return
+        copyEntireDocumentToClipboard()
+        val blankParagraph = NoteBlock(type = NoteBlockType.PARAGRAPH, text = "")
+        docDraft = docDraft.copy(blocks = listOf(blankParagraph))
+        activeBlockId = blankParagraph.id
+        textSelections = emptyMap()
+        isFullDocumentSelected = false
     }
 
     val imagePicker = rememberLauncherForActivityResult(
@@ -560,7 +781,39 @@ private fun NoteEditorView(
         }
     }
 
-    val activeBlock = docDraft.blocks.firstOrNull { it.id == activeBlockId }
+    val activeBlockIndex = docDraft.blocks.indexOfFirst { it.id == activeBlockId }
+    val activeBlock = docDraft.blocks.getOrNull(activeBlockIndex)
+
+    fun applyStyleToActiveSelection(targetType: NoteBlockType, headingLevel: Int = 1) {
+        if (!isEditing) return
+        val targetBlock = activeBlock?.takeIf { isEditableTextBlock(it.type) }
+            ?: docDraft.blocks.lastOrNull { isEditableTextBlock(it.type) }
+        if (targetBlock == null) {
+            val fresh = NoteBlock(
+                type = targetType,
+                headingLevel = if (targetType == NoteBlockType.HEADING) headingLevel else 1,
+                text = ""
+            )
+            docDraft = docDraft.copy(blocks = docDraft.blocks + fresh)
+            activeBlockId = fresh.id
+            return
+        }
+        val sel = textSelections[targetBlock.id] ?: TextRange(targetBlock.text.length)
+        val result = NoteOutlineManager.applyBlockStyleToSelection(
+            blocks = docDraft.blocks,
+            targetBlockId = targetBlock.id,
+            selectionStart = sel.start,
+            selectionEnd = sel.end,
+            targetType = targetType,
+            headingLevel = headingLevel
+        )
+        docDraft = NoteRichCodec.sanitizeDocument(docDraft.copy(blocks = result.blocks))
+        activeBlockId = result.focusedBlockId
+        textSelections = textSelections + (
+            result.focusedBlockId to TextRange(result.selectionStart, result.selectionEnd)
+        )
+        selectionSyncVersion++
+    }
 
     fun updateActiveTextBlock(transform: (NoteBlock) -> NoteBlock) {
         if (!isEditing) return
@@ -569,6 +822,7 @@ private fun NoteEditorView(
             val fresh = transform(NoteBlock(type = NoteBlockType.PARAGRAPH, text = ""))
             docDraft = docDraft.copy(blocks = docDraft.blocks + fresh)
             activeBlockId = fresh.id
+            selectionSyncVersion++
             return
         }
         docDraft = docDraft.copy(
@@ -576,17 +830,20 @@ private fun NoteEditorView(
                 if (block.id == targetId && isEditableTextBlock(block.type)) transform(block) else block
             }
         )
+        selectionSyncVersion++
     }
 
     fun handlePasteFromClipboard() {
         if (!isEditing) return
-        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
-        val clip = clipboard.primaryClip ?: return
+        val clipboard = runCatching {
+            context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        }.getOrNull() ?: return
+        val clip = runCatching { clipboard.primaryClip }.getOrNull() ?: return
         if (clip.itemCount == 0) return
-        val item = clip.getItemAt(0)
+        val item = runCatching { clip.getItemAt(0) }.getOrNull() ?: return
         val clipUri = item.uri
         if (clipUri != null) {
-            val mime = context.contentResolver.getType(clipUri).orEmpty()
+            val mime = runCatching { context.contentResolver.getType(clipUri).orEmpty() }.getOrDefault("")
             if (mime.startsWith("image/", ignoreCase = true)) {
                 scope.launch {
                     val decoded = withContext(Dispatchers.IO) {
@@ -601,7 +858,11 @@ private fun NoteEditorView(
                         }.getOrNull()
                     }
                     val block = if (decoded != null) {
-                        onPasteBitmapImage(decoded).also { decoded.recycle() }
+                        try {
+                            onPasteBitmapImage(decoded)
+                        } finally {
+                            runCatching { decoded.recycle() }
+                        }
                     } else {
                         onAddImageFromUri(clipUri)
                     }
@@ -612,89 +873,163 @@ private fun NoteEditorView(
                 return
             }
         }
-        val pastedText = item.coerceToText(context)?.toString().orEmpty()
-        if (pastedText.isNotEmpty()) {
-            val targetId = activeBlockId
-            val targetBlock = docDraft.blocks.firstOrNull { it.id == targetId && isEditableTextBlock(it.type) }
-            val align = targetBlock?.align ?: NoteTextAlign.LEFT
-            val parsedBlocks = NoteOutlineManager.parsePastedTextIntoBlocks(pastedText, align)
-            val containsStructuredBlocks = parsedBlocks.any { it.type == NoteBlockType.HEADING } || parsedBlocks.size > 1
+        val pastedText = runCatching { item.coerceToText(context)?.toString().orEmpty() }.getOrDefault("")
+        if (pastedText.isEmpty()) return
 
-            if (targetBlock != null && containsStructuredBlocks && parsedBlocks.isNotEmpty()) {
-                val sel = textSelections[targetBlock.id] ?: TextRange(targetBlock.text.length)
-                val start = sel.min.coerceIn(0, targetBlock.text.length)
-                val end = sel.max.coerceIn(start, targetBlock.text.length)
-                val beforeText = targetBlock.text.substring(0, start).trimEnd()
-                val afterText = targetBlock.text.substring(end).trimStart()
-
-                val replacement = buildList {
-                    if (beforeText.isNotBlank()) {
-                        add(targetBlock.copy(text = beforeText))
-                    }
-                    addAll(parsedBlocks)
-                    if (afterText.isNotBlank()) {
-                        add(NoteBlock(type = NoteBlockType.PARAGRAPH, text = afterText, align = align))
-                    }
-                }
-                val idx = docDraft.blocks.indexOfFirst { it.id == targetBlock.id }
-                if (idx >= 0) {
-                    val mutable = docDraft.blocks.toMutableList()
-                    mutable.removeAt(idx)
-                    mutable.addAll(idx, replacement)
-                    docDraft = docDraft.copy(blocks = mutable)
-                    activeBlockId = replacement.last().id
-                }
-            } else if (targetBlock != null) {
-                val sel = textSelections[targetBlock.id] ?: TextRange(targetBlock.text.length)
-                val start = sel.min.coerceIn(0, targetBlock.text.length)
-                val end = sel.max.coerceIn(start, targetBlock.text.length)
-                val nextText = buildString {
-                    append(targetBlock.text.substring(0, start))
-                    append(pastedText)
-                    append(targetBlock.text.substring(end))
-                }
-                val inlineHeading = if (targetBlock.type == NoteBlockType.PARAGRAPH) {
-                    NoteOutlineManager.parseMarkdownHeadingPrefix(nextText)
-                } else {
-                    null
-                }
-                if (inlineHeading != null) {
-                    docDraft = docDraft.copy(
-                        blocks = docDraft.blocks.map {
-                            if (it.id == targetBlock.id) {
-                                it.copy(
-                                    type = NoteBlockType.HEADING,
-                                    headingLevel = inlineHeading.level,
-                                    text = inlineHeading.strippedText.trim()
-                                )
-                            } else {
-                                it
-                            }
-                        }
-                    )
-                    textSelections = textSelections + (targetBlock.id to TextRange(inlineHeading.strippedText.trim().length))
-                } else {
-                    docDraft = docDraft.copy(
-                        blocks = docDraft.blocks.map { if (it.id == targetBlock.id) it.copy(text = nextText) else it }
-                    )
-                    textSelections = textSelections + (targetBlock.id to TextRange(start + pastedText.length))
-                }
-            } else {
-                val toInsert = parsedBlocks.ifEmpty {
-                    listOf(NoteBlock(type = NoteBlockType.PARAGRAPH, text = pastedText))
-                }
-                insertBlocksAfterActive(toInsert)
+        // Preserve full-document Select All copy (headings, paragraphs, tables + column widths, images, attachments)
+        if (
+            NoteDocumentClipboardCache.lastPlainText != null &&
+            NoteDocumentClipboardCache.lastPlainText == pastedText &&
+            NoteDocumentClipboardCache.lastBlocks.isNotEmpty()
+        ) {
+            val clonedBlocks = NoteDocumentClipboardCache.lastBlocks.map { block ->
+                block.copy(id = UUID.randomUUID().toString())
             }
+            if (isFullDocumentSelected) {
+                docDraft = docDraft.copy(blocks = clonedBlocks)
+                activeBlockId = clonedBlocks.last().id
+                isFullDocumentSelected = false
+            } else {
+                insertBlocksAfterActive(clonedBlocks)
+            }
+            return
+        }
+
+        // Preserve structured tables (TSV from RUSH / Google Docs / Sheets or Markdown pipe tables)
+        val parsedTableRows = NoteOutlineManager.parseTableFromClipboard(pastedText)
+        if (parsedTableRows != null) {
+            val normalizedInput = pastedText.replace("\r\n", "\n").replace('\r', '\n').trim('\n')
+            val cachedWidths = if (NoteTableClipboardCache.lastTsv == normalizedInput) {
+                NoteTableClipboardCache.lastColumnWidthsDp
+            } else {
+                emptyList()
+            }
+            val pastedTableBlock = NoteBlock(
+                type = NoteBlockType.TABLE,
+                tableRows = parsedTableRows,
+                tableColumnWidthsDp = cachedWidths
+            )
+            insertBlocksAfterActive(listOf(pastedTableBlock))
+            return
+        }
+
+        val targetId = activeBlockId
+        val targetBlock = docDraft.blocks.firstOrNull { it.id == targetId && isEditableTextBlock(it.type) }
+        val align = targetBlock?.align ?: NoteTextAlign.LEFT
+        val parsedBlocks = NoteOutlineManager.parsePastedTextIntoBlocks(pastedText, align)
+        val containsStructuredBlocks = parsedBlocks.any { it.type != NoteBlockType.PARAGRAPH } || parsedBlocks.size > 1
+
+        if (isFullDocumentSelected && parsedBlocks.isNotEmpty()) {
+            docDraft = docDraft.copy(blocks = parsedBlocks)
+            val lastBlock = parsedBlocks.last()
+            activeBlockId = lastBlock.id
+            if (isEditableTextBlock(lastBlock.type)) {
+                textSelections = textSelections + (lastBlock.id to TextRange(lastBlock.text.length))
+            }
+            isFullDocumentSelected = false
+            return
+        }
+
+        if (targetBlock != null && containsStructuredBlocks && parsedBlocks.isNotEmpty()) {
+            val sel = textSelections[targetBlock.id] ?: TextRange(targetBlock.text.length)
+            val start = sel.min.coerceIn(0, targetBlock.text.length)
+            val end = sel.max.coerceIn(start, targetBlock.text.length)
+            val beforeText = targetBlock.text.substring(0, start).trimEnd()
+            val afterText = targetBlock.text.substring(end).trimStart()
+
+            val replacement = buildList {
+                if (beforeText.isNotBlank()) {
+                    add(targetBlock.copy(text = beforeText))
+                }
+                addAll(parsedBlocks)
+                if (afterText.isNotBlank()) {
+                    add(NoteBlock(type = NoteBlockType.PARAGRAPH, text = afterText, align = align))
+                }
+            }
+            val idx = docDraft.blocks.indexOfFirst { it.id == targetBlock.id }
+            if (idx >= 0) {
+                val mutable = docDraft.blocks.toMutableList()
+                mutable.removeAt(idx)
+                mutable.addAll(idx, replacement)
+                docDraft = docDraft.copy(blocks = mutable)
+                val lastInserted = parsedBlocks.last()
+                activeBlockId = lastInserted.id
+                if (isEditableTextBlock(lastInserted.type)) {
+                    textSelections = textSelections + (lastInserted.id to TextRange(lastInserted.text.length))
+                }
+            }
+        } else if (targetBlock != null) {
+            val sel = textSelections[targetBlock.id] ?: TextRange(targetBlock.text.length)
+            val start = sel.min.coerceIn(0, targetBlock.text.length)
+            val end = sel.max.coerceIn(start, targetBlock.text.length)
+            val normalizedPaste = NoteOutlineManager.normalizeInlineMarkdown(pastedText)
+            val nextText = buildString {
+                append(targetBlock.text.substring(0, start))
+                append(normalizedPaste)
+                append(targetBlock.text.substring(end))
+            }
+            val inlineHeading = if (targetBlock.type == NoteBlockType.PARAGRAPH) {
+                NoteOutlineManager.parseMarkdownHeadingPrefix(nextText)
+            } else {
+                null
+            }
+            val inlineList = if (targetBlock.type == NoteBlockType.PARAGRAPH && inlineHeading == null) {
+                NoteOutlineManager.parseMarkdownListPrefix(nextText)
+            } else {
+                null
+            }
+            if (inlineHeading != null) {
+                val cleanedHeading = NoteOutlineManager.normalizeInlineMarkdown(inlineHeading.strippedText.trim())
+                docDraft = docDraft.copy(
+                    blocks = docDraft.blocks.map {
+                        if (it.id == targetBlock.id) {
+                            it.copy(
+                                type = NoteBlockType.HEADING,
+                                headingLevel = inlineHeading.level,
+                                text = cleanedHeading
+                            )
+                        } else {
+                            it
+                        }
+                    }
+                )
+                textSelections = textSelections + (targetBlock.id to TextRange(cleanedHeading.length))
+            } else if (inlineList != null) {
+                val cleanedItem = NoteOutlineManager.normalizeInlineMarkdown(inlineList.strippedText.trim())
+                docDraft = docDraft.copy(
+                    blocks = docDraft.blocks.map {
+                        if (it.id == targetBlock.id) {
+                            it.copy(type = inlineList.type, text = cleanedItem)
+                        } else {
+                            it
+                        }
+                    }
+                )
+                textSelections = textSelections + (targetBlock.id to TextRange(cleanedItem.length))
+            } else {
+                docDraft = docDraft.copy(
+                    blocks = docDraft.blocks.map { if (it.id == targetBlock.id) it.copy(text = nextText) else it }
+                )
+                textSelections = textSelections + (targetBlock.id to TextRange(start + normalizedPaste.length))
+            }
+        } else {
+            val toInsert = parsedBlocks.ifEmpty {
+                listOf(NoteBlock(type = NoteBlockType.PARAGRAPH, text = NoteOutlineManager.normalizeInlineMarkdown(pastedText)))
+            }
+            insertBlocksAfterActive(toInsert)
         }
     }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // Header bar: Back, Title (read-only Text vs OutlinedTextField), Edit/Save, Right-side Nav Pane toggle, Delete
+        // Clean Top Bar:
+        // Left: Back navigation (separate)
+        // Center: Document title (clean borderless Docs-style title)
+        // Right: Save (only when editing) | Navigation Pane toggle (separate) | Three-dot action menu (Edit & Delete)
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -708,13 +1043,31 @@ private fun NoteEditorView(
             }
 
             if (isEditing) {
-                OutlinedTextField(
+                BasicTextField(
                     value = titleDraft,
                     onValueChange = { titleDraft = it },
-                    placeholder = { Text("Note title") },
                     singleLine = true,
-                    textStyle = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                    modifier = Modifier.weight(1f)
+                    textStyle = MaterialTheme.typography.titleMedium.copy(
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    ),
+                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                    decorationBox = { innerTextField ->
+                        Box(modifier = Modifier.fillMaxWidth()) {
+                            if (titleDraft.isEmpty()) {
+                                Text(
+                                    text = "Untitled Note",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+                                )
+                            }
+                            innerTextField()
+                        }
+                    }
                 )
             } else {
                 Text(
@@ -745,18 +1098,9 @@ private fun NoteEditorView(
                     Spacer(Modifier.width(4.dp))
                     Text(if (isSaving) "Saving..." else "Save", maxLines = 1)
                 }
-            } else {
-                FilledTonalButton(
-                    onClick = { isEditing = true },
-                    shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                ) {
-                    Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Edit", maxLines = 1)
-                }
             }
 
+            // Navigation Pane toggle — strictly separate from the three-dot action menu
             Surface(
                 shape = RoundedCornerShape(10.dp),
                 color = if (isNavPaneOpen) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
@@ -779,31 +1123,81 @@ private fun NoteEditorView(
                 }
             }
 
-            IconButton(
-                onClick = { showDeleteConfirm = true },
-                modifier = Modifier.size(38.dp)
-            ) {
-                Icon(
-                    Icons.Rounded.DeleteOutline,
-                    contentDescription = "Delete note",
-                    tint = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.size(20.dp)
-                )
+            // Upper-right three-dot action menu containing Edit and Delete (no navigation controls inside)
+            Box {
+                IconButton(
+                    onClick = { showOverflowMenu = true },
+                    modifier = Modifier.size(38.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.MoreVert,
+                        contentDescription = "Note actions",
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                DropdownMenu(
+                    expanded = showOverflowMenu,
+                    onDismissRequest = { showOverflowMenu = false }
+                ) {
+                    if (!isEditing) {
+                        DropdownMenuItem(
+                            text = { Text("Edit") },
+                            leadingIcon = {
+                                Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
+                            },
+                            onClick = {
+                                showOverflowMenu = false
+                                isEditing = true
+                            }
+                        )
+                    } else {
+                        DropdownMenuItem(
+                            text = { Text(if (isSaving) "Saving..." else "Save & Finish Editing") },
+                            enabled = !isSaving,
+                            leadingIcon = {
+                                Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                            },
+                            onClick = {
+                                showOverflowMenu = false
+                                scope.launch {
+                                    saveCurrentNote(exitToReadOnly = true)
+                                }
+                            }
+                        )
+                    }
+                    DropdownMenuItem(
+                        text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Rounded.DeleteOutline,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        onClick = {
+                            showOverflowMenu = false
+                            showDeleteConfirm = true
+                        }
+                    )
+                }
             }
         }
 
+        // Subtle document status bar
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 4.dp)
+                .padding(horizontal = 6.dp)
         ) {
             Text(
                 text = when {
                     isSaving -> "Saving..."
                     hasUnsavedChanges -> "Editing • Unsaved changes"
-                    isEditing -> "Editing mode"
+                    isEditing -> "Editing"
                     else -> "Read-only"
                 },
                 style = MaterialTheme.typography.labelSmall,
@@ -815,9 +1209,9 @@ private fun NoteEditorView(
                 }
             )
             val outlineSummary = if (outlineItems.isNotEmpty()) {
-                "${docDraft.blocks.size} block(s) • ${outlineItems.size} heading(s)"
+                "${outlineItems.size} heading(s)"
             } else {
-                "${docDraft.blocks.size} block(s)"
+                "${docDraft.blocks.size} section(s)"
             }
             Text(
                 text = outlineSummary,
@@ -830,39 +1224,123 @@ private fun NoteEditorView(
             RichNoteFormattingToolbar(
                 activeBlock = activeBlock,
                 onSetHeading = { level ->
-                    updateActiveTextBlock { it.copy(type = NoteBlockType.HEADING, headingLevel = level) }
+                    applyStyleToActiveSelection(NoteBlockType.HEADING, headingLevel = level)
                 },
                 onSetParagraph = {
-                    updateActiveTextBlock { it.copy(type = NoteBlockType.PARAGRAPH) }
+                    applyStyleToActiveSelection(NoteBlockType.PARAGRAPH)
                 },
                 onSetListType = { listType ->
-                    updateActiveTextBlock { block ->
-                        if (block.type == listType) block.copy(type = NoteBlockType.PARAGRAPH)
-                        else block.copy(type = listType)
-                    }
+                    applyStyleToActiveSelection(listType)
                 },
                 onSetAlignment = { align ->
-                    updateActiveTextBlock { it.copy(align = align) }
+                    val targetId = activeBlockId
+                    if (targetId != null) {
+                        docDraft = docDraft.copy(
+                            blocks = docDraft.blocks.map { block ->
+                                if (block.id == targetId && (isEditableTextBlock(block.type) || block.type == NoteBlockType.IMAGE)) {
+                                    block.copy(align = align)
+                                } else {
+                                    block
+                                }
+                            }
+                        )
+                    }
                 },
                 onWrapInlineStyle = { marker ->
                     updateActiveTextBlock { block ->
                         val sel = textSelections[block.id] ?: TextRange(block.text.length)
-                        val start = sel.min.coerceIn(0, block.text.length)
-                        val end = sel.max.coerceIn(start, block.text.length)
-                        val updated = if (start < end) {
-                            val inner = block.text.substring(start, end)
-                            block.text.substring(0, start) + marker + inner + marker + block.text.substring(end)
-                        } else {
-                            block.text + marker + "text" + marker
-                        }
-                        block.copy(text = updated)
+                        val toggled = NoteOutlineManager.toggleInlineStyle(
+                            text = block.text,
+                            selectionStart = sel.start,
+                            selectionEnd = sel.end,
+                            marker = marker
+                        )
+                        textSelections = textSelections + (
+                            block.id to TextRange(toggled.selectionStart, toggled.selectionEnd)
+                        )
+                        block.copy(text = toggled.text)
                     }
                 },
                 onAddTable = { showTableSizeDialog = true },
                 onPickImage = { imagePicker.launch("image/*") },
                 onImportDocument = { docPicker.launch(NOTE_DOCUMENT_MIME_TYPES) },
-                onPasteFromClipboard = { handlePasteFromClipboard() }
+                onPasteFromClipboard = { handlePasteFromClipboard() },
+                onSelectAllDocument = { isFullDocumentSelected = true },
+                canMoveActiveUp = activeBlockIndex > 0,
+                canMoveActiveDown = activeBlockIndex in 0 until docDraft.blocks.lastIndex,
+                canRemoveActive = activeBlock != null && docDraft.blocks.size > 1,
+                onMoveActiveUp = { activeBlockId?.let { moveBlock(it, -1) } },
+                onMoveActiveDown = { activeBlockId?.let { moveBlock(it, 1) } },
+                onRemoveActive = { activeBlockId?.let { removeBlock(it) } }
             )
+        }
+
+        // Full-document selection action bar shown whenever Select All covers the whole note
+        if (isFullDocumentSelected) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.SelectAll,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "All selected (${docDraft.blocks.size})",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(
+                        onClick = { copyEntireDocumentToClipboard() },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (fullDocCopiedFeedback) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                            contentDescription = "Copy entire note",
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = if (fullDocCopiedFeedback) "Copied" else "Copy All",
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                    }
+                    if (isEditing) {
+                        TextButton(
+                            onClick = { cutEntireDocument() },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
+                            Icon(Icons.Rounded.ContentCut, contentDescription = "Cut entire note", modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Cut", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                    IconButton(
+                        onClick = { isFullDocumentSelected = false },
+                        modifier = Modifier.size(30.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Clear selection",
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.size(17.dp)
+                        )
+                    }
+                }
+            }
         }
 
         val numberedOrdinals = remember(docDraft.blocks) {
@@ -885,103 +1363,488 @@ private fun NoteEditorView(
             }
         }
 
+        // Keep cached preview block offsets trimmed to current block count
+        LaunchedEffect(docDraft.blocks.size) {
+            val maxIdx = docDraft.blocks.lastIndex
+            val staleKeys = previewBlockOffsetsPx.keys.filter { it > maxIdx }
+            staleKeys.forEach { previewBlockOffsetsPx.remove(it) }
+        }
+
+        // Continuous Docs-like document canvas wrapped with document-wide Select All text toolbar
+        val baseTextToolbar = LocalTextToolbar.current
+        val latestOnSelectAll by rememberUpdatedState(newValue = { isFullDocumentSelected = true })
+        val documentTextToolbar = remember(note.id, baseTextToolbar) {
+            DocumentSelectAllTextToolbar(
+                delegate = baseTextToolbar,
+                onSelectAllDocument = { latestOnSelectAll() }
+            )
+        }
+        val docSelectionTint = if (isFullDocumentSelected) {
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+        } else {
+            Color.Transparent
+        }
+
         Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
         ) {
-            LazyColumn(
-                state = listState,
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.fillMaxSize()
-            ) {
-                itemsIndexed(docDraft.blocks, key = { _, block -> block.id }) { index, block ->
-                    val itemNumber = numberedOrdinals[block.id] ?: 1
-
-                    when (block.type) {
-                        NoteBlockType.HEADING,
-                        NoteBlockType.PARAGRAPH,
-                        NoteBlockType.BULLET_LIST,
-                        NoteBlockType.NUMBERED_LIST -> {
-                            val textStyle = when (block.type) {
-                                NoteBlockType.HEADING -> when (block.headingLevel) {
-                                    1 -> MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold)
-                                    2 -> MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
-                                    else -> MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
-                                }
-                                else -> MaterialTheme.typography.bodyMedium
-                            }
-                            val resolvedAlign = when (block.align) {
-                                NoteTextAlign.LEFT -> TextAlign.Start
-                                NoteTextAlign.CENTER -> TextAlign.Center
-                                NoteTextAlign.RIGHT -> TextAlign.End
-                            }
-                            val prefix = when (block.type) {
-                                NoteBlockType.BULLET_LIST -> "• "
-                                NoteBlockType.NUMBERED_LIST -> "$itemNumber. "
-                                else -> ""
-                            }
-
-                            if (isPreviewMode) {
-                                SelectionContainer {
-                                    Row(
-                                        verticalAlignment = Alignment.Top,
+            Box(modifier = Modifier.fillMaxSize()) {
+                CompositionLocalProvider(LocalTextToolbar provides documentTextToolbar) {
+                if (isPreviewMode) {
+                    // Place verticalScroll OUTSIDE SelectionContainer so SelectionRegistrar coordinates
+                    // stay valid across scrolls, tables, images, and attachments (prevents Compose crashes).
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(previewScrollState)
+                    ) {
+                        SelectionContainer(modifier = Modifier.fillMaxWidth()) {
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 8.dp, vertical = 10.dp)
+                            ) {
+                                docDraft.blocks.forEachIndexed { index, block ->
+                                    val itemNumber = numberedOrdinals[block.id] ?: 1
+                                    Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(horizontal = 4.dp, vertical = 2.dp)
+                                            .onGloballyPositioned { coords ->
+                                                if (coords.isAttached) {
+                                                    val y = coords.positionInParent().y.toInt()
+                                                    if (previewBlockOffsetsPx[index] != y) {
+                                                        previewBlockOffsetsPx[index] = y
+                                                    }
+                                                }
+                                            }
                                     ) {
-                                        if (prefix.isNotEmpty()) {
-                                            Text(
-                                                text = prefix,
-                                                style = textStyle,
-                                                fontWeight = FontWeight.Bold,
-                                                color = MaterialTheme.colorScheme.primary
+                                    when (block.type) {
+                                        NoteBlockType.HEADING,
+                                        NoteBlockType.PARAGRAPH,
+                                        NoteBlockType.BULLET_LIST,
+                                        NoteBlockType.NUMBERED_LIST -> {
+                                            val textStyle = when (block.type) {
+                                                NoteBlockType.HEADING -> when (block.headingLevel) {
+                                                    1 -> MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold)
+                                                    2 -> MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
+                                                    else -> MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
+                                                }
+                                                else -> MaterialTheme.typography.bodyLarge
+                                            }
+                                            val prefix = when (block.type) {
+                                                NoteBlockType.BULLET_LIST -> "• "
+                                                NoteBlockType.NUMBERED_LIST -> "$itemNumber. "
+                                                else -> ""
+                                            }
+                                            val topPadding = when {
+                                                block.type == NoteBlockType.HEADING && block.headingLevel == 1 -> if (index == 0) 2.dp else 14.dp
+                                                block.type == NoteBlockType.HEADING && block.headingLevel == 2 -> if (index == 0) 2.dp else 10.dp
+                                                block.type == NoteBlockType.HEADING -> if (index == 0) 2.dp else 8.dp
+                                                block.type == NoteBlockType.BULLET_LIST || block.type == NoteBlockType.NUMBERED_LIST -> 2.dp
+                                                else -> 3.dp
+                                            }
+                                            val bottomPadding = when (block.type) {
+                                                NoteBlockType.HEADING -> 4.dp
+                                                NoteBlockType.BULLET_LIST, NoteBlockType.NUMBERED_LIST -> 2.dp
+                                                else -> 4.dp
+                                            }
+                                            val listIndent = if (block.type == NoteBlockType.BULLET_LIST || block.type == NoteBlockType.NUMBERED_LIST) {
+                                                10.dp
+                                            } else {
+                                                0.dp
+                                            }
+
+                                            Row(
+                                                verticalAlignment = Alignment.Top,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(4.dp))
+                                                    .background(docSelectionTint)
+                                                    .padding(start = listIndent, top = topPadding, bottom = bottomPadding)
+                                            ) {
+                                                if (prefix.isNotEmpty()) {
+                                                    Text(
+                                                        text = prefix,
+                                                        style = textStyle,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = MaterialTheme.colorScheme.primary
+                                                    )
+                                                }
+                                                FormattedNoteText(
+                                                    text = block.text,
+                                                    style = textStyle,
+                                                    color = MaterialTheme.colorScheme.onBackground,
+                                                    textAlign = block.align,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                            }
+                                        }
+
+                                        NoteBlockType.TABLE -> {
+                                            NoteTableBlockCard(
+                                                block = block,
+                                                onRowsChange = {},
+                                                onRemoveBlock = {},
+                                                isPreviewMode = true,
+                                                isActive = false,
+                                                isDocumentSelected = isFullDocumentSelected,
+                                                onCopyTable = { rows, widths -> copyTableToClipboard(rows, widths) }
                                             )
                                         }
-                                        FormattedNoteText(
-                                            text = block.text,
-                                            style = textStyle,
-                                            color = MaterialTheme.colorScheme.onBackground,
-                                            textAlign = block.align,
-                                            modifier = Modifier.weight(1f)
-                                        )
+
+                                        NoteBlockType.IMAGE -> {
+                                            val file = block.attachmentFileName
+                                                ?.takeIf { it.isNotBlank() }
+                                                ?.let { runCatching { noteFileProvider(it) }.getOrNull() }
+                                            NoteImageBlockCard(
+                                                block = block,
+                                                imageFile = file,
+                                                onCaptionChange = {},
+                                                onRemoveBlock = {},
+                                                isPreviewMode = true,
+                                                isSelected = false,
+                                                isDocumentSelected = isFullDocumentSelected
+                                            )
+                                        }
+
+                                        NoteBlockType.DOCUMENT -> {
+                                            val file = block.attachmentFileName
+                                                ?.takeIf { it.isNotBlank() }
+                                                ?.let { runCatching { noteFileProvider(it) }.getOrNull() }
+                                            NoteDocumentAttachmentCard(
+                                                block = block,
+                                                documentFile = file,
+                                                onOpenExternally = {
+                                                    block.attachmentFileName?.takeIf { it.isNotBlank() }?.let { storedName ->
+                                                        onOpenDocumentExternally(
+                                                            storedName,
+                                                            block.attachmentMimeType.orEmpty()
+                                                        )
+                                                    }
+                                                },
+                                                onRemoveBlock = {},
+                                                isPreviewMode = true,
+                                                isDocumentSelected = isFullDocumentSelected
+                                            )
+                                        }
                                     }
                                 }
-                            } else {
-                                RushGlassSubSurface(
-                                    highlighted = activeBlockId == block.id,
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier.fillMaxWidth()
+                            }
+
+                            if (noteAppearsEmpty) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 20.dp, vertical = 32.dp)
                                 ) {
+                                    Text(
+                                        text = "This note is currently empty.",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "Notes open in read-only mode to prevent accidental changes. Open the menu (⋮) in the upper-right and tap Edit to start writing.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
+                            }
+                        }
+                        }
+                    }
+                } else {
+                    LazyColumn(
+                        state = listState,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        itemsIndexed(
+                            items = docDraft.blocks,
+                            key = { idx, block -> block.id.ifBlank { "note_block_$idx" } }
+                        ) { index, block ->
+                            val itemNumber = numberedOrdinals[block.id] ?: 1
+
+                            when (block.type) {
+                                NoteBlockType.HEADING,
+                                NoteBlockType.PARAGRAPH,
+                                NoteBlockType.BULLET_LIST,
+                                NoteBlockType.NUMBERED_LIST -> {
+                                    val textStyle = when (block.type) {
+                                        NoteBlockType.HEADING -> when (block.headingLevel) {
+                                            1 -> MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold)
+                                            2 -> MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
+                                            else -> MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
+                                        }
+                                        else -> MaterialTheme.typography.bodyLarge
+                                    }
+                                    val resolvedAlign = when (block.align) {
+                                        NoteTextAlign.LEFT -> TextAlign.Start
+                                        NoteTextAlign.CENTER -> TextAlign.Center
+                                        NoteTextAlign.RIGHT -> TextAlign.End
+                                    }
+                                    val prefix = when (block.type) {
+                                        NoteBlockType.BULLET_LIST -> "• "
+                                        NoteBlockType.NUMBERED_LIST -> "$itemNumber. "
+                                        else -> ""
+                                    }
+                                    val topPadding = when {
+                                        block.type == NoteBlockType.HEADING && block.headingLevel == 1 -> if (index == 0) 2.dp else 14.dp
+                                        block.type == NoteBlockType.HEADING && block.headingLevel == 2 -> if (index == 0) 2.dp else 10.dp
+                                        block.type == NoteBlockType.HEADING -> if (index == 0) 2.dp else 8.dp
+                                        block.type == NoteBlockType.BULLET_LIST || block.type == NoteBlockType.NUMBERED_LIST -> 2.dp
+                                        else -> 3.dp
+                                    }
+                                    val bottomPadding = when (block.type) {
+                                        NoteBlockType.HEADING -> 4.dp
+                                        NoteBlockType.BULLET_LIST, NoteBlockType.NUMBERED_LIST -> 2.dp
+                                        else -> 4.dp
+                                    }
+                                    val listIndent = if (block.type == NoteBlockType.BULLET_LIST || block.type == NoteBlockType.NUMBERED_LIST) {
+                                        10.dp
+                                    } else {
+                                        0.dp
+                                    }
+
+                                    val isActiveText = activeBlockId == block.id
+                                    var fieldValue by remember(block.id) {
+                                        val initialSel = textSelections[block.id]?.let { sel ->
+                                            TextRange(
+                                                sel.start.coerceIn(0, block.text.length),
+                                                sel.end.coerceIn(0, block.text.length)
+                                            )
+                                        } ?: TextRange(block.text.length)
+                                        mutableStateOf(
+                                            TextFieldValue(
+                                                text = block.text,
+                                                selection = initialSel
+                                            )
+                                        )
+                                    }
+                                    LaunchedEffect(block.text, selectionSyncVersion) {
+                                        val desiredSel = textSelections[block.id]
+                                        if (fieldValue.text != block.text) {
+                                            val safeSel = desiredSel?.let {
+                                                TextRange(
+                                                    it.start.coerceIn(0, block.text.length),
+                                                    it.end.coerceIn(0, block.text.length)
+                                                )
+                                            } ?: TextRange(block.text.length)
+                                            fieldValue = TextFieldValue(text = block.text, selection = safeSel)
+                                        } else if (desiredSel != null && selectionSyncVersion > 0 && fieldValue.selection != desiredSel) {
+                                            val safeSel = TextRange(
+                                                desiredSel.start.coerceIn(0, block.text.length),
+                                                desiredSel.end.coerceIn(0, block.text.length)
+                                            )
+                                            fieldValue = fieldValue.copy(selection = safeSel)
+                                        }
+                                    }
+
+                                    // Seamless borderless Docs-style text block (no boxed container)
                                     Row(
                                         verticalAlignment = Alignment.Top,
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .background(docSelectionTint)
+                                            .padding(top = topPadding, bottom = bottomPadding)
                                     ) {
+                                        // Subtle 2dp indicator on the active block only
+                                        Box(
+                                            modifier = Modifier
+                                                .width(2.5.dp)
+                                                .height(if (block.type == NoteBlockType.HEADING) 22.dp else 18.dp)
+                                                .padding(top = 2.dp)
+                                                .clip(RoundedCornerShape(2.dp))
+                                                .background(
+                                                    if (isActiveText) MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+                                                    else Color.Transparent
+                                                )
+                                        )
+                                        Spacer(Modifier.width(6.dp + listIndent))
                                         if (prefix.isNotEmpty()) {
                                             Text(
                                                 text = prefix,
                                                 style = textStyle,
                                                 fontWeight = FontWeight.Bold,
                                                 color = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.padding(top = 14.dp, end = 4.dp)
+                                                modifier = Modifier.padding(end = 2.dp)
                                             )
                                         }
-                                        var fieldValue by remember(block.id) {
-                                            mutableStateOf(TextFieldValue(block.text, TextRange(block.text.length)))
+                                        val editorCodeBg = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f)
+                                        val editorVisualTransformation = remember(editorCodeBg) {
+                                            RichNoteVisualTransformation(codeBackground = editorCodeBg)
                                         }
-                                        LaunchedEffect(block.text) {
-                                            if (fieldValue.text != block.text) {
-                                                fieldValue = TextFieldValue(
-                                                    text = block.text,
-                                                    selection = TextRange(block.text.length)
-                                                )
-                                            }
-                                        }
-                                        OutlinedTextField(
+                                        BasicTextField(
                                             value = fieldValue,
                                             onValueChange = { nextVal ->
+                                                if (isFullDocumentSelected) isFullDocumentSelected = false
+
+                                                // Marker-safe Backspace: deleting at hidden bold/italic/underline/code boundaries
+                                                // removes the visible character cleanly without exposing raw Markdown symbols
+                                                if (nextVal.text.length == block.text.length - 1) {
+                                                    val safeEdit = NoteOutlineManager.sanitizeMarkerBoundaryBackspace(
+                                                        oldText = block.text,
+                                                        newText = nextVal.text,
+                                                        newCursorOffset = nextVal.selection.start
+                                                    )
+                                                    if (safeEdit != null) {
+                                                        val safeVal = TextFieldValue(
+                                                            text = safeEdit.text,
+                                                            selection = TextRange(safeEdit.cursorOffset)
+                                                        )
+                                                        fieldValue = safeVal
+                                                        textSelections = textSelections + (block.id to safeVal.selection)
+                                                        docDraft = docDraft.copy(
+                                                            blocks = docDraft.blocks.map {
+                                                                if (it.id == block.id) it.copy(text = safeEdit.text) else it
+                                                            }
+                                                        )
+                                                        return@BasicTextField
+                                                    }
+                                                }
+
+                                                // Automatic Markdown & Table detection on system/keyboard paste
+                                                val pasteSlice = extractInsertedPasteSlice(block.text, nextVal.text)
+                                                if (pasteSlice != null && pasteSlice.inserted.length >= 2) {
+                                                    val insertedText = pasteSlice.inserted
+                                                    val beforeText = pasteSlice.before.trimEnd()
+                                                    val afterText = pasteSlice.after.trimStart()
+
+                                                    // 1. Pasted TSV or Markdown pipe table
+                                                    val parsedTable = NoteOutlineManager.parseTableFromClipboard(insertedText)
+                                                    if (parsedTable != null) {
+                                                        val currentIdx = docDraft.blocks.indexOfFirst { it.id == block.id }
+                                                        if (currentIdx >= 0) {
+                                                            val newTable = NoteBlock(
+                                                                type = NoteBlockType.TABLE,
+                                                                tableRows = parsedTable
+                                                            )
+                                                            val replacement = buildList {
+                                                                if (beforeText.isNotBlank()) add(block.copy(text = beforeText))
+                                                                add(newTable)
+                                                                if (afterText.isNotBlank()) {
+                                                                    add(NoteBlock(type = NoteBlockType.PARAGRAPH, text = afterText, align = block.align))
+                                                                }
+                                                            }
+                                                            val mutable = docDraft.blocks.toMutableList()
+                                                            mutable.removeAt(currentIdx)
+                                                            mutable.addAll(currentIdx, replacement)
+                                                            docDraft = docDraft.copy(blocks = mutable)
+                                                            activeBlockId = newTable.id
+                                                            return@BasicTextField
+                                                        }
+                                                    }
+
+                                                    // 2. Pasted Markdown or multi-paragraph text
+                                                    if (insertedText.contains('\n') || NoteOutlineManager.containsMarkdownSyntax(insertedText)) {
+                                                        val pastedBlocks = NoteOutlineManager.parsePastedTextIntoBlocks(
+                                                            pastedText = insertedText,
+                                                            align = block.align
+                                                        )
+                                                        val isStructuredPaste = pastedBlocks.size > 1 ||
+                                                            pastedBlocks.any { it.type != NoteBlockType.PARAGRAPH }
+
+                                                        if (isStructuredPaste && pastedBlocks.isNotEmpty()) {
+                                                            val currentIdx = docDraft.blocks.indexOfFirst { it.id == block.id }
+                                                            if (currentIdx >= 0) {
+                                                                if (beforeText.isBlank() && afterText.isBlank() && pastedBlocks.size == 1 && isEditableTextBlock(pastedBlocks[0].type)) {
+                                                                    val converted = pastedBlocks[0]
+                                                                    val convertedVal = TextFieldValue(
+                                                                        text = converted.text,
+                                                                        selection = TextRange(converted.text.length)
+                                                                    )
+                                                                    fieldValue = convertedVal
+                                                                    textSelections = textSelections + (block.id to convertedVal.selection)
+                                                                    docDraft = docDraft.copy(
+                                                                        blocks = docDraft.blocks.map {
+                                                                            if (it.id == block.id) {
+                                                                                it.copy(
+                                                                                    type = converted.type,
+                                                                                    headingLevel = converted.headingLevel,
+                                                                                    text = converted.text
+                                                                                )
+                                                                            } else {
+                                                                                it
+                                                                            }
+                                                                        }
+                                                                    )
+                                                                    return@BasicTextField
+                                                                }
+                                                                val replacement = buildList {
+                                                                    if (beforeText.isNotBlank()) add(block.copy(text = beforeText))
+                                                                    addAll(pastedBlocks)
+                                                                    if (afterText.isNotBlank()) {
+                                                                        add(NoteBlock(type = NoteBlockType.PARAGRAPH, text = afterText, align = block.align))
+                                                                    }
+                                                                }
+                                                                val mutable = docDraft.blocks.toMutableList()
+                                                                mutable.removeAt(currentIdx)
+                                                                mutable.addAll(currentIdx, replacement)
+                                                                docDraft = docDraft.copy(blocks = mutable)
+                                                                val lastInserted = pastedBlocks.last()
+                                                                activeBlockId = lastInserted.id
+                                                                if (isEditableTextBlock(lastInserted.type)) {
+                                                                    textSelections = textSelections + (lastInserted.id to TextRange(lastInserted.text.length))
+                                                                }
+                                                                return@BasicTextField
+                                                            }
+                                                        } else {
+                                                            val normalizedInline = NoteOutlineManager.normalizeInlineMarkdown(insertedText)
+                                                            if (normalizedInline != insertedText) {
+                                                                val cleanedFull = pasteSlice.before + normalizedInline + pasteSlice.after
+                                                                val nextCursor = (pasteSlice.before.length + normalizedInline.length)
+                                                                    .coerceIn(0, cleanedFull.length)
+                                                                val cleanedVal = TextFieldValue(
+                                                                    text = cleanedFull,
+                                                                    selection = TextRange(nextCursor)
+                                                                )
+                                                                fieldValue = cleanedVal
+                                                                textSelections = textSelections + (block.id to cleanedVal.selection)
+                                                                docDraft = docDraft.copy(
+                                                                    blocks = docDraft.blocks.map {
+                                                                        if (it.id == block.id) it.copy(text = cleanedFull) else it
+                                                                    }
+                                                                )
+                                                                return@BasicTextField
+                                                            }
+                                                        }
+                                                    }
+                                                }
+
+                                                // Pressing Enter in a Heading seamlessly creates a Paragraph below
+                                                if (block.type == NoteBlockType.HEADING &&
+                                                    !block.text.contains('\n') &&
+                                                    nextVal.text.length == block.text.length + 1 &&
+                                                    nextVal.text.contains('\n')
+                                                ) {
+                                                    val newlineIdx = nextVal.text.indexOf('\n')
+                                                    val headingPart = nextVal.text.substring(0, newlineIdx)
+                                                    val nextParagraphText = nextVal.text.substring(newlineIdx + 1)
+                                                    val newParagraph = NoteBlock(
+                                                        type = NoteBlockType.PARAGRAPH,
+                                                        text = nextParagraphText,
+                                                        align = block.align
+                                                    )
+                                                    val currentIdx = docDraft.blocks.indexOfFirst { it.id == block.id }
+                                                    if (currentIdx >= 0) {
+                                                        val mutable = docDraft.blocks.toMutableList()
+                                                        mutable[currentIdx] = block.copy(text = headingPart)
+                                                        mutable.add(currentIdx + 1, newParagraph)
+                                                        docDraft = docDraft.copy(blocks = mutable)
+                                                        activeBlockId = newParagraph.id
+                                                        textSelections = textSelections + (newParagraph.id to TextRange(0))
+                                                        return@BasicTextField
+                                                    }
+                                                }
+
                                                 if (block.type == NoteBlockType.PARAGRAPH) {
                                                     val parsedHeading = NoteOutlineManager.parseMarkdownHeadingPrefix(nextVal.text)
                                                     if (parsedHeading != null) {
@@ -1010,25 +1873,36 @@ private fun NoteEditorView(
                                                                 }
                                                             }
                                                         )
-                                                        return@OutlinedTextField
+                                                        return@BasicTextField
                                                     }
 
-                                                    if (nextVal.text.contains('\n') && nextVal.text.length - block.text.length >= 2) {
-                                                        val pastedBlocks = NoteOutlineManager.parsePastedTextIntoBlocks(
-                                                            pastedText = nextVal.text,
-                                                            align = block.align
+                                                    val parsedList = NoteOutlineManager.parseMarkdownListPrefix(nextVal.text)
+                                                    if (parsedList != null) {
+                                                        val removedChars = (nextVal.text.length - parsedList.strippedText.length)
+                                                            .coerceAtLeast(0)
+                                                        val selStart = (nextVal.selection.start - removedChars)
+                                                            .coerceIn(0, parsedList.strippedText.length)
+                                                        val selEnd = (nextVal.selection.end - removedChars)
+                                                            .coerceIn(0, parsedList.strippedText.length)
+                                                        val adjustedVal = TextFieldValue(
+                                                            text = parsedList.strippedText,
+                                                            selection = TextRange(selStart, selEnd)
                                                         )
-                                                        if (pastedBlocks.any { it.type == NoteBlockType.HEADING }) {
-                                                            val currentIdx = docDraft.blocks.indexOfFirst { it.id == block.id }
-                                                            if (currentIdx >= 0) {
-                                                                val mutable = docDraft.blocks.toMutableList()
-                                                                mutable.removeAt(currentIdx)
-                                                                mutable.addAll(currentIdx, pastedBlocks)
-                                                                docDraft = docDraft.copy(blocks = mutable)
-                                                                activeBlockId = pastedBlocks.last().id
-                                                                return@OutlinedTextField
+                                                        fieldValue = adjustedVal
+                                                        textSelections = textSelections + (block.id to adjustedVal.selection)
+                                                        docDraft = docDraft.copy(
+                                                            blocks = docDraft.blocks.map {
+                                                                if (it.id == block.id) {
+                                                                    it.copy(
+                                                                        type = parsedList.type,
+                                                                        text = parsedList.strippedText
+                                                                    )
+                                                                } else {
+                                                                    it
+                                                                }
                                                             }
-                                                        }
+                                                        )
+                                                        return@BasicTextField
                                                     }
                                                 }
 
@@ -1040,304 +1914,244 @@ private fun NoteEditorView(
                                                     }
                                                 )
                                             },
-                                            placeholder = {
-                                                Text(
-                                                    when (block.type) {
-                                                        NoteBlockType.HEADING -> "Heading ${block.headingLevel}"
-                                                        NoteBlockType.BULLET_LIST -> "List item"
-                                                        NoteBlockType.NUMBERED_LIST -> "Numbered item"
-                                                        else -> "Write study notes..."
-                                                    }
-                                                )
-                                            },
+                                            visualTransformation = editorVisualTransformation,
                                             textStyle = textStyle.copy(
                                                 textAlign = resolvedAlign,
-                                                color = MaterialTheme.colorScheme.onSurface
+                                                color = MaterialTheme.colorScheme.onBackground
                                             ),
-                                            colors = OutlinedTextFieldDefaults.colors(
-                                                focusedBorderColor = Color.Transparent,
-                                                unfocusedBorderColor = Color.Transparent
-                                            ),
+                                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                                             modifier = Modifier
                                                 .weight(1f)
+                                                .defaultMinSize(minHeight = 26.dp)
                                                 .onFocusChanged { focusState ->
                                                     if (focusState.isFocused) activeBlockId = block.id
+                                                },
+                                            decorationBox = { innerTextField ->
+                                                Box(modifier = Modifier.fillMaxWidth()) {
+                                                    if (fieldValue.text.isEmpty() && (isActiveText || docDraft.blocks.size == 1)) {
+                                                        Text(
+                                                            text = when (block.type) {
+                                                                NoteBlockType.HEADING -> "Heading ${block.headingLevel}"
+                                                                NoteBlockType.BULLET_LIST -> "List item"
+                                                                NoteBlockType.NUMBERED_LIST -> "Numbered item"
+                                                                else -> "Start writing your note..."
+                                                            },
+                                                            style = textStyle.copy(textAlign = resolvedAlign),
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                                                            modifier = Modifier.fillMaxWidth()
+                                                        )
+                                                    }
+                                                    innerTextField()
                                                 }
+                                            }
                                         )
-                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                            if (index > 0) {
-                                                IconButton(onClick = { moveBlock(block.id, -1) }, modifier = Modifier.size(24.dp)) {
-                                                    Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = "Move block up", modifier = Modifier.size(15.dp))
-                                                }
-                                            }
-                                            if (index < docDraft.blocks.lastIndex) {
-                                                IconButton(onClick = { moveBlock(block.id, 1) }, modifier = Modifier.size(24.dp)) {
-                                                    Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Move block down", modifier = Modifier.size(15.dp))
-                                                }
-                                            }
-                                            if (docDraft.blocks.size > 1) {
-                                                IconButton(
-                                                    onClick = {
-                                                        val remaining = docDraft.blocks.filterNot { it.id == block.id }
-                                                        docDraft = docDraft.copy(blocks = remaining)
-                                                        if (activeBlockId == block.id) {
-                                                            activeBlockId = remaining.firstOrNull()?.id
-                                                        }
-                                                    },
-                                                    modifier = Modifier.size(26.dp)
-                                                ) {
-                                                    Icon(Icons.Rounded.Close, contentDescription = "Remove block", modifier = Modifier.size(15.dp))
-                                                }
-                                            }
-                                        }
                                     }
                                 }
-                            }
-                        }
 
-                        NoteBlockType.TABLE -> {
-                            if (isPreviewMode) {
-                                SelectionContainer {
+                                NoteBlockType.TABLE -> {
                                     NoteTableBlockCard(
                                         block = block,
-                                        onRowsChange = {},
-                                        onRemoveBlock = {},
-                                        isPreviewMode = true,
-                                        canMoveUp = false,
-                                        canMoveDown = false
+                                        onRowsChange = { updatedRows ->
+                                            if (isFullDocumentSelected) isFullDocumentSelected = false
+                                            docDraft = docDraft.copy(
+                                                blocks = docDraft.blocks.map {
+                                                    if (it.id == block.id) it.copy(tableRows = updatedRows) else it
+                                                }
+                                            )
+                                        },
+                                        onRemoveBlock = { removeBlock(block.id) },
+                                        isPreviewMode = false,
+                                        isActive = activeBlockId == block.id,
+                                        isDocumentSelected = isFullDocumentSelected,
+                                        onSelectBlock = {
+                                            if (isFullDocumentSelected) isFullDocumentSelected = false
+                                            activeBlockId = block.id
+                                        },
+                                        onColumnWidthsChange = { updatedWidths ->
+                                            docDraft = docDraft.copy(
+                                                blocks = docDraft.blocks.map {
+                                                    if (it.id == block.id) it.copy(tableColumnWidthsDp = updatedWidths) else it
+                                                }
+                                            )
+                                        },
+                                        onCopyTable = { rows, widths -> copyTableToClipboard(rows, widths) },
+                                        canMoveUp = index > 0,
+                                        canMoveDown = index < docDraft.blocks.lastIndex,
+                                        onMoveUp = { moveBlock(block.id, -1) },
+                                        onMoveDown = { moveBlock(block.id, 1) }
                                     )
                                 }
-                            } else {
-                                NoteTableBlockCard(
-                                    block = block,
-                                    onRowsChange = { updatedRows ->
-                                        docDraft = docDraft.copy(
-                                            blocks = docDraft.blocks.map {
-                                                if (it.id == block.id) it.copy(tableRows = updatedRows) else it
+
+                                NoteBlockType.IMAGE -> {
+                                    val file = block.attachmentFileName
+                                        ?.takeIf { it.isNotBlank() }
+                                        ?.let { runCatching { noteFileProvider(it) }.getOrNull() }
+                                    NoteImageBlockCard(
+                                        block = block,
+                                        imageFile = file,
+                                        onCaptionChange = { caption ->
+                                            if (isFullDocumentSelected) isFullDocumentSelected = false
+                                            docDraft = docDraft.copy(
+                                                blocks = docDraft.blocks.map {
+                                                    if (it.id == block.id) it.copy(text = caption) else it
+                                                }
+                                            )
+                                        },
+                                        onRemoveBlock = { removeBlock(block.id) },
+                                        isPreviewMode = false,
+                                        isSelected = activeBlockId == block.id,
+                                        isDocumentSelected = isFullDocumentSelected,
+                                        onSelectBlock = {
+                                            if (isFullDocumentSelected) isFullDocumentSelected = false
+                                            activeBlockId = block.id
+                                        },
+                                        onWidthFractionChange = { updatedFraction ->
+                                            val safeFraction = if (updatedFraction.isFinite() && updatedFraction > 0f) {
+                                                updatedFraction.coerceIn(0.28f, 1.0f)
+                                            } else {
+                                                1.0f
                                             }
-                                        )
-                                    },
-                                    onRemoveBlock = {
-                                        docDraft = docDraft.copy(
-                                            blocks = docDraft.blocks.filterNot { it.id == block.id }
-                                        )
-                                    },
-                                    isPreviewMode = false,
-                                    canMoveUp = index > 0,
-                                    canMoveDown = index < docDraft.blocks.lastIndex,
-                                    onMoveUp = { moveBlock(block.id, -1) },
-                                    onMoveDown = { moveBlock(block.id, 1) }
-                                )
+                                            docDraft = docDraft.copy(
+                                                blocks = docDraft.blocks.map {
+                                                    if (it.id == block.id) {
+                                                        it.copy(displayWidthFraction = safeFraction)
+                                                    } else {
+                                                        it
+                                                    }
+                                                }
+                                            )
+                                        },
+                                        onAlignmentChange = { align ->
+                                            docDraft = docDraft.copy(
+                                                blocks = docDraft.blocks.map {
+                                                    if (it.id == block.id) it.copy(align = align) else it
+                                                }
+                                            )
+                                        },
+                                        canMoveUp = index > 0,
+                                        canMoveDown = index < docDraft.blocks.lastIndex,
+                                        onMoveUp = { moveBlock(block.id, -1) },
+                                        onMoveDown = { moveBlock(block.id, 1) }
+                                    )
+                                }
+
+                                NoteBlockType.DOCUMENT -> {
+                                    val file = block.attachmentFileName
+                                        ?.takeIf { it.isNotBlank() }
+                                        ?.let { runCatching { noteFileProvider(it) }.getOrNull() }
+                                    NoteDocumentAttachmentCard(
+                                        block = block,
+                                        documentFile = file,
+                                        onOpenExternally = {
+                                            block.attachmentFileName?.takeIf { it.isNotBlank() }?.let { storedName ->
+                                                onOpenDocumentExternally(
+                                                    storedName,
+                                                    block.attachmentMimeType.orEmpty()
+                                                )
+                                            }
+                                        },
+                                        onRemoveBlock = { removeBlock(block.id) },
+                                        isPreviewMode = false,
+                                        isDocumentSelected = isFullDocumentSelected,
+                                        canMoveUp = index > 0,
+                                        canMoveDown = index < docDraft.blocks.lastIndex,
+                                        onMoveUp = { moveBlock(block.id, -1) },
+                                        onMoveDown = { moveBlock(block.id, 1) }
+                                    )
+                                }
                             }
                         }
 
-                        NoteBlockType.IMAGE -> {
-                            val file = block.attachmentFileName?.let(noteFileProvider)
-                            NoteImageBlockCard(
-                                block = block,
-                                imageFile = file,
-                                onCaptionChange = { caption ->
-                                    if (isEditing) {
-                                        docDraft = docDraft.copy(
-                                            blocks = docDraft.blocks.map {
-                                                if (it.id == block.id) it.copy(text = caption) else it
-                                            }
-                                        )
-                                    }
-                                },
-                                onRemoveBlock = {
-                                    if (isEditing) {
-                                        docDraft = docDraft.copy(
-                                            blocks = docDraft.blocks.filterNot { it.id == block.id }
-                                        )
-                                    }
-                                },
-                                isPreviewMode = isPreviewMode,
-                                canMoveUp = index > 0,
-                                canMoveDown = index < docDraft.blocks.lastIndex,
-                                onMoveUp = if (isEditing) ({ moveBlock(block.id, -1) }) else null,
-                                onMoveDown = if (isEditing) ({ moveBlock(block.id, 1) }) else null
-                            )
-                        }
-
-                        NoteBlockType.DOCUMENT -> {
-                            val file = block.attachmentFileName?.let(noteFileProvider)
-                            NoteDocumentAttachmentCard(
-                                block = block,
-                                documentFile = file,
-                                onOpenExternally = {
-                                    block.attachmentFileName?.let { storedName ->
-                                        onOpenDocumentExternally(
-                                            storedName,
-                                            block.attachmentMimeType.orEmpty()
-                                        )
-                                    }
-                                },
-                                onRemoveBlock = {
-                                    if (isEditing) {
-                                        docDraft = docDraft.copy(
-                                            blocks = docDraft.blocks.filterNot { it.id == block.id }
-                                        )
-                                    }
-                                },
-                                isPreviewMode = isPreviewMode,
-                                canMoveUp = index > 0,
-                                canMoveDown = index < docDraft.blocks.lastIndex,
-                                onMoveUp = if (isEditing) ({ moveBlock(block.id, -1) }) else null,
-                                onMoveDown = if (isEditing) ({ moveBlock(block.id, 1) }) else null
-                            )
-                        }
-                    }
-                }
-
-                if (isPreviewMode && noteAppearsEmpty) {
-                    item(key = "read_only_empty_hint") {
-                        RushGlassSubSurface(
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                        // Natural Docs-like clickable page tail to continue writing without boxed footer buttons
+                        item(key = "docs_canvas_tail") {
+                            Box(
+                                contentAlignment = Alignment.TopStart,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(20.dp)
+                                    .height(140.dp)
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null
+                                    ) {
+                                        if (isFullDocumentSelected) isFullDocumentSelected = false
+                                        val last = docDraft.blocks.lastOrNull()
+                                        if (last != null && last.type == NoteBlockType.PARAGRAPH && last.text.isEmpty()) {
+                                            activeBlockId = last.id
+                                        } else {
+                                            val nextParagraph = NoteBlock(type = NoteBlockType.PARAGRAPH, text = "")
+                                            docDraft = docDraft.copy(blocks = docDraft.blocks + nextParagraph)
+                                            activeBlockId = nextParagraph.id
+                                        }
+                                    }
+                                    .padding(top = 12.dp, start = 8.dp)
                             ) {
                                 Text(
-                                    text = "This note is currently empty.",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = "Notes open in read-only mode to prevent accidental changes. Tap Edit above to start writing.",
+                                    text = "Tap to add a paragraph...",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    textAlign = TextAlign.Center
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
                                 )
                             }
                         }
                     }
                 }
-
-                if (isEditing) {
-                    item(key = "add_block_footer") {
-                        Column(
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 4.dp)
-                        ) {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                OutlinedButton(
-                                    onClick = {
-                                        insertBlocksAfterActive(listOf(NoteBlock(type = NoteBlockType.PARAGRAPH, text = "")))
-                                    },
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Add Paragraph", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                                OutlinedButton(
-                                    onClick = {
-                                        insertBlocksAfterActive(listOf(NoteBlock(type = NoteBlockType.HEADING, headingLevel = 2, text = "")))
-                                    },
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Icon(Icons.Rounded.Title, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Add Heading", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                            }
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                OutlinedButton(
-                                    onClick = { showTableSizeDialog = true },
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Icon(Icons.Rounded.TableChart, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Add Table", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                                OutlinedButton(
-                                    onClick = { imagePicker.launch("image/*") },
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Icon(Icons.Rounded.Image, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Add Image", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                            }
-                            FilledTonalButton(
-                                onClick = { docPicker.launch(NOTE_DOCUMENT_MIME_TYPES) },
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Upload PDF / DOC", maxLines = 1)
-                            }
-                        }
-                    }
                 }
-            }
 
-            // Collapsible Word-style Navigation Pane overlay docked on the right side.
-            // Does not permanently occupy screen width when closed.
-            AnimatedVisibility(
-                visible = isNavPaneOpen,
-                enter = fadeIn(),
-                exit = fadeOut(),
-                modifier = Modifier.matchParentSize()
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.22f))
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null
-                        ) {
-                            isNavPaneOpen = false
-                        }
-                )
-            }
+                // Collapsible Word-style Navigation Pane overlay docked on the right side.
+                // Explicitly qualified so Kotlin resolves top-level AnimatedVisibility inside Box.
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = isNavPaneOpen,
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                    modifier = Modifier.matchParentSize()
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = 0.22f))
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) {
+                                isNavPaneOpen = false
+                            }
+                    )
+                }
 
-            AnimatedVisibility(
-                visible = isNavPaneOpen,
-                enter = slideInHorizontally(initialOffsetX = { it }) + fadeIn(),
-                exit = slideOutHorizontally(targetOffsetX = { it }) + fadeOut(),
-                modifier = Modifier.align(Alignment.CenterEnd)
-            ) {
-                DeckNotesNavigationPane(
-                    outlineItems = outlineItems,
-                    activeHeadingId = activeHeadingId,
-                    onSelectHeading = { item ->
-                        clickedHeadingOverride = item.blockId
-                        activeBlockId = item.blockId
-                        scope.launch {
-                            if (item.blockIndex in docDraft.blocks.indices) {
-                                isProgrammaticScroll = true
-                                try {
-                                    listState.animateScrollToItem(item.blockIndex)
-                                } finally {
-                                    isProgrammaticScroll = false
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = isNavPaneOpen,
+                    enter = slideInHorizontally(initialOffsetX = { it }) + fadeIn(),
+                    exit = slideOutHorizontally(targetOffsetX = { it }) + fadeOut(),
+                    modifier = Modifier.align(Alignment.CenterEnd)
+                ) {
+                    DeckNotesNavigationPane(
+                        outlineItems = outlineItems,
+                        activeHeadingId = activeHeadingId,
+                        onSelectHeading = { item ->
+                            clickedHeadingOverride = item.blockId
+                            activeBlockId = item.blockId
+                            scope.launch {
+                                if (item.blockIndex in docDraft.blocks.indices) {
+                                    isProgrammaticScroll = true
+                                    try {
+                                        if (isPreviewMode) {
+                                            val targetY = previewBlockOffsetsPx[item.blockIndex] ?: 0
+                                            previewScrollState.animateScrollTo(targetY.coerceAtLeast(0))
+                                        } else {
+                                            listState.animateScrollToItem(item.blockIndex)
+                                        }
+                                    } finally {
+                                        isProgrammaticScroll = false
+                                    }
                                 }
                             }
-                        }
-                    },
-                    onClose = { isNavPaneOpen = false },
-                    modifier = Modifier
-                        .fillMaxHeight()
-                        .widthIn(min = 220.dp, max = 280.dp)
-                        .fillMaxWidth(0.72f)
-                )
+                        },
+                        onClose = { isNavPaneOpen = false },
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .widthIn(min = 220.dp, max = 280.dp)
+                            .fillMaxWidth(0.72f)
+                    )
+                }
             }
         }
     }
@@ -1478,6 +2292,12 @@ private val NOTE_DOCUMENT_MIME_TYPES = arrayOf(
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     "application/msword",
     "application/vnd.ms-word",
+    "text/plain",
+    "text/markdown",
+    "text/csv",
+    "text/comma-separated-values",
+    "application/rtf",
+    "text/rtf",
     "application/octet-stream"
 )
 
@@ -1486,3 +2306,32 @@ private fun isEditableTextBlock(type: NoteBlockType): Boolean =
         type == NoteBlockType.PARAGRAPH ||
         type == NoteBlockType.BULLET_LIST ||
         type == NoteBlockType.NUMBERED_LIST
+
+private data class InsertedPasteSlice(
+    val before: String,
+    val inserted: String,
+    val after: String
+)
+
+private fun extractInsertedPasteSlice(oldText: String, newText: String): InsertedPasteSlice? {
+    if (oldText == newText || newText.isEmpty()) return null
+    var prefix = 0
+    val minLen = minOf(oldText.length, newText.length)
+    while (prefix < minLen && oldText[prefix] == newText[prefix]) {
+        prefix++
+    }
+    var suffix = 0
+    while (suffix < (minLen - prefix) &&
+        oldText[oldText.length - 1 - suffix] == newText[newText.length - 1 - suffix]
+    ) {
+        suffix++
+    }
+    val insertedEnd = newText.length - suffix
+    if (insertedEnd <= prefix) return null
+    val inserted = newText.substring(prefix, insertedEnd)
+    return InsertedPasteSlice(
+        before = newText.substring(0, prefix),
+        inserted = inserted,
+        after = newText.substring(insertedEnd)
+    )
+}
