@@ -829,10 +829,17 @@ object NoteOutlineManager {
                 }
                 NoteBlockType.TABLE -> serializeTableToClipboard(block.tableRows)
                 NoteBlockType.IMAGE -> {
-                    val label = block.text.trim()
-                        .ifBlank { block.attachmentDisplayName?.trim().orEmpty() }
-                        .ifBlank { block.attachmentFileName?.trim().orEmpty() }
-                        .ifBlank { "Image" }
+                    val caption = block.text.trim()
+                    val displayName = block.attachmentDisplayName?.trim().orEmpty()
+                    val fileName = block.attachmentFileName?.trim().orEmpty()
+                    val label = when {
+                        displayName.isNotEmpty() && caption.isNotEmpty() && !caption.equals(displayName, ignoreCase = true) ->
+                            "$displayName — $caption"
+                        caption.isNotEmpty() -> caption
+                        displayName.isNotEmpty() -> displayName
+                        fileName.isNotEmpty() -> fileName
+                        else -> "Image"
+                    }
                     "[Image: $label]"
                 }
                 NoteBlockType.DOCUMENT -> {
@@ -932,10 +939,17 @@ object NoteOutlineManager {
                 }
                 NoteBlockType.IMAGE -> {
                     closeListIfOpen()
-                    val label = block.text.trim()
-                        .ifBlank { block.attachmentDisplayName?.trim().orEmpty() }
-                        .ifBlank { block.attachmentFileName?.trim().orEmpty() }
-                        .ifBlank { "Image" }
+                    val caption = block.text.trim()
+                    val displayName = block.attachmentDisplayName?.trim().orEmpty()
+                    val fileName = block.attachmentFileName?.trim().orEmpty()
+                    val label = when {
+                        displayName.isNotEmpty() && caption.isNotEmpty() && !caption.equals(displayName, ignoreCase = true) ->
+                            "$displayName — $caption"
+                        caption.isNotEmpty() -> caption
+                        displayName.isNotEmpty() -> displayName
+                        fileName.isNotEmpty() -> fileName
+                        else -> "Image"
+                    }
                     sb.append("<figure").append(alignAttr).append("><figcaption>[Image: ")
                         .append(escapeHtml(label))
                         .append("]</figcaption></figure>")
