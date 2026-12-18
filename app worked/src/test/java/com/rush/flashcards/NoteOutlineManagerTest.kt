@@ -1,0 +1,217 @@
+package com.rush.flashcards
+
+import com.rush.flashcards.data.local.entity.NoteBlock
+import com.rush.flashcards.data.local.entity.NoteBlockType
+import com.rush.flashcards.domain.NoteOutlineManager
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+class NoteOutlineManagerTest {
+
+    @Test
+    fun `extractOutline builds hierarchical H1-H3 items, excludes paragraphs, and keeps duplicate headings distinct`() {
+        val blocks = listOf(
+            NoteBlock(id = "b1", type = NoteBlockType.HEADING, headingLevel = 1, text = "**Cardiology**"),
+            NoteBlock(id = "b2", type = NoteBlockType.PARAGRAPH, text = "IMPORTANT PARAGRAPH THAT LOOKS LIKE A TITLE"),
+            NoteBlock(id = "b3", type = NoteBlockType.HEADING, headingLevel = 2, text = "Summary"),
+            NoteBlock(id = "b4", type = NoteBlockType.BULLET_LIST, text = "Bullet point"),
+            NoteBlock(id = "b5", type = NoteBlockType.HEADING, headingLevel = 3, text = "*Diagnostics*"),
+            NoteBlock(id = "b6", type = NoteBlockType.HEADING, headingLevel = 2, text = "Summary")
+        )
+
+        val outline = NoteOutlineManager.extractOutline(blocks)
+        assertEquals(4, outline.size)
+
+        assertEquals("b1", outline[0].blockId)
+        assertEquals(1, outline[0].level)
+        assertEquals("Cardiology", outline[0].title)
+        assertEquals(0, outline[0].blockIndex)
+
+        assertEquals("b3", outline[1].blockId)
+        assertEquals(2, outline[1].level)
+        assertEquals("Summary", outline[1].title)
+        assertEquals(2, outline[1].blockIndex)
+
+        assertEquals("b5", outline[2].blockId)
+        assertEquals(3, outline[2].level)
+        assertEquals("Diagnostics", outline[2].title)
+        assertEquals(4, outline[2].blockIndex)
+
+        // Duplicate title preserves unique stable identifier and blockIndex
+        assertEquals("b6", outline[3].blockId)
+        assertEquals(2, outline[3].level)
+        assertEquals("Summary", outline[3].title)
+        assertEquals(5, outline[3].blockIndex)
+        assertNotEquals(outline[1].blockId, outline[3].blockId)
+    }
+
+    @Test
+    fun `parseMarkdownHeadingPrefix strictly recognizes H1-H3 without misclassifying paragraphs or hashtags`() {
+        val h1 = NoteOutlineManager.parseMarkdownHeadingPrefix("# Anatomy Overview")
+        assertEquals(1, h1?.level)
+        assertEquals("Anatomy Overview", h1?.strippedText)
+
+        val h2 = NoteOutlineManager.parseMarkdownHeadingPrefix("## Renal Glomerulus")
+        assertEquals(2, h2?.level)
+        assertEquals("Renal Glomerulus", h2?.strippedText)
+
+        val h3 = NoteOutlineManager.parseMarkdownHeadingPrefix("### Filtration Barrier")
+        assertEquals(3, h3?.level)
+        assertEquals("Filtration Barrier", h3?.strippedText)
+
+        // Must not treat hashtags, H4, ordinary prose, or multi-line blocks as H1-H3
+        assertNull(NoteOutlineManager.parseMarkdownHeadingPrefix("#highYield"))
+        assertNull(NoteOutlineManager.parseMarkdownHeadingPrefix("#### Level Four"))
+        assertNull(NoteOutlineManager.parseMarkdownHeadingPrefix("This is an ordinary paragraph sentence."))
+        assertNull(NoteOutlineManager.parseMarkdownHeadingPrefix("SUMMARY OF CHAPTER 1:"))
+        assertNull(NoteOutlineManager.parseMarkdownHeadingPrefix("# Line 1\nSecond line"))
+    }
+
+    @Test
+    fun `parsePastedTextIntoBlocks extracts H1-H3 headings while keeping ordinary paragraphs as PARAGRAPH`() {
+        val pasted = """
+            # Cardiovascular System
+            Normal intro paragraph line one
+            still same paragraph.
+
+            ## Heart Valves
+            ### Mitral Valve
+            Ordinary prose describing regurgitation.
+            #hashtag stays inside paragraph text.
+        """.trimIndent()
+
+        val blocks = NoteOutlineManager.parsePastedTextIntoBlocks(pasted)
+        assertEquals(5, blocks.size)
+
+        assertEquals(NoteBlockType.HEADING, blocks[0].type)
+        assertEquals(1, blocks[0].headingLevel)
+        assertEquals("Cardiovascular System", blocks[0].text)
+
+        assertEquals(NoteBlockType.PARAGRAPH, blocks[1].type)
+        assertEquals("Normal intro paragraph line one\nstill same paragraph.", blocks[1].text)
+
+        assertEquals(NoteBlockType.HEADING, blocks[2].type)
+        assertEquals(2, blocks[2].headingLevel)
+        assertEquals("Heart Valves", blocks[2].text)
+
+        assertEquals(NoteBlockType.HEADING, blocks[3].type)
+        assertEquals(3, blocks[3].headingLevel)
+        assertEquals("Mitral Valve", blocks[3].text)
+
+        assertEquals(NoteBlockType.PARAGRAPH, blocks[4].type)
+    }
+
+    @Test
+    fun `resolveActiveHeadingId highlights currently viewed section and tracks forward or backward scroll`() {
+        val blocks = listOf(
+            NoteBlock(id = "p_intro", type = NoteBlockType.PARAGRAPH, text = "Preface"),
+            NoteBlock(id = "h1", type = NoteBlockType.HEADING, headingLevel = 1, text = "Section 1"),
+            NoteBlock(id = "p1", type = NoteBlockType.PARAGRAPH, text = "Body 1"),
+            NoteBlock(id = "h2", type = NoteBlockType.HEADING, headingLevel = 2, text = "Section 2"),
+            NoteBlock(id = "p2", type = NoteBlockType.PARAGRAPH, text = "Body 2")
+        )
+
+        // Above first heading, falls back to first visible heading
+        assertEquals(
+            "h1",
+            NoteOutlineManager.resolveActiveHeadingId(
+                blocks = blocks,
+                firstVisibleBlockIndex = 0,
+                visibleBlockIndices = listOf(0, 1, 2)
+            )
+        )
+
+        // Inside Section 1 body
+        assertEquals(
+            "h1",
+            NoteOutlineManager.resolveActiveHeadingId(
+                blocks = blocks,
+                firstVisibleBlockIndex = 2,
+                visibleBlockIndices = listOf(2, 3)
+            )
+        )
+
+        // Inside Section 2 body
+        assertEquals(
+            "h2",
+            NoteOutlineManager.resolveActiveHeadingId(
+                blocks = blocks,
+                firstVisibleBlockIndex = 4,
+                visibleBlockIndices = listOf(4)
+            )
+        )
+    }
+
+    @Test
+    fun `applyBlockStyleToSelection converts highlighted text into heading and splits surrounding prose`() {
+        val initial = listOf(
+            NoteBlock(
+                id = "p1",
+                type = NoteBlockType.PARAGRAPH,
+                text = "Intro line\nKey Topic\nFollow-up body"
+            )
+        )
+        val start = initial[0].text.indexOf("Key Topic")
+        val end = start + "Key Topic".length
+
+        val result = NoteOutlineManager.applyBlockStyleToSelection(
+            blocks = initial,
+            targetBlockId = "p1",
+            selectionStart = start,
+            selectionEnd = end,
+            targetType = NoteBlockType.HEADING,
+            headingLevel = 2
+        )
+
+        assertEquals(3, result.blocks.size)
+        assertEquals(NoteBlockType.PARAGRAPH, result.blocks[0].type)
+        assertEquals("Intro line", result.blocks[0].text)
+        assertEquals(NoteBlockType.HEADING, result.blocks[1].type)
+        assertEquals(2, result.blocks[1].headingLevel)
+        assertEquals("Key Topic", result.blocks[1].text)
+        assertEquals(result.blocks[1].id, result.focusedBlockId)
+        assertEquals(NoteBlockType.PARAGRAPH, result.blocks[2].type)
+        assertEquals("Follow-up body", result.blocks[2].text)
+
+        // Converting the heading back to paragraph with collapsed cursor updates in place
+        val reverted = NoteOutlineManager.applyBlockStyleToSelection(
+            blocks = result.blocks,
+            targetBlockId = result.focusedBlockId,
+            selectionStart = 0,
+            selectionEnd = 0,
+            targetType = NoteBlockType.PARAGRAPH
+        )
+        assertEquals(3, reverted.blocks.size)
+        assertEquals(NoteBlockType.PARAGRAPH, reverted.blocks[1].type)
+    }
+
+    @Test
+    fun `table clipboard serialize and parse preserve rows, multi-line cells, and inline formatting`() {
+        val rows = listOf(
+            listOf("**Drug**", "__Mechanism__", "*Adverse Effect*"),
+            listOf("Lisinopril", "ACE inhibitor\nReduces Ang II", "Dry cough")
+        )
+
+        val tsv = NoteOutlineManager.serializeTableToClipboard(rows)
+        val parsedTsv = NoteOutlineManager.parseTableFromClipboard(tsv)
+        assertNotNull(parsedTsv)
+        assertEquals(rows, parsedTsv)
+
+        val markdownTable = """
+            | **Enzyme** | Role |
+            | --- | --- |
+            | *Hexokinase* | Phosphorylates glucose |
+        """.trimIndent()
+        val parsedMd = NoteOutlineManager.parseTableFromClipboard(markdownTable)
+        assertNotNull(parsedMd)
+        assertEquals(2, parsedMd!!.size)
+        assertEquals(listOf("**Enzyme**", "Role"), parsedMd[0])
+        assertEquals(listOf("*Hexokinase*", "Phosphorylates glucose"), parsedMd[1])
+
+        // Regular prose must never be misparsed as a table
+        assertNull(NoteOutlineManager.parseTableFromClipboard("Just a normal study note paragraph."))
+    }
+}
