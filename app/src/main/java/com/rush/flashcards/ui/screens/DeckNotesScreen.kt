@@ -9,7 +9,6 @@ import android.provider.MediaStore
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -1290,7 +1289,7 @@ private fun NoteEditorView(
 
             // Collapsible Word-style Navigation Pane overlay docked on the right side.
             // Does not permanently occupy screen width when closed.
-            AnimatedVisibility(
+            androidx.compose.animation.AnimatedVisibility(
                 visible = isNavPaneOpen,
                 enter = fadeIn(),
                 exit = fadeOut(),
@@ -1309,7 +1308,7 @@ private fun NoteEditorView(
                 )
             }
 
-            AnimatedVisibility(
+            androidx.compose.animation.AnimatedVisibility(
                 visible = isNavPaneOpen,
                 enter = slideInHorizontally(initialOffsetX = { it }) + fadeIn(),
                 exit = slideOutHorizontally(targetOffsetX = { it }) + fadeOut(),
