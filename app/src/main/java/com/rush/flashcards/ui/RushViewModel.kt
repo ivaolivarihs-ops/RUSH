@@ -2473,25 +2473,38 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
 
     fun createBlankNote(deckId: String, title: String, onCreated: (DeckNoteEntity) -> Unit = {}) {
         viewModelScope.launch {
-            val created = repo.createDeckNote(deckId = deckId, title = title)
-            onCreated(created)
+            runCatching { repo.createDeckNote(deckId = deckId, title = title) }
+                .onSuccess { created -> onCreated(created) }
+                .onFailure { err ->
+                    _statusMessage.value = "Failed to create note: ${err.localizedMessage ?: "unexpected error"}"
+                }
         }
     }
 
     suspend fun saveNoteDocument(noteId: String, title: String, document: NoteRichDocument): DeckNoteEntity? {
-        return repo.updateDeckNote(noteId, title, document)
+        return runCatching { repo.updateDeckNote(noteId, title, document) }
+            .onFailure { err ->
+                _statusMessage.value = "Failed to save note: ${err.localizedMessage ?: "unexpected error"}"
+            }
+            .getOrNull()
     }
 
     fun renameNote(noteId: String, newTitle: String) {
         viewModelScope.launch {
-            repo.renameDeckNote(noteId, newTitle)
+            runCatching { repo.renameDeckNote(noteId, newTitle) }
+                .onFailure { err ->
+                    _statusMessage.value = "Failed to rename note: ${err.localizedMessage ?: "unexpected error"}"
+                }
         }
     }
 
     fun deleteNote(noteId: String) {
         viewModelScope.launch {
-            repo.permanentlyDeleteDeckNote(noteId)
-            _statusMessage.value = "Note deleted"
+            runCatching { repo.permanentlyDeleteDeckNote(noteId) }
+                .onSuccess { _statusMessage.value = "Note deleted" }
+                .onFailure { err ->
+                    _statusMessage.value = "Failed to delete note: ${err.localizedMessage ?: "unexpected error"}"
+                }
         }
     }
 

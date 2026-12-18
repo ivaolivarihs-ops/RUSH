@@ -151,7 +151,14 @@ internal fun buildRichNoteInlineTransform(
 
     val visibleMask = BooleanArray(input.length)
 
-    fun AnnotatedString.Builder.appendFormattedRange(start: Int, end: Int) {
+    fun AnnotatedString.Builder.appendFormattedRange(start: Int, end: Int, depth: Int = 0) {
+        if (depth > 8) {
+            for (k in start until end) {
+                visibleMask[k] = true
+                append(input[k])
+            }
+            return
+        }
         var i = start
         while (i < end) {
             when {
@@ -160,7 +167,7 @@ internal fun buildRichNoteInlineTransform(
                     val close = findClosingMarker(input, i + 3, end, "***")
                     if (close > i + 3) {
                         pushStyle(SpanStyle(fontWeight = FontWeight.Bold, fontStyle = FontStyle.Italic))
-                        appendFormattedRange(i + 3, close)
+                        appendFormattedRange(i + 3, close, depth + 1)
                         pop()
                         i = close + 3
                     } else {
@@ -174,7 +181,7 @@ internal fun buildRichNoteInlineTransform(
                     val close = findClosingMarker(input, i + 2, end, "**")
                     if (close > i + 2) {
                         pushStyle(SpanStyle(fontWeight = FontWeight.Bold))
-                        appendFormattedRange(i + 2, close)
+                        appendFormattedRange(i + 2, close, depth + 1)
                         pop()
                         i = close + 2
                     } else {
@@ -188,7 +195,7 @@ internal fun buildRichNoteInlineTransform(
                     val close = findClosingMarker(input, i + 2, end, "__")
                     if (close > i + 2) {
                         pushStyle(SpanStyle(textDecoration = TextDecoration.Underline))
-                        appendFormattedRange(i + 2, close)
+                        appendFormattedRange(i + 2, close, depth + 1)
                         pop()
                         i = close + 2
                     } else {
@@ -202,7 +209,7 @@ internal fun buildRichNoteInlineTransform(
                     val close = findClosingMarker(input, i + 2, end, "~~")
                     if (close > i + 2) {
                         pushStyle(SpanStyle(textDecoration = TextDecoration.LineThrough))
-                        appendFormattedRange(i + 2, close)
+                        appendFormattedRange(i + 2, close, depth + 1)
                         pop()
                         i = close + 2
                     } else {
@@ -238,7 +245,7 @@ internal fun buildRichNoteInlineTransform(
                     val close = findClosingSingleItalic(input, i + 1, end, '*')
                     if (close > i + 1) {
                         pushStyle(SpanStyle(fontStyle = FontStyle.Italic))
-                        appendFormattedRange(i + 1, close)
+                        appendFormattedRange(i + 1, close, depth + 1)
                         pop()
                         i = close + 1
                     } else {
@@ -252,7 +259,7 @@ internal fun buildRichNoteInlineTransform(
                     val close = findClosingUnderscoreItalic(input, i + 1, end)
                     if (close > i + 1) {
                         pushStyle(SpanStyle(fontStyle = FontStyle.Italic))
-                        appendFormattedRange(i + 1, close)
+                        appendFormattedRange(i + 1, close, depth + 1)
                         pop()
                         i = close + 1
                     } else {
@@ -271,7 +278,7 @@ internal fun buildRichNoteInlineTransform(
     }
 
     val annotated = buildAnnotatedString {
-        appendFormattedRange(0, input.length)
+        appendFormattedRange(0, input.length, 0)
     }
 
     val visibleCount = annotated.length
@@ -1255,7 +1262,7 @@ fun NoteImageBlockCard(
                     .takeIf { it.isFinite() && it > 0f }
                     ?.coerceIn(MIN_IMAGE_WIDTH_FRACTION, MAX_IMAGE_WIDTH_FRACTION)
                     ?: MAX_IMAGE_WIDTH_FRACTION
-                val targetWidth = (safeMaxWidth * safeFraction).coerceAtLeast(96.dp)
+                val targetWidth = (safeMaxWidth * safeFraction).coerceIn(minOf(96.dp, safeMaxWidth), safeMaxWidth)
                 val boxAlignment = when (block.align) {
                     NoteTextAlign.LEFT -> Alignment.CenterStart
                     NoteTextAlign.CENTER -> Alignment.Center

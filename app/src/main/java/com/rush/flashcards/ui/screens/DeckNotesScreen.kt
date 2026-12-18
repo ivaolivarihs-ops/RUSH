@@ -119,7 +119,6 @@ private class DocumentSelectAllTextToolbar(
                 onPasteRequested = onPasteRequested,
                 onCutRequested = onCutRequested,
                 onSelectAllRequested = {
-                    runCatching { delegate.hide() }
                     onSelectAllDocument()
                 }
             )
@@ -271,7 +270,7 @@ fun DeckNotesScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.weight(1f).fillMaxWidth()
                 ) {
-                    itemsIndexed(notes, key = { _, n -> n.id }) { _, note ->
+                    itemsIndexed(notes, key = { idx, n -> n.id.ifBlank { "note_$idx" } }) { _, note ->
                         val doc = remember(note.contentJson) { NoteRichCodec.decode(note.contentJson) }
                         val imageCount = doc.blocks.count { it.type == NoteBlockType.IMAGE }
                         val tableCount = doc.blocks.count { it.type == NoteBlockType.TABLE }
@@ -520,7 +519,7 @@ private fun NoteEditorView(
 
     val listState = rememberLazyListState()
     val previewScrollState = rememberScrollState()
-    val previewBlockOffsetsPx = remember(note.id) { mutableStateMapOf<Int, Int>() }
+    val previewBlockOffsetsPx = remember(note.id) { HashMap<Int, Int>() }
     val outlineItems = remember(docDraft.blocks) {
         NoteOutlineManager.extractOutline(docDraft.blocks)
     }
@@ -587,16 +586,13 @@ private fun NoteEditorView(
                 savedDocBaseline = decodedSaved
                 lastSyncedTitle = savedEntity.title
                 lastSyncedJson = savedEntity.contentJson
+                if (exitToReadOnly) {
+                    isEditing = false
+                }
+                true
             } else {
-                titleDraft = normalizedTitle
-                docDraft = sanitizedDraft
-                savedTitleBaseline = normalizedTitle
-                savedDocBaseline = sanitizedDraft
+                false
             }
-            if (exitToReadOnly) {
-                isEditing = false
-            }
-            true
         } finally {
             isSaving = false
         }
@@ -640,7 +636,7 @@ private fun NoteEditorView(
         } else {
             docDraft.blocks + uniqueNewBlocks
         }
-        docDraft = docDraft.copy(blocks = updated)
+        docDraft = NoteRichCodec.sanitizeDocument(docDraft.copy(blocks = updated))
         activeBlockId = uniqueNewBlocks.last().id
     }
 
@@ -826,8 +822,9 @@ private fun NoteEditorView(
                 block.copy(id = UUID.randomUUID().toString())
             }
             if (isFullDocumentSelected) {
-                docDraft = docDraft.copy(blocks = clonedBlocks)
-                activeBlockId = clonedBlocks.last().id
+                val sanitized = NoteRichCodec.sanitizeDocument(docDraft.copy(blocks = clonedBlocks))
+                docDraft = sanitized
+                activeBlockId = sanitized.blocks.lastOrNull()?.id
                 isFullDocumentSelected = false
             } else {
                 insertBlocksAfterActive(clonedBlocks)
@@ -891,7 +888,7 @@ private fun NoteEditorView(
                 val mutable = docDraft.blocks.toMutableList()
                 mutable.removeAt(idx)
                 mutable.addAll(idx, replacement)
-                docDraft = docDraft.copy(blocks = mutable)
+                docDraft = NoteRichCodec.sanitizeDocument(docDraft.copy(blocks = mutable))
                 val lastInserted = parsedBlocks.last()
                 activeBlockId = lastInserted.id
                 if (isEditableTextBlock(lastInserted.type)) {
@@ -1332,151 +1329,177 @@ private fun NoteEditorView(
             Box(modifier = Modifier.fillMaxSize()) {
                 CompositionLocalProvider(LocalTextToolbar provides documentTextToolbar) {
                 if (isPreviewMode) {
-                    // Place verticalScroll OUTSIDE SelectionContainer so SelectionRegistrar coordinates
-                    // stay valid across scrolls, tables, images, and attachments (prevents Compose crashes).
+                    // Group consecutive text blocks into SelectionContainer while keeping TABLE
+                    // (horizontalScroll) and IMAGE (BoxWithConstraints/SubcomposeLayout) outside
+                    // SelectionContainer to prevent Compose 1.7.0 selection/layout crashes.
+                    val previewSegments = remember(docDraft.blocks) {
+                        buildPreviewSegments(docDraft.blocks)
+                    }
                     Column(
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
                         modifier = Modifier
                             .fillMaxSize()
                             .verticalScroll(previewScrollState)
+                            .padding(horizontal = 8.dp, vertical = 10.dp)
                     ) {
-                        SelectionContainer(modifier = Modifier.fillMaxWidth()) {
-                            Column(
-                                verticalArrangement = Arrangement.spacedBy(2.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 8.dp, vertical = 10.dp)
-                            ) {
-                                docDraft.blocks.forEachIndexed { index, block ->
-                                    val itemNumber = numberedOrdinals[block.id] ?: 1
+                        previewSegments.forEach { segment ->
+                            when (segment) {
+                                is PreviewSegment.TextGroup -> {
+                                    val groupTopY = remember(segment) { IntArray(1) }
                                     Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .onGloballyPositioned { coords ->
                                                 if (coords.isAttached) {
-                                                    val y = coords.positionInParent().y.toInt()
-                                                    if (previewBlockOffsetsPx[index] != y) {
-                                                        previewBlockOffsetsPx[index] = y
-                                                    }
+                                                    groupTopY[0] = coords.positionInParent().y.toInt()
                                                 }
                                             }
                                     ) {
-                                    when (block.type) {
-                                        NoteBlockType.HEADING,
-                                        NoteBlockType.PARAGRAPH,
-                                        NoteBlockType.BULLET_LIST,
-                                        NoteBlockType.NUMBERED_LIST -> {
-                                            val textStyle = when (block.type) {
-                                                NoteBlockType.HEADING -> when (block.headingLevel) {
-                                                    1 -> MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold)
-                                                    2 -> MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
-                                                    else -> MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
-                                                }
-                                                else -> MaterialTheme.typography.bodyLarge
-                                            }
-                                            val prefix = when (block.type) {
-                                                NoteBlockType.BULLET_LIST -> "• "
-                                                NoteBlockType.NUMBERED_LIST -> "$itemNumber. "
-                                                else -> ""
-                                            }
-                                            val topPadding = when {
-                                                block.type == NoteBlockType.HEADING && block.headingLevel == 1 -> if (index == 0) 2.dp else 14.dp
-                                                block.type == NoteBlockType.HEADING && block.headingLevel == 2 -> if (index == 0) 2.dp else 10.dp
-                                                block.type == NoteBlockType.HEADING -> if (index == 0) 2.dp else 8.dp
-                                                block.type == NoteBlockType.BULLET_LIST || block.type == NoteBlockType.NUMBERED_LIST -> 2.dp
-                                                else -> 3.dp
-                                            }
-                                            val bottomPadding = when (block.type) {
-                                                NoteBlockType.HEADING -> 4.dp
-                                                NoteBlockType.BULLET_LIST, NoteBlockType.NUMBERED_LIST -> 2.dp
-                                                else -> 4.dp
-                                            }
-                                            val listIndent = if (block.type == NoteBlockType.BULLET_LIST || block.type == NoteBlockType.NUMBERED_LIST) {
-                                                10.dp
-                                            } else {
-                                                0.dp
-                                            }
-
-                                            Row(
-                                                verticalAlignment = Alignment.Top,
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .clip(RoundedCornerShape(4.dp))
-                                                    .background(docSelectionTint)
-                                                    .padding(start = listIndent, top = topPadding, bottom = bottomPadding)
+                                        SelectionContainer(modifier = Modifier.fillMaxWidth()) {
+                                            Column(
+                                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                                                modifier = Modifier.fillMaxWidth()
                                             ) {
-                                                if (prefix.isNotEmpty()) {
-                                                    Text(
-                                                        text = prefix,
-                                                        style = textStyle,
-                                                        fontWeight = FontWeight.Bold,
-                                                        color = MaterialTheme.colorScheme.primary
-                                                    )
+                                                segment.entries.forEach { (index, block) ->
+                                                    val itemNumber = numberedOrdinals[block.id] ?: 1
+                                                    val textStyle = when (block.type) {
+                                                        NoteBlockType.HEADING -> when (block.headingLevel) {
+                                                            1 -> MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold)
+                                                            2 -> MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
+                                                            else -> MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
+                                                        }
+                                                        else -> MaterialTheme.typography.bodyLarge
+                                                    }
+                                                    val prefix = when (block.type) {
+                                                        NoteBlockType.BULLET_LIST -> "• "
+                                                        NoteBlockType.NUMBERED_LIST -> "$itemNumber. "
+                                                        else -> ""
+                                                    }
+                                                    val topPadding = when {
+                                                        block.type == NoteBlockType.HEADING && block.headingLevel == 1 -> if (index == 0) 2.dp else 14.dp
+                                                        block.type == NoteBlockType.HEADING && block.headingLevel == 2 -> if (index == 0) 2.dp else 10.dp
+                                                        block.type == NoteBlockType.HEADING -> if (index == 0) 2.dp else 8.dp
+                                                        block.type == NoteBlockType.BULLET_LIST || block.type == NoteBlockType.NUMBERED_LIST -> 2.dp
+                                                        else -> 3.dp
+                                                    }
+                                                    val bottomPadding = when (block.type) {
+                                                        NoteBlockType.HEADING -> 4.dp
+                                                        NoteBlockType.BULLET_LIST, NoteBlockType.NUMBERED_LIST -> 2.dp
+                                                        else -> 4.dp
+                                                    }
+                                                    val listIndent = if (block.type == NoteBlockType.BULLET_LIST || block.type == NoteBlockType.NUMBERED_LIST) {
+                                                        10.dp
+                                                    } else {
+                                                        0.dp
+                                                    }
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .onGloballyPositioned { coords ->
+                                                                if (coords.isAttached) {
+                                                                    previewBlockOffsetsPx[index] = groupTopY[0] + coords.positionInParent().y.toInt()
+                                                                }
+                                                            }
+                                                    ) {
+                                                        Row(
+                                                            verticalAlignment = Alignment.Top,
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .clip(RoundedCornerShape(4.dp))
+                                                                .background(docSelectionTint)
+                                                                .padding(start = listIndent, top = topPadding, bottom = bottomPadding)
+                                                        ) {
+                                                            if (prefix.isNotEmpty()) {
+                                                                Text(
+                                                                    text = prefix,
+                                                                    style = textStyle,
+                                                                    fontWeight = FontWeight.Bold,
+                                                                    color = MaterialTheme.colorScheme.primary
+                                                                )
+                                                            }
+                                                            FormattedNoteText(
+                                                                text = block.text,
+                                                                style = textStyle,
+                                                                color = MaterialTheme.colorScheme.onBackground,
+                                                                textAlign = block.align,
+                                                                modifier = Modifier.weight(1f)
+                                                            )
+                                                        }
+                                                    }
                                                 }
-                                                FormattedNoteText(
-                                                    text = block.text,
-                                                    style = textStyle,
-                                                    color = MaterialTheme.colorScheme.onBackground,
-                                                    textAlign = block.align,
-                                                    modifier = Modifier.weight(1f)
+                                            }
+                                        }
+                                    }
+                                }
+
+                                is PreviewSegment.SingleBlock -> {
+                                    val index = segment.index
+                                    val block = segment.block
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .onGloballyPositioned { coords ->
+                                                if (coords.isAttached) {
+                                                    previewBlockOffsetsPx[index] = coords.positionInParent().y.toInt()
+                                                }
+                                            }
+                                    ) {
+                                        when (block.type) {
+                                            NoteBlockType.TABLE -> {
+                                                NoteTableBlockCard(
+                                                    block = block,
+                                                    onRowsChange = {},
+                                                    onRemoveBlock = {},
+                                                    isPreviewMode = true,
+                                                    isActive = false,
+                                                    isDocumentSelected = isFullDocumentSelected,
+                                                    onCopyTable = { rows, widths -> copyTableToClipboard(rows, widths) }
                                                 )
                                             }
-                                        }
 
-                                        NoteBlockType.TABLE -> {
-                                            NoteTableBlockCard(
-                                                block = block,
-                                                onRowsChange = {},
-                                                onRemoveBlock = {},
-                                                isPreviewMode = true,
-                                                isActive = false,
-                                                isDocumentSelected = isFullDocumentSelected,
-                                                onCopyTable = { rows, widths -> copyTableToClipboard(rows, widths) }
-                                            )
-                                        }
+                                            NoteBlockType.IMAGE -> {
+                                                val file = block.attachmentFileName
+                                                    ?.takeIf { it.isNotBlank() }
+                                                    ?.let { runCatching { noteFileProvider(it) }.getOrNull() }
+                                                NoteImageBlockCard(
+                                                    block = block,
+                                                    imageFile = file,
+                                                    onCaptionChange = {},
+                                                    onRemoveBlock = {},
+                                                    isPreviewMode = true,
+                                                    isSelected = false,
+                                                    isDocumentSelected = isFullDocumentSelected
+                                                )
+                                            }
 
-                                        NoteBlockType.IMAGE -> {
-                                            val file = block.attachmentFileName
-                                                ?.takeIf { it.isNotBlank() }
-                                                ?.let { runCatching { noteFileProvider(it) }.getOrNull() }
-                                            NoteImageBlockCard(
-                                                block = block,
-                                                imageFile = file,
-                                                onCaptionChange = {},
-                                                onRemoveBlock = {},
-                                                isPreviewMode = true,
-                                                isSelected = false,
-                                                isDocumentSelected = isFullDocumentSelected
-                                            )
+                                            else -> Unit
                                         }
-
-                                        NoteBlockType.DOCUMENT -> Unit
                                     }
                                 }
                             }
-
-                            if (noteAppearsEmpty) {
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 20.dp, vertical = 32.dp)
-                                ) {
-                                    Text(
-                                        text = "This note is currently empty.",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Text(
-                                        text = "Notes open in read-only mode to prevent accidental changes. Open the menu (⋮) in the upper-right and tap Edit to start writing.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        textAlign = TextAlign.Center
-                                    )
-                                }
-                            }
                         }
+
+                        if (noteAppearsEmpty) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 20.dp, vertical = 32.dp)
+                            ) {
+                                Text(
+                                    text = "This note is currently empty.",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "Notes open in read-only mode to prevent accidental changes. Open the menu (⋮) in the upper-right and tap Edit to start writing.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
                         }
                     }
                 } else {
@@ -1657,7 +1680,7 @@ private fun NoteEditorView(
                                                             val mutable = docDraft.blocks.toMutableList()
                                                             mutable.removeAt(currentIdx)
                                                             mutable.addAll(currentIdx, replacement)
-                                                            docDraft = docDraft.copy(blocks = mutable)
+                                                            docDraft = NoteRichCodec.sanitizeDocument(docDraft.copy(blocks = mutable))
                                                             activeBlockId = newTable.id
                                                             return@BasicTextField
                                                         }
@@ -1708,7 +1731,7 @@ private fun NoteEditorView(
                                                                 val mutable = docDraft.blocks.toMutableList()
                                                                 mutable.removeAt(currentIdx)
                                                                 mutable.addAll(currentIdx, replacement)
-                                                                docDraft = docDraft.copy(blocks = mutable)
+                                                                docDraft = NoteRichCodec.sanitizeDocument(docDraft.copy(blocks = mutable))
                                                                 val lastInserted = pastedBlocks.last()
                                                                 activeBlockId = lastInserted.id
                                                                 if (isEditableTextBlock(lastInserted.type)) {
@@ -2189,6 +2212,34 @@ private fun isEditableTextBlock(type: NoteBlockType): Boolean =
         type == NoteBlockType.PARAGRAPH ||
         type == NoteBlockType.BULLET_LIST ||
         type == NoteBlockType.NUMBERED_LIST
+
+private sealed interface PreviewSegment {
+    data class TextGroup(val entries: List<Pair<Int, NoteBlock>>) : PreviewSegment
+    data class SingleBlock(val index: Int, val block: NoteBlock) : PreviewSegment
+}
+
+private fun buildPreviewSegments(blocks: List<NoteBlock>): List<PreviewSegment> {
+    val segments = mutableListOf<PreviewSegment>()
+    val currentTextRun = mutableListOf<Pair<Int, NoteBlock>>()
+    fun flushTextRun() {
+        if (currentTextRun.isNotEmpty()) {
+            segments.add(PreviewSegment.TextGroup(currentTextRun.toList()))
+            currentTextRun.clear()
+        }
+    }
+    blocks.forEachIndexed { index, block ->
+        when {
+            isEditableTextBlock(block.type) -> currentTextRun.add(index to block)
+            block.type == NoteBlockType.DOCUMENT -> Unit
+            else -> {
+                flushTextRun()
+                segments.add(PreviewSegment.SingleBlock(index, block))
+            }
+        }
+    }
+    flushTextRun()
+    return segments
+}
 
 private data class InsertedPasteSlice(
     val before: String,

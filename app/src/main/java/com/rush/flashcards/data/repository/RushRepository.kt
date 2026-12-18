@@ -3377,6 +3377,10 @@ class RushRepository(
         title: String,
         document: NoteRichDocument = NoteRichCodec.emptyDocument()
     ): DeckNoteEntity = withContext(Dispatchers.IO) {
+        val parentDeck = deckDao.getById(deckId)
+        require(parentDeck != null && parentDeck.deletedAt == null) {
+            "Deck no longer exists"
+        }
         val now = System.currentTimeMillis()
         val existingCount = noteDao.getByDeckOnce(deckId).size
         val cleanTitle = title.trim().ifBlank { "Untitled Note" }

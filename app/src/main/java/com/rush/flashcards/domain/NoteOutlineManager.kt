@@ -123,11 +123,11 @@ object NoteOutlineManager {
         val bulletMatch = bulletListPrefixRegex.matchEntire(text)
         if (bulletMatch != null) {
             val rawItem = bulletMatch.groupValues[2]
+            val uncheckedMatch = taskCheckboxUncheckedRegex.matchEntire(rawItem)
+            val checkedMatch = taskCheckboxCheckedRegex.matchEntire(rawItem)
             val taskConverted = when {
-                taskCheckboxUncheckedRegex.matches(rawItem) ->
-                    "☐ " + taskCheckboxUncheckedRegex.matchEntire(rawItem)!!.groupValues[1]
-                taskCheckboxCheckedRegex.matches(rawItem) ->
-                    "☑ " + taskCheckboxCheckedRegex.matchEntire(rawItem)!!.groupValues[1]
+                uncheckedMatch != null -> "☐ " + uncheckedMatch.groupValues[1]
+                checkedMatch != null -> "☑ " + checkedMatch.groupValues[1]
                 else -> rawItem
             }
             return ParsedListPrefix(
