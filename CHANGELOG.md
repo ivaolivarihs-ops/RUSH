@@ -7,6 +7,7 @@ Use the following structure when recording future updates:
 - **Summary:** Concise description of what changed and why.
 - **Affected Files:** List of created, modified, or deleted paths under `app/src/`.
 - **Database / Migration Impact:** None, or describe schema version bump and `Migration(x, y)`.
+- **CI Build Fix:** Fixed raw multiline string literal at `NoteComponents.kt:1082` (replaced unescaped newline in empty-outline message with `\n\n`) and audited all 19 modified/created `.kt` files for zero unescaped single-line string newlines.
 - **Verification:** Unit tests added/updated and build checks performed.
 ```
 

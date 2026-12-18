@@ -1079,9 +1079,7 @@ fun DeckNotesNavigationPane(
                         .padding(horizontal = 8.dp)
                 ) {
                     Text(
-                        text = "No headings yet.
-
-Format text as Heading 1, 2, or 3 (or start a line with #, ##, or ###) to build an interactive outline.",
+                        text = "No headings yet.\n\nFormat text as Heading 1, 2, or 3 (or start a line with #, ##, or ###) to build an interactive outline.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center
