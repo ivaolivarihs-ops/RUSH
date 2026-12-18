@@ -1559,7 +1559,7 @@ private fun resolveCorrectChoiceLabel(mcq: McqMetadata, fallbackBack: String): S
             .removePrefix("Correct Answer:")
             .removePrefix("Answer:")
             .trim()
-        val labelMatch = Regex("^([A-Ha-h])(?:[.):\\s]|$)").find(cleaned)
+        val labelMatch = Regex("^([A-Ha-h])(?:[.):\s]|$)").find(cleaned)
         if (labelMatch != null) {
             val candidateLabel = labelMatch.groupValues[1].uppercase()
             if (mcq.choices.any { it.label.trim().equals(candidateLabel, ignoreCase = true) }) {
@@ -1601,7 +1601,7 @@ internal fun buildMcqBackRevealSections(
         .trim()
         .removePrefix("Correct Answer:")
         .removePrefix("Answer:")
-        .replace(Regex("\\s+"), " ")
+        .replace(Regex("\s+"), " ")
         .trim()
         .lowercase()
 

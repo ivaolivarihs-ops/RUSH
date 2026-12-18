@@ -46,9 +46,7 @@ data class RushSyncMetadata(
     val historyCount: Int = 0,
     val payloadSha256: String = "",
     val apkgSha256: String = "",
-    val payload: RushSyncPayload = RushSyncPayload(),
-    val noteCount: Int = 0,
-    val noteAttachmentCount: Int = 0
+    val payload: RushSyncPayload = RushSyncPayload()
 ) {
     companion object {
         const val FORMAT_ID = "RUSH_APKG_SYNC_META"
