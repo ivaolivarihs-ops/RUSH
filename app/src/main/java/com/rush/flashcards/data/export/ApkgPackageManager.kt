@@ -401,8 +401,13 @@ class ApkgPackageManager(
                 activeNotes.forEach { note ->
                     val doc = NoteRichCodec.decode(note.contentJson)
                     doc.blocks.forEach { block ->
+                        if (block.type != NoteBlockType.IMAGE) return@forEach
                         val rawName = block.attachmentFileName?.trim()?.takeIf { it.isNotBlank() } ?: return@forEach
                         val safeName = sanitizePortableAttachmentName(rawName) ?: return@forEach
+                        val resolvedMime = block.attachmentMimeType
+                            ?.takeIf { it.isNotBlank() }
+                            ?: NoteAttachmentStorage.inferMimeTypeFromName(safeName)
+                        if (!isSupportedImageAttachment(safeName, resolvedMime)) return@forEach
                         if (exportedNoteMedia.add(safeName)) {
                             val f = noteAttachmentStorage.getFile(safeName)
                             if (f.exists() && f.length() > 0L) {
@@ -412,8 +417,7 @@ class ApkgPackageManager(
                                     ApkgNoteAttachmentMeta(
                                         fileName = safeName,
                                         displayName = block.attachmentDisplayName.orEmpty(),
-                                        mimeType = block.attachmentMimeType
-                                            ?: NoteAttachmentStorage.inferMimeTypeFromName(safeName),
+                                        mimeType = resolvedMime,
                                         sizeBytes = f.length(),
                                         sha256 = sha
                                     )
@@ -839,10 +843,11 @@ class ApkgPackageManager(
             if (noteAttachmentStorage != null && stagedNoteMediaFiles.isNotEmpty()) {
                 stagedNoteMediaFiles.forEach { (safeName, stagedFile) ->
                     val meta = attachmentMetaByName[safeName]
-                    val expectedSha = meta?.sha256?.takeIf { it.isNotBlank() }
                     val resolvedDisplayName = meta?.displayName?.takeIf { it.isNotBlank() } ?: safeName
                     val resolvedMimeType = meta?.mimeType?.takeIf { it.isNotBlank() }
                         ?: NoteAttachmentStorage.inferMimeTypeFromName(resolvedDisplayName)
+                    if (!isSupportedImageAttachment(safeName, resolvedMimeType)) return@forEach
+                    val expectedSha = meta?.sha256?.takeIf { it.isNotBlank() }
                     val savedAttachment = runCatching {
                         if (!stagedFile.exists() || stagedFile.length() == 0L) {
                             null
@@ -869,12 +874,16 @@ class ApkgPackageManager(
                 val rawDoc = NoteRichCodec.decode(rawNote.contentJson)
                 val normalizedDoc = remapImportedNoteDocument(rawDoc, remappedAttachments)
                 if (noteAttachmentStorage != null) {
-                    NoteRichCodec.extractAttachmentFileNames(normalizedDoc).forEach { fileName ->
-                        val localFile = noteAttachmentStorage.getFile(fileName)
-                        if (!localFile.exists() || localFile.length() == 0L) {
-                            corruptedOrMissingAttachmentCount++
+                    normalizedDoc.blocks
+                        .filter { it.type == NoteBlockType.IMAGE }
+                        .mapNotNull { it.attachmentFileName?.trim()?.takeIf { n -> n.isNotBlank() } }
+                        .toSet()
+                        .forEach { fileName ->
+                            val localFile = noteAttachmentStorage.getFile(fileName)
+                            if (!localFile.exists() || localFile.length() == 0L) {
+                                corruptedOrMissingAttachmentCount++
+                            }
                         }
-                    }
                 }
                 val encodedJson = NoteRichCodec.encode(normalizedDoc)
                 val cleanTitle = rawNote.title.trim().ifBlank { "Untitled Note" }
@@ -991,6 +1000,7 @@ class ApkgPackageManager(
                     val resolvedDisplayName = meta?.displayName?.takeIf { it.isNotBlank() } ?: safeName
                     val resolvedMimeType = meta?.mimeType?.takeIf { it.isNotBlank() }
                         ?: NoteAttachmentStorage.inferMimeTypeFromName(resolvedDisplayName)
+                    if (!isSupportedImageAttachment(safeName, resolvedMimeType)) return@forEach
                     val existingDest = noteAttachmentStorage.getFile(safeName)
                     if (existingDest.exists() && existingDest.length() > 0L) {
                         // Already present on disk; verify checksum if available
@@ -1063,7 +1073,8 @@ class ApkgPackageManager(
                             embeddedMetaJson = zis.readBytes().toString(Charsets.UTF_8)
                         }
                         entry.name.startsWith("rush_notes_media/") -> {
-                            if (sanitizePortableAttachmentName(entry.name.removePrefix("rush_notes_media/")) != null) {
+                            val safeName = sanitizePortableAttachmentName(entry.name.removePrefix("rush_notes_media/"))
+                            if (safeName != null && isSupportedImageAttachment(safeName, NoteAttachmentStorage.inferMimeTypeFromName(safeName))) {
                                 packagedNoteMediaCount++
                             }
                         }
@@ -1756,13 +1767,21 @@ class ApkgPackageManager(
         doc: NoteRichDocument,
         remappedAttachments: Map<String, String>
     ): NoteRichDocument {
-        val updatedBlocks = doc.blocks.map { block ->
-            val rawName = block.attachmentFileName?.trim()?.takeIf { it.isNotBlank() } ?: return@map block
-            val bareName = sanitizePortableAttachmentName(rawName) ?: return@map block.copy(attachmentFileName = null)
-            val resolvedName = remappedAttachments[bareName] ?: bareName
-            block.copy(attachmentFileName = resolvedName)
-        }
-        return doc.copy(blocks = updatedBlocks)
+        val updatedBlocks = doc.blocks
+            .filter { it.type != NoteBlockType.DOCUMENT }
+            .map { block ->
+                val rawName = block.attachmentFileName?.trim()?.takeIf { it.isNotBlank() } ?: return@map block
+                val bareName = sanitizePortableAttachmentName(rawName) ?: return@map block.copy(attachmentFileName = null)
+                val resolvedName = remappedAttachments[bareName] ?: bareName
+                block.copy(attachmentFileName = resolvedName)
+            }
+        return doc.copy(blocks = updatedBlocks.ifEmpty { NoteRichCodec.emptyDocument().blocks })
+    }
+
+    private fun isSupportedImageAttachment(fileName: String, mimeType: String): Boolean {
+        if (mimeType.startsWith("image/", ignoreCase = true)) return true
+        val ext = fileName.substringAfterLast('.', "").lowercase()
+        return ext in setOf("webp", "png", "jpg", "jpeg", "gif", "bmp")
     }
 
     private fun sanitizePortableAttachmentName(raw: String): String? {

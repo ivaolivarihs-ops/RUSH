@@ -1,13 +1,11 @@
 package com.rush.flashcards.data.local
 
 import android.content.Context
-import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.provider.OpenableColumns
-import androidx.core.content.FileProvider
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -25,8 +23,8 @@ data class StoredNoteAttachment(
 )
 
 /**
- * Offline, SHA-256 content-addressed storage for Deck Notes attachments (images, PDF, DOC, DOCX).
- * Content-addressed filenames eliminate duplicate media/document copies on repeated imports or re-attachments.
+ * Offline, SHA-256 content-addressed storage for Deck Notes image attachments.
+ * Content-addressed filenames eliminate duplicate image copies on repeated imports or re-attachments.
  */
 class NoteAttachmentStorage(private val context: Context) {
     private val attachmentDir: File by lazy {
@@ -96,57 +94,6 @@ class NoteAttachmentStorage(private val context: Context) {
         val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file.absolutePath, opts)
         return opts.outWidth.coerceAtLeast(0) to opts.outHeight.coerceAtLeast(0)
-    }
-
-    fun saveDocumentFromUri(
-        uri: Uri,
-        fallbackDisplayName: String = "document",
-        mimeTypeHint: String? = null
-    ): StoredNoteAttachment {
-        val displayName = (queryDisplayName(uri) ?: fallbackDisplayName).trim().ifBlank { fallbackDisplayName }
-        val rawMime = context.contentResolver.getType(uri)
-        val nameInferredMime = inferMimeTypeFromName(displayName)
-        val resolvedMime = when {
-            !rawMime.isNullOrBlank() && !rawMime.equals("application/octet-stream", ignoreCase = true) -> rawMime
-            nameInferredMime != "application/octet-stream" -> nameInferredMime
-            !mimeTypeHint.isNullOrBlank() -> mimeTypeHint
-            else -> nameInferredMime
-        }
-        val ext = inferExtension(displayName, resolvedMime)
-
-        val tempFile = File.createTempFile("note_doc_", ".tmp", context.cacheDir)
-        try {
-            val md = MessageDigest.getInstance("SHA-256")
-            var totalBytes = 0L
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                FileOutputStream(tempFile).use { fos ->
-                    val buffer = ByteArray(65_536)
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read <= 0) break
-                        md.update(buffer, 0, read)
-                        fos.write(buffer, 0, read)
-                        totalBytes += read
-                    }
-                }
-            } ?: throw IllegalArgumentException("Unable to open document URI")
-
-            val sha = md.digest().joinToString("") { "%02x".format(it) }
-            val storedFileName = "doc_${sha.take(32)}.$ext"
-            val destFile = getFile(storedFileName)
-            if (!destFile.exists() || destFile.length() == 0L) {
-                tempFile.copyTo(destFile, overwrite = true)
-            }
-            return StoredNoteAttachment(
-                fileName = storedFileName,
-                displayName = displayName,
-                mimeType = resolvedMime,
-                sizeBytes = totalBytes,
-                sha256 = sha
-            )
-        } finally {
-            tempFile.delete()
-        }
     }
 
     fun findExistingFileBySha256(sha256: String, preferredExtension: String? = null): File? {
@@ -279,20 +226,6 @@ class NoteAttachmentStorage(private val context: Context) {
             imageWidth = w,
             imageHeight = h
         )
-    }
-
-    fun openExternally(fileName: String, mimeType: String): Boolean {
-        val file = getFile(fileName)
-        if (!file.isFile || !file.exists()) return false
-        return runCatching {
-            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-            val intent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, mimeType.ifBlank { inferMimeTypeFromName(file.name) })
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(intent)
-            true
-        }.getOrDefault(false)
     }
 
     fun cleanupUnreferenced(referencedFileNames: Set<String>) {

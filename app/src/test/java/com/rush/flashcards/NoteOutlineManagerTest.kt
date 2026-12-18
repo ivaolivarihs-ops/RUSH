@@ -216,7 +216,7 @@ class NoteOutlineManagerTest {
     }
 
     @Test
-    fun `serializeDocumentToClipboard and serializeDocumentToHtml include headings, lists, tables, images, and documents`() {
+    fun `serializeDocumentToClipboard and serializeDocumentToHtml include headings, lists, tables, and images while skipping legacy documents`() {
         val doc = com.rush.flashcards.data.local.entity.NoteRichDocument(
             blocks = listOf(
                 NoteBlock(id = "h1", type = NoteBlockType.HEADING, headingLevel = 1, text = "Cardiology Review"),
@@ -253,7 +253,7 @@ class NoteOutlineManagerTest {
         org.junit.Assert.assertTrue(plain.contains("Drug\tEffect"))
         org.junit.Assert.assertTrue(plain.contains("Nitroglycerin\tVenodilation"))
         org.junit.Assert.assertTrue(plain.contains("Lead II ECG"))
-        org.junit.Assert.assertTrue(plain.contains("ACC Guidelines.pdf"))
+        org.junit.Assert.assertFalse(plain.contains("ACC Guidelines.pdf"))
 
         val html = NoteOutlineManager.serializeDocumentToHtml("Heart Failure Notes", doc)
         org.junit.Assert.assertTrue(html.contains("<h1>Cardiology Review</h1>"))
@@ -262,7 +262,7 @@ class NoteOutlineManagerTest {
         org.junit.Assert.assertTrue(html.contains("<ol><li>Diastolic filling</li></ol>"))
         org.junit.Assert.assertTrue(html.contains("<table"))
         org.junit.Assert.assertTrue(html.contains("Nitroglycerin"))
-        org.junit.Assert.assertTrue(html.contains("ACC Guidelines.pdf"))
+        org.junit.Assert.assertFalse(html.contains("ACC Guidelines.pdf"))
     }
 
     @Test

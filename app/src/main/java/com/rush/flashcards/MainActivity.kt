@@ -787,12 +787,7 @@ fun RushAppShell(vm: RushViewModel) {
                         onRenameNote = vm::renameNote,
                         onDeleteNote = vm::deleteNote,
                         onAddImageFromUri = vm::createImageBlockFromUri,
-                        onPasteBitmapImage = vm::createImageBlockFromBitmap,
-                        onImportDocumentAsNewNote = { uri, onImported ->
-                            vm.importDocumentAsNewNote(deckId, uri, onImported)
-                        },
-                        onExtractDocumentBlocksForUri = vm::extractDocumentBlocksForUri,
-                        onOpenDocumentExternally = vm::openNoteAttachment
+                        onPasteBitmapImage = vm::createImageBlockFromBitmap
                     )
                 }
                 composable(

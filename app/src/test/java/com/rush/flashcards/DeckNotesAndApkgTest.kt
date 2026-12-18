@@ -1,7 +1,6 @@
 package com.rush.flashcards
 
 import com.rush.flashcards.data.export.ApkgPackageManager
-import com.rush.flashcards.data.importer.NoteDocumentParser
 import com.rush.flashcards.data.local.entity.CardEntity
 import com.rush.flashcards.data.local.entity.CardType
 import com.rush.flashcards.data.local.entity.DeckNoteEntity
@@ -99,61 +98,6 @@ class DeckNotesAndApkgTest {
     }
 
     @Test
-    fun `docx xml parser extracts headings, formatted runs, alignment, lists, tables, and image refs`() {
-        val documentXml = """
-            <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-            <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
-              <w:body>
-                <w:p>
-                  <w:pPr><w:pStyle w:val="Heading1"/><w:jc w:val="center"/></w:pPr>
-                  <w:r><w:t>Pathology Summary</w:t></w:r>
-                </w:p>
-                <w:p>
-                  <w:r><w:rPr><w:b/></w:rPr><w:t>Bold</w:t></w:r>
-                  <w:r><w:t> </w:t></w:r>
-                  <w:r><w:rPr><w:i/></w:rPr><w:t>Italic</w:t></w:r>
-                </w:p>
-                <w:p>
-                  <w:pPr><w:numPr/></w:pPr>
-                  <w:r><w:t>Key diagnostic sign</w:t></w:r>
-                  <w:r><w:drawing><a:blip r:embed="rId7"/></w:drawing></w:r>
-                </w:p>
-                <w:tbl>
-                  <w:tr>
-                    <w:tc><w:p><w:r><w:t>Finding</w:t></w:r></w:p></w:tc>
-                    <w:tc><w:p><w:r><w:t>Cause</w:t></w:r></w:p></w:tc>
-                  </w:tr>
-                  <w:tr>
-                    <w:tc><w:p><w:r><w:t>Caseous</w:t></w:r></w:p></w:tc>
-                    <w:tc><w:p><w:r><w:t>TB</w:t></w:r></w:p></w:tc>
-                  </w:tr>
-                </w:tbl>
-              </w:body>
-            </w:document>
-        """.trimIndent().toByteArray(Charsets.UTF_8)
-
-        val imageMap = mapOf(
-            "rId7" to NoteBlock(
-                id = "img_block",
-                type = NoteBlockType.IMAGE,
-                attachmentFileName = "img_abc.webp",
-                attachmentDisplayName = "slide1.png"
-            )
-        )
-
-        val blocks = NoteDocumentParser.parseWordDocumentXml(documentXml, imageMap)
-        assertEquals(5, blocks.size)
-        assertEquals(NoteBlockType.HEADING, blocks[0].type)
-        assertEquals(NoteTextAlign.CENTER, blocks[0].align)
-        assertEquals("**Bold** *Italic*", blocks[1].text)
-        assertEquals(NoteBlockType.BULLET_LIST, blocks[2].type)
-        assertEquals(NoteBlockType.IMAGE, blocks[3].type)
-        assertEquals("img_abc.webp", blocks[3].attachmentFileName)
-        assertEquals(NoteBlockType.TABLE, blocks[4].type)
-        assertEquals(listOf("Caseous", "TB"), blocks[4].tableRows[1])
-    }
-
-    @Test
     fun `apkg notes metadata filters to exported deck scope and round-trips`() {
         val manager = ApkgPackageManager()
         val note1 = DeckNoteEntity(
@@ -183,43 +127,7 @@ class DeckNotesAndApkgTest {
     }
 
     @Test
-    fun `docx numbering xml distinguishes numbered lists from bullet lists and preserves line breaks`() {
-        val numberingXml = """
-            <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-            <w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
-              <w:abstractNum w:abstractNumId="10"><w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/></w:lvl></w:abstractNum>
-              <w:abstractNum w:abstractNumId="20"><w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/></w:lvl></w:abstractNum>
-              <w:num w:numId="1"><w:abstractNumId w:val="10"/></w:num>
-              <w:num w:numId="2"><w:abstractNumId w:val="20"/></w:num>
-            </w:numbering>
-        """.trimIndent().toByteArray(Charsets.UTF_8)
-
-        val documentXml = """
-            <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-            <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
-              <w:body>
-                <w:p>
-                  <w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr>
-                  <w:r><w:t>Bullet item</w:t></w:r>
-                </w:p>
-                <w:p>
-                  <w:pPr><w:numPr><w:numId w:val="2"/></w:numPr></w:pPr>
-                  <w:r><w:t>First numbered step</w:t><w:cr/><w:t>Line two</w:t></w:r>
-                </w:p>
-              </w:body>
-            </w:document>
-        """.trimIndent().toByteArray(Charsets.UTF_8)
-
-        val numberedIds = NoteDocumentParser.parseNumberingXml(numberingXml)
-        val blocks = NoteDocumentParser.parseWordDocumentXml(documentXml, numberedNumIds = numberedIds)
-        assertEquals(2, blocks.size)
-        assertEquals(NoteBlockType.BULLET_LIST, blocks[0].type)
-        assertEquals(NoteBlockType.NUMBERED_LIST, blocks[1].type)
-        assertTrue(blocks[1].text.contains("\n"))
-    }
-
-    @Test
-    fun `apkg notes metadata v2 sanitizes local paths, round-trips attachments, and reads legacy v1 array`() {
+    fun `apkg notes metadata v2 sanitizes image paths, strips legacy document blocks, and reads legacy v1 array`() {
         val manager = ApkgPackageManager()
         val noteWithPath = DeckNoteEntity(
             id = "n_att",
@@ -228,7 +136,14 @@ class DeckNotesAndApkgTest {
             contentJson = NoteRichCodec.encode(
                 NoteRichDocument(
                     blocks = listOf(
-                        NoteBlock(id = "p1", type = NoteBlockType.PARAGRAPH, text = "See attached PDF."),
+                        NoteBlock(id = "p1", type = NoteBlockType.PARAGRAPH, text = "See diagram below."),
+                        NoteBlock(
+                            id = "img1",
+                            type = NoteBlockType.IMAGE,
+                            attachmentFileName = "/data/user/0/com.rush.flashcards/files/note_attachments/chart_1.webp",
+                            attachmentDisplayName = "Chart.webp",
+                            attachmentMimeType = "image/webp"
+                        ),
                         NoteBlock(
                             id = "d1",
                             type = NoteBlockType.DOCUMENT,
@@ -242,9 +157,9 @@ class DeckNotesAndApkgTest {
         )
         val attachmentMeta = listOf(
             com.rush.flashcards.data.export.ApkgNoteAttachmentMeta(
-                fileName = "handout_1.pdf",
-                displayName = "Handout.pdf",
-                mimeType = "application/pdf",
+                fileName = "chart_1.webp",
+                displayName = "Chart.webp",
+                mimeType = "image/webp",
                 sizeBytes = 2048L,
                 sha256 = "abc123"
             )
@@ -262,7 +177,9 @@ class DeckNotesAndApkgTest {
         assertEquals("abc123", envelope.attachments.first().sha256)
 
         val decodedDoc = NoteRichCodec.decode(envelope.notes.first().contentJson)
-        assertEquals("handout_1.pdf", decodedDoc.blocks[1].attachmentFileName)
+        assertEquals(2, decodedDoc.blocks.size)
+        assertEquals(NoteBlockType.IMAGE, decodedDoc.blocks[1].type)
+        assertEquals("chart_1.webp", decodedDoc.blocks[1].attachmentFileName)
 
         // Legacy v1 array JSON format must still decode cleanly
         val legacyV1Json = """[{"id":"old_1","deckPath":"LegacyDeck","title":"Old Note","contentJson":"{\"version\":1,\"blocks\":[]}","contentHash":"h1","sortOrder":0,"createdAt":100,"updatedAt":200}]"""
@@ -274,49 +191,6 @@ class DeckNotesAndApkgTest {
         // Missing or corrupted notes metadata fails gracefully with empty result
         assertEquals(0, manager.parseNotesMetadataEnvelope(null).notes.size)
         assertEquals(0, manager.parseNotesMetadataEnvelope("{corrupted json").notes.size)
-    }
-
-    @Test
-    fun `in-app document parser reads markdown, csv tables, rtf, and handles missing or unsupported files cleanly`() {
-        val tempDir = java.nio.file.Files.createTempDirectory("rush_doc_preview_test").toFile()
-        try {
-            val mdFile = java.io.File(tempDir, "summary.md").apply {
-                writeText("# Renal Summary\n- Loop of Henle\n1. Countercurrent multiplier\nKey takeaway line.")
-            }
-            val mdPreview = NoteDocumentParser.parseDocumentForInAppViewing(mdFile, "summary.md", "text/markdown")
-            assertNull(mdPreview.errorMessage)
-            assertTrue(mdPreview.blocks.any { it.type == NoteBlockType.HEADING && it.text == "Renal Summary" })
-            assertTrue(mdPreview.blocks.any { it.type == NoteBlockType.BULLET_LIST && it.text == "Loop of Henle" })
-            assertTrue(mdPreview.blocks.any { it.type == NoteBlockType.NUMBERED_LIST && it.text == "Countercurrent multiplier" })
-
-            val csvFile = java.io.File(tempDir, "labs.csv").apply {
-                writeText("Lab,Normal Range\nSodium,\"135-145 mEq/L\"\nPotassium,3.5-5.0 mEq/L")
-            }
-            val csvPreview = NoteDocumentParser.parseDocumentForInAppViewing(csvFile, "labs.csv", "text/csv")
-            assertNull(csvPreview.errorMessage)
-            assertEquals(1, csvPreview.blocks.size)
-            assertEquals(NoteBlockType.TABLE, csvPreview.blocks.first().type)
-            assertEquals(listOf("Sodium", "135-145 mEq/L"), csvPreview.blocks.first().tableRows[1])
-
-            val missingPreview = NoteDocumentParser.parseDocumentForInAppViewing(
-                java.io.File(tempDir, "does_not_exist.docx"),
-                "Missing.docx",
-                "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-            )
-            assertTrue(!missingPreview.errorMessage.isNullOrBlank())
-
-            val unsupportedFile = java.io.File(tempDir, "archive.bin").apply {
-                writeBytes(byteArrayOf(0x01, 0x02, 0x03))
-            }
-            val unsupportedPreview = NoteDocumentParser.parseDocumentForInAppViewing(
-                unsupportedFile,
-                "archive.bin",
-                "application/octet-stream"
-            )
-            assertTrue(!unsupportedPreview.errorMessage.isNullOrBlank())
-        } finally {
-            tempDir.deleteRecursively()
-        }
     }
 
     @Test
@@ -423,7 +297,7 @@ class DeckNotesAndApkgTest {
     }
 
     @Test
-    fun `complex note with headings, rich text, tables, images, and attachments round-trips without data loss`() {
+    fun `complex manual note with headings, rich text, tables, and images round-trips without data loss`() {
         val original = NoteRichDocument(
             blocks = listOf(
                 NoteBlock(id = "h1", type = NoteBlockType.HEADING, headingLevel = 1, text = "Renal Physiology"),
@@ -447,14 +321,6 @@ class DeckNotesAndApkgTest {
                     attachmentFileName = "nephron_01.webp",
                     attachmentMimeType = "image/webp",
                     displayWidthFraction = 0.72f
-                ),
-                NoteBlock(
-                    id = "doc1",
-                    type = NoteBlockType.DOCUMENT,
-                    attachmentFileName = "renal_lecture.pdf",
-                    attachmentDisplayName = "Renal Lecture.pdf",
-                    attachmentMimeType = "application/pdf",
-                    attachmentSizeBytes = 248_512L
                 )
             )
         )
@@ -469,17 +335,6 @@ class DeckNotesAndApkgTest {
         assertEquals(listOf("TAL", "NKCC2", "Furosemide"), decoded.blocks[4].tableRows[2])
         assertEquals(0.72f, decoded.blocks[5].displayWidthFraction, 0.001f)
         assertEquals("nephron_01.webp", decoded.blocks[5].attachmentFileName)
-        assertEquals("renal_lecture.pdf", decoded.blocks[6].attachmentFileName)
-        assertEquals(248_512L, decoded.blocks[6].attachmentSizeBytes)
-
-        // Passing a directory instead of a regular file must fail gracefully without crashing
-        val tempDir = java.nio.file.Files.createTempDirectory("rush_dir_guard_test").toFile()
-        try {
-            val dirPreview = NoteDocumentParser.parseDocumentForInAppViewing(tempDir, "blank.pdf", "application/pdf")
-            assertTrue(!dirPreview.errorMessage.isNullOrBlank())
-        } finally {
-            tempDir.deleteRecursively()
-        }
     }
 }
 

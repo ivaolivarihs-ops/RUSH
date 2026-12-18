@@ -842,12 +842,7 @@ object NoteOutlineManager {
                     }
                     "[Image: $label]"
                 }
-                NoteBlockType.DOCUMENT -> {
-                    val label = block.attachmentDisplayName?.trim().orEmpty()
-                        .ifBlank { block.attachmentFileName?.trim().orEmpty() }
-                        .ifBlank { "Document" }
-                    "[Document: $label]"
-                }
+                NoteBlockType.DOCUMENT -> ""
             }
             if (rendered.isNotBlank()) {
                 sections.add(rendered)
@@ -954,13 +949,7 @@ object NoteOutlineManager {
                         .append(escapeHtml(label))
                         .append("]</figcaption></figure>")
                 }
-                NoteBlockType.DOCUMENT -> {
-                    closeListIfOpen()
-                    val label = block.attachmentDisplayName?.trim().orEmpty()
-                        .ifBlank { block.attachmentFileName?.trim().orEmpty() }
-                        .ifBlank { "Document" }
-                    sb.append("<p><strong>[Document: ").append(escapeHtml(label)).append("]</strong></p>")
-                }
+                NoteBlockType.DOCUMENT -> Unit
             }
         }
         closeListIfOpen()

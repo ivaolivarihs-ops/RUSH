@@ -15,7 +15,6 @@ import com.rush.flashcards.data.export.ExportFormat
 import com.rush.flashcards.data.importer.BulkRowPreview
 import com.rush.flashcards.data.importer.ImportDuplicateDetector
 import com.rush.flashcards.data.importer.ImportedStudySet
-import com.rush.flashcards.data.importer.NoteDocumentParser
 import com.rush.flashcards.data.local.CardImageStorage
 import com.rush.flashcards.data.local.NoteAttachmentStorage
 import com.rush.flashcards.data.local.RushDatabase
@@ -3476,49 +3475,7 @@ class RushRepository(
         )
     }
 
-    suspend fun extractDocumentBlocksForUri(uri: Uri): Pair<String, List<NoteBlock>> = withContext(Dispatchers.IO) {
-        val storage = noteAttachmentStorage ?: error("Note attachment storage unavailable")
-        val storedDoc = storage.saveDocumentFromUri(uri)
-        val attachmentFile = storage.getFile(storedDoc.fileName)
-        val parsed = NoteDocumentParser.parseImportedDocument(
-            attachmentFile = attachmentFile,
-            displayName = storedDoc.displayName,
-            mimeType = storedDoc.mimeType,
-            sizeBytes = storedDoc.sizeBytes,
-            sha256 = storedDoc.sha256,
-            storedFileName = storedDoc.fileName,
-            imageSaver = { imgBytes, entryName ->
-                runCatching {
-                    val savedImg = storage.saveImageBytes(imgBytes, entryName)
-                    NoteBlock(
-                        type = NoteBlockType.IMAGE,
-                        attachmentFileName = savedImg.fileName,
-                        attachmentDisplayName = savedImg.displayName,
-                        attachmentMimeType = savedImg.mimeType,
-                        attachmentSizeBytes = savedImg.sizeBytes,
-                        attachmentSha256 = savedImg.sha256,
-                        imageWidth = savedImg.imageWidth,
-                        imageHeight = savedImg.imageHeight
-                    )
-                }.getOrNull()
-            }
-        )
-        parsed.suggestedTitle to parsed.document.blocks
-    }
-
-    suspend fun importDocumentAsNote(deckId: String, uri: Uri): DeckNoteEntity = withContext(Dispatchers.IO) {
-        val (title, blocks) = extractDocumentBlocksForUri(uri)
-        createDeckNote(
-            deckId = deckId,
-            title = title,
-            document = NoteRichDocument(version = 1, blocks = blocks)
-        )
-    }
-
     fun getNoteAttachmentFile(fileName: String): File? = noteAttachmentStorage?.getFile(fileName)
-
-    fun openNoteAttachmentExternally(fileName: String, mimeType: String): Boolean =
-        noteAttachmentStorage?.openExternally(fileName, mimeType) ?: false
 
     private suspend fun cleanupUnreferencedNoteAttachments() {
         val storage = noteAttachmentStorage ?: return
