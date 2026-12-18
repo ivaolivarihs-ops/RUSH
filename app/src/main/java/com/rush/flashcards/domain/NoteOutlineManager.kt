@@ -154,9 +154,45 @@ object NoteOutlineManager {
     }
 
     /**
+     * Recognizes a single-line Markdown blockquote prefix (`> Quote`) and returns the stripped text.
+     */
+    fun parseMarkdownBlockquotePrefix(text: String): String? {
+        if (text.contains('\n') || text.contains('\r')) return null
+        val trimmedStart = text.trimStart()
+        if (!trimmedStart.startsWith("> ")) return null
+        return trimmedStart.removePrefix("> ")
+    }
+
+    /**
+     * Returns true when a single line is a fenced code block opener (```` ``` ```` or ```` ```kotlin ````).
+     */
+    fun isMarkdownCodeFence(text: String): Boolean {
+        if (text.contains('\n') || text.contains('\r')) return false
+        return codeFenceRegex.matches(text)
+    }
+
+    /**
+     * Returns true when a single line is a Markdown horizontal divider (`---`, `***`, `___`).
+     */
+    fun isMarkdownHorizontalRule(text: String): Boolean {
+        if (text.contains('\n') || text.contains('\r')) return false
+        return horizontalRuleRegex.matches(text)
+    }
+
+    /**
+     * Validates that a Markdown link destination uses a safe scheme (`http://`, `https://`, or `mailto:`).
+     */
+    fun isSafeLinkUrl(url: String): Boolean {
+        val trimmed = url.trim().lowercase()
+        return trimmed.startsWith("https://") ||
+            trimmed.startsWith("http://") ||
+            trimmed.startsWith("mailto:")
+    }
+
+    /**
      * Returns true when [text] contains recognizable Markdown block or inline formatting syntax
      * (headings, bullet/numbered lists, pipe tables, bold/italic/strikethrough/code, links, quotes,
-     * or fenced code blocks) that should be converted into native Deck Notes rich-text elements on paste.
+     * dividers, or fenced code blocks) that should be converted into native Deck Notes elements on paste.
      */
     fun containsMarkdownSyntax(text: String): Boolean {
         if (text.isBlank()) return false
@@ -198,12 +234,22 @@ object NoteOutlineManager {
     fun normalizeInlineMarkdown(text: String): String {
         if (text.isEmpty()) return text
         var result = text
-        // Convert Markdown images `![alt](url)` -> `alt` and links `[label](url)` -> `label`
+        // Convert Markdown images `![alt](url)` -> `alt`
         result = markdownImageRegex.replace(result) { match ->
             match.groupValues[1].trim()
         }
+        // Preserve valid http/https/mailto Markdown links `[label](url)` so the editor and reader can
+        // hide syntax while rendering clickable links; strip unsafe or malformed destinations to label.
         result = markdownLinkRegex.replace(result) { match ->
-            match.groupValues[1].ifBlank { match.groupValues[2] }
+            val label = match.groupValues[1].trim()
+            val rawTarget = match.groupValues[2].trim()
+            val urlPart = rawTarget.substringBefore(' ').trim()
+            if (isSafeLinkUrl(urlPart)) {
+                val safeLabel = label.ifBlank { urlPart }
+                "[$safeLabel]($urlPart)"
+            } else {
+                label.ifBlank { rawTarget }
+            }
         }
         // Convert Markdown `___bold italic___` -> `***bold italic***`
         result = tripleUnderscoreRegex.replace(result) { match ->
@@ -266,6 +312,14 @@ object NoteOutlineManager {
                 NoteBlockType.NUMBERED_LIST -> {
                     if (block.type == NoteBlockType.NUMBERED_LIST) block.copy(type = NoteBlockType.PARAGRAPH)
                     else block.copy(type = NoteBlockType.NUMBERED_LIST)
+                }
+                NoteBlockType.BLOCKQUOTE -> {
+                    if (block.type == NoteBlockType.BLOCKQUOTE) block.copy(type = NoteBlockType.PARAGRAPH)
+                    else block.copy(type = NoteBlockType.BLOCKQUOTE)
+                }
+                NoteBlockType.CODE_BLOCK -> {
+                    if (block.type == NoteBlockType.CODE_BLOCK) block.copy(type = NoteBlockType.PARAGRAPH)
+                    else block.copy(type = NoteBlockType.CODE_BLOCK)
                 }
                 else -> block
             }
@@ -597,11 +651,13 @@ object NoteOutlineManager {
      * - `#`–`######` ATX headings and Setext headings -> [NoteBlockType.HEADING] (level 1–3, `#` stripped)
      * - `- `, `* `, `+ `, `• ` and task list items -> [NoteBlockType.BULLET_LIST] (marker stripped)
      * - `1. `, `2) ` ordered items -> [NoteBlockType.NUMBERED_LIST] (marker stripped)
+     * - `> ` lines -> [NoteBlockType.BLOCKQUOTE] (marker stripped)
+     * - Fenced code blocks (```` ``` ````) -> [NoteBlockType.CODE_BLOCK] (verbatim code preserved)
+     * - Horizontal rules (`---`, `***`, `___`) -> [NoteBlockType.DIVIDER]
      * - Embedded Markdown pipe tables (`| A | B |`) -> [NoteBlockType.TABLE]
-     * - Fenced code blocks and blockquotes -> clean [NoteBlockType.PARAGRAPH] without raw delimiters
      * - Inline Markdown (`**bold**`, `*italic*`, `_italic_`, `~~strike~~`, `` `code` ``, `[label](url)`)
-     *   is normalized so rich-text rendering displays zero visible Markdown symbols while preserving
-     *   normal prose, paragraph spacing, and existing formatting.
+     *   is normalized so rich-text rendering displays zero unwanted Markdown symbols while preserving
+     *   normal prose, literal math asterisks (`2 * 3`), snake_case, and valid links.
      */
     fun parsePastedTextIntoBlocks(
         pastedText: String,
@@ -654,12 +710,12 @@ object NoteOutlineManager {
                     idx++
                 }
                 val codeText = codeLines.joinToString("\n").trimEnd()
-                if (codeText.isNotBlank()) {
+                if (codeText.isNotEmpty()) {
                     result.add(
                         NoteBlock(
-                            type = NoteBlockType.PARAGRAPH,
+                            type = NoteBlockType.CODE_BLOCK,
                             text = codeText,
-                            align = align
+                            align = NoteTextAlign.LEFT
                         )
                     )
                 }
@@ -684,9 +740,10 @@ object NoteOutlineManager {
                 continue
             }
 
-            // Horizontal rule (`---`, `***`, `___`) -> clean section break without visible symbols
+            // Horizontal rule (`---`, `***`, `___`) -> dedicated DIVIDER block
             if (horizontalRuleRegex.matches(rawLine)) {
                 flushParagraph()
+                result.add(NoteBlock(type = NoteBlockType.DIVIDER))
                 idx++
                 continue
             }
@@ -744,16 +801,26 @@ object NoteOutlineManager {
                 continue
             }
 
-            // Blockquote (`> Quote text`) -> strip `> ` marker and preserve clean text
+            // Blockquote (`> Quote text`) -> group contiguous quote lines into BLOCKQUOTE block
             val quoteMatch = blockquotePrefixRegex.matchEntire(rawLine)
             if (quoteMatch != null) {
-                val innerQuote = quoteMatch.groupValues[1].trim()
-                if (innerQuote.isEmpty()) {
-                    flushParagraph()
-                } else {
-                    paragraphBuffer.add(innerQuote)
+                flushParagraph()
+                val quoteLines = mutableListOf<String>()
+                while (idx < lines.size) {
+                    val qm = blockquotePrefixRegex.matchEntire(lines[idx]) ?: break
+                    quoteLines.add(qm.groupValues[1].trimEnd())
+                    idx++
                 }
-                idx++
+                val quoteText = quoteLines.joinToString("\n").trim()
+                if (quoteText.isNotEmpty()) {
+                    result.add(
+                        NoteBlock(
+                            type = NoteBlockType.BLOCKQUOTE,
+                            text = normalizeInlineMarkdown(quoteText),
+                            align = align
+                        )
+                    )
+                }
                 continue
             }
 
@@ -827,6 +894,15 @@ object NoteOutlineManager {
                     val content = block.text.trim()
                     if (content.isEmpty()) "" else "$numberedOrdinal. $content"
                 }
+                NoteBlockType.BLOCKQUOTE -> {
+                    val content = block.text.trim()
+                    if (content.isEmpty()) "" else content.lines().joinToString("\n") { "> $it" }
+                }
+                NoteBlockType.CODE_BLOCK -> {
+                    val content = block.text.trimEnd()
+                    if (content.isBlank()) "" else "```\n$content\n```"
+                }
+                NoteBlockType.DIVIDER -> "---"
                 NoteBlockType.TABLE -> serializeTableToClipboard(block.tableRows)
                 NoteBlockType.IMAGE -> {
                     val caption = block.text.trim()
@@ -910,6 +986,26 @@ object NoteOutlineManager {
                     }
                     sb.append("<li>").append(inlineMarkupToHtml(block.text)).append("</li>")
                 }
+                NoteBlockType.BLOCKQUOTE -> {
+                    closeListIfOpen()
+                    if (block.text.isNotBlank()) {
+                        sb.append("<blockquote").append(alignAttr).append(">")
+                            .append(inlineMarkupToHtml(block.text).replace("\n", "<br/>"))
+                            .append("</blockquote>")
+                    }
+                }
+                NoteBlockType.CODE_BLOCK -> {
+                    closeListIfOpen()
+                    if (block.text.isNotEmpty()) {
+                        sb.append("<pre><code>")
+                            .append(escapeHtml(block.text))
+                            .append("</code></pre>")
+                    }
+                }
+                NoteBlockType.DIVIDER -> {
+                    closeListIfOpen()
+                    sb.append("<hr/>")
+                }
                 NoteBlockType.TABLE -> {
                     closeListIfOpen()
                     if (block.tableRows.isNotEmpty()) {
@@ -959,7 +1055,16 @@ object NoteOutlineManager {
 
     private fun inlineMarkupToHtml(raw: String): String {
         val escaped = escapeHtml(raw)
-        return escaped
+        val withLinks = markdownLinkRegex.replace(escaped) { match ->
+            val label = match.groupValues[1].trim()
+            val urlPart = match.groupValues[2].trim().substringBefore(' ').trim()
+            if (isSafeLinkUrl(urlPart)) {
+                "<a href=\"$urlPart\">${label.ifBlank { urlPart }}</a>"
+            } else {
+                label.ifBlank { urlPart }
+            }
+        }
+        return withLinks
             .replace(Regex("""\*\*\*(.+?)\*\*\*"""), "<strong><em>$1</em></strong>")
             .replace(Regex("""\*\*(.+?)\*\*"""), "<strong>$1</strong>")
             .replace(Regex("""__(.+?)__"""), "<u>$1</u>")
@@ -977,6 +1082,9 @@ object NoteOutlineManager {
     }
 
     fun stripInlineMarkup(text: String): String {
-        return text.replace(inlineFormattingMarkers, "")
+        val unwrappedLinks = markdownLinkRegex.replace(text) { match ->
+            match.groupValues[1].ifBlank { match.groupValues[2] }
+        }
+        return unwrappedLinks.replace(inlineFormattingMarkers, "")
     }
 }

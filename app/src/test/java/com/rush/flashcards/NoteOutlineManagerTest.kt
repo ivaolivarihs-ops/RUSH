@@ -317,7 +317,77 @@ class NoteOutlineManagerTest {
         assertEquals(listOf("**PCT**", "SGLT2"), blocks[7].tableRows[1])
 
         assertEquals(NoteBlockType.PARAGRAPH, blocks[8].type)
-        assertEquals("See KDIGO Guidelines for 2 * 3 = 6 and snake_case_ref.", blocks[8].text)
+        assertEquals("See [KDIGO Guidelines](https://kdigo.org) for 2 * 3 = 6 and snake_case_ref.", blocks[8].text)
+    }
+
+    @Test
+    fun `parsePastedTextIntoBlocks supports blockquotes, verbatim code blocks, dividers, and safe links while rejecting unsafe schemes`() {
+        val markdown = """
+            # Cardiology
+
+            **Important** clinical note with *italic* emphasis and 2 * 3 * 4 dosage check.
+
+            > First line of quote
+            > Second line of quote
+
+            ```kotlin
+            val area = width * height // # not a heading, _not_ italic
+            ```
+
+            ---
+
+            See [ACC](https://acc.org) and [bad](javascript:alert(1)).
+        """.trimIndent()
+
+        val blocks = NoteOutlineManager.parsePastedTextIntoBlocks(markdown)
+        assertEquals(6, blocks.size)
+
+        assertEquals(NoteBlockType.HEADING, blocks[0].type)
+        assertEquals(1, blocks[0].headingLevel)
+        assertEquals("Cardiology", blocks[0].text)
+
+        assertEquals(NoteBlockType.PARAGRAPH, blocks[1].type)
+        assertEquals("**Important** clinical note with *italic* emphasis and 2 * 3 * 4 dosage check.", blocks[1].text)
+
+        assertEquals(NoteBlockType.BLOCKQUOTE, blocks[2].type)
+        assertEquals("First line of quote\nSecond line of quote", blocks[2].text)
+
+        assertEquals(NoteBlockType.CODE_BLOCK, blocks[3].type)
+        assertEquals("val area = width * height // # not a heading, _not_ italic", blocks[3].text)
+
+        assertEquals(NoteBlockType.DIVIDER, blocks[4].type)
+
+        assertEquals(NoteBlockType.PARAGRAPH, blocks[5].type)
+        assertEquals("See [ACC](https://acc.org) and bad.", blocks[5].text)
+
+        // Single-line typing helpers
+        assertEquals("Important pearl", NoteOutlineManager.parseMarkdownBlockquotePrefix("> Important pearl"))
+        assertNull(NoteOutlineManager.parseMarkdownBlockquotePrefix("Not a quote"))
+        org.junit.Assert.assertTrue(NoteOutlineManager.isMarkdownCodeFence("```"))
+        org.junit.Assert.assertTrue(NoteOutlineManager.isMarkdownCodeFence("```python"))
+        org.junit.Assert.assertTrue(NoteOutlineManager.isMarkdownHorizontalRule("---"))
+        org.junit.Assert.assertTrue(NoteOutlineManager.isMarkdownHorizontalRule("***"))
+        org.junit.Assert.assertTrue(NoteOutlineManager.isMarkdownHorizontalRule("___"))
+        org.junit.Assert.assertFalse(NoteOutlineManager.isMarkdownHorizontalRule("--"))
+        org.junit.Assert.assertTrue(NoteOutlineManager.isSafeLinkUrl("https://kdigo.org"))
+        org.junit.Assert.assertTrue(NoteOutlineManager.isSafeLinkUrl("http://example.com"))
+        org.junit.Assert.assertTrue(NoteOutlineManager.isSafeLinkUrl("mailto:test@example.com"))
+        org.junit.Assert.assertFalse(NoteOutlineManager.isSafeLinkUrl("javascript:alert(1)"))
+
+        // Whole-note plain text and HTML serialization include new Markdown block types and safe links
+        val doc = com.rush.flashcards.data.local.entity.NoteRichDocument(blocks = blocks)
+        val plain = NoteOutlineManager.serializeDocumentToClipboard("Cardio Master", doc)
+        org.junit.Assert.assertTrue(plain.contains("# Cardiology"))
+        org.junit.Assert.assertTrue(plain.contains("> First line of quote"))
+        org.junit.Assert.assertTrue(plain.contains("```"))
+        org.junit.Assert.assertTrue(plain.contains("---"))
+
+        val html = NoteOutlineManager.serializeDocumentToHtml("Cardio Master", doc)
+        org.junit.Assert.assertTrue(html.contains("<blockquote"))
+        org.junit.Assert.assertTrue(html.contains("<pre><code>"))
+        org.junit.Assert.assertTrue(html.contains("<hr/>"))
+        org.junit.Assert.assertTrue(html.contains("<a href=\"https://acc.org\">ACC</a>"))
+        org.junit.Assert.assertFalse(html.contains("javascript:"))
     }
 
     @Test

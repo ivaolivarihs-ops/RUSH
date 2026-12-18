@@ -16,6 +16,9 @@ enum class NoteBlockType {
     PARAGRAPH,
     BULLET_LIST,
     NUMBERED_LIST,
+    BLOCKQUOTE,
+    CODE_BLOCK,
+    DIVIDER,
     TABLE,
     IMAGE,
     DOCUMENT
@@ -211,6 +214,7 @@ object NoteRichCodec {
                         val cap = block.text.trim().ifBlank { block.attachmentDisplayName.orEmpty() }
                         if (cap.isNotBlank()) add(cap)
                     }
+                    NoteBlockType.DIVIDER -> Unit
                     NoteBlockType.DOCUMENT -> {
                         val name = block.attachmentDisplayName?.trim().orEmpty()
                         if (name.isNotBlank()) add(name)
@@ -223,6 +227,7 @@ object NoteRichCodec {
             }
         }
         val joined = parts.joinToString("\n")
+            .replace(Regex("\\[([^\\]\\n]+)\\]\\((?:https?://|mailto:)[^)\\s]+\\)", RegexOption.IGNORE_CASE), "$1")
             .replace(Regex("\\*\\*\\*(.+?)\\*\\*\\*"), "$1")
             .replace(Regex("\\*\\*(.+?)\\*\\*"), "$1")
             .replace(Regex("__(.+?)__"), "$1")

@@ -51,7 +51,9 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -84,8 +86,8 @@ import kotlin.math.roundToInt
 
 /**
  * Renders rich inline formatting (`***bold italic***`, `**bold**`, `*italic*`, `_italic_`,
- * `__underline__`, `~~strikethrough~~`, `` `code` ``) inside Note blocks with all Markdown
- * symbols hidden, honoring the active light/dark theme text color and paragraph alignment.
+ * `__underline__`, `~~strikethrough~~`, `` `code` ``, and clickable `[label](https://...)` links)
+ * inside Note blocks with raw Markdown syntax hidden, honoring light/dark theme colors and alignment.
  */
 @Composable
 fun FormattedNoteText(
@@ -96,7 +98,15 @@ fun FormattedNoteText(
     modifier: Modifier = Modifier
 ) {
     val codeBackground = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f)
-    val annotated = remember(text, codeBackground) { parseNoteInlineFormatting(text, codeBackground) }
+    val linkColor = MaterialTheme.colorScheme.primary
+    val annotated = remember(text, codeBackground, linkColor) {
+        parseNoteInlineFormatting(
+            input = text,
+            codeBackground = codeBackground,
+            linkColor = linkColor,
+            attachLinks = true
+        )
+    }
     val resolvedAlign = when (textAlign) {
         NoteTextAlign.LEFT -> TextAlign.Start
         NoteTextAlign.CENTER -> TextAlign.Center
@@ -113,16 +123,21 @@ fun FormattedNoteText(
 
 /**
  * VisualTransformation for the Deck Notes editor (`BasicTextField`) and table cells so inline
- * Markdown symbols (`**`, `*`, `_`, `__`, `~~`, `` ` ``) are hidden and rendered live as rich text
- * (bold, italic, underline, strikethrough, inline code) just like Google Docs, with exact monotonic
- * cursor and selection offset mapping.
+ * Markdown symbols (`**`, `*`, `_`, `__`, `~~`, `` ` ``, `[label](url)`) are hidden and rendered
+ * live as rich text with exact monotonic cursor and selection offset mapping.
  */
 data class RichNoteVisualTransformation(
-    private val codeBackground: Color = Color.Unspecified
+    private val codeBackground: Color = Color.Unspecified,
+    private val linkColor: Color = Color.Unspecified
 ) : VisualTransformation {
     override fun filter(text: AnnotatedString): TransformedText {
         return runCatching {
-            buildRichNoteInlineTransform(text.text, codeBackground)
+            buildRichNoteInlineTransform(
+                input = text.text,
+                codeBackground = codeBackground,
+                linkColor = linkColor,
+                attachLinks = false
+            )
         }.getOrElse {
             TransformedText(text, OffsetMapping.Identity)
         }
@@ -131,11 +146,18 @@ data class RichNoteVisualTransformation(
 
 internal fun parseNoteInlineFormatting(
     input: String,
-    codeBackground: Color = Color.Unspecified
+    codeBackground: Color = Color.Unspecified,
+    linkColor: Color = Color.Unspecified,
+    attachLinks: Boolean = false
 ): AnnotatedString {
     if (input.isEmpty()) return AnnotatedString("")
     return runCatching {
-        buildRichNoteInlineTransform(input, codeBackground).text
+        buildRichNoteInlineTransform(
+            input = input,
+            codeBackground = codeBackground,
+            linkColor = linkColor,
+            attachLinks = attachLinks
+        ).text
     }.getOrElse {
         AnnotatedString(input)
     }
@@ -143,7 +165,9 @@ internal fun parseNoteInlineFormatting(
 
 internal fun buildRichNoteInlineTransform(
     input: String,
-    codeBackground: Color = Color.Unspecified
+    codeBackground: Color = Color.Unspecified,
+    linkColor: Color = Color.Unspecified,
+    attachLinks: Boolean = false
 ): TransformedText {
     if (input.isEmpty()) {
         return TransformedText(AnnotatedString(""), OffsetMapping.Identity)
@@ -215,6 +239,39 @@ internal fun buildRichNoteInlineTransform(
                     } else {
                         visibleMask[i] = true
                         append(input[i])
+                        i += 1
+                    }
+                }
+                // [label](https://...) Markdown link
+                input[i] == '[' -> {
+                    val parsedLink = findMarkdownLinkSpan(input, i, end)
+                    if (parsedLink != null) {
+                        val linkStyle = SpanStyle(
+                            color = linkColor,
+                            textDecoration = TextDecoration.Underline
+                        )
+                        val linkStart = length
+                        if (!attachLinks) {
+                            pushStyle(linkStyle)
+                        }
+                        appendFormattedRange(parsedLink.labelStart, parsedLink.labelEnd, depth + 1)
+                        val linkEnd = length
+                        if (!attachLinks) {
+                            pop()
+                        } else if (linkEnd > linkStart) {
+                            addLink(
+                                url = LinkAnnotation.Url(
+                                    url = parsedLink.url,
+                                    styles = TextLinkStyles(style = linkStyle)
+                                ),
+                                start = linkStart,
+                                end = linkEnd
+                            )
+                        }
+                        i = parsedLink.totalEnd
+                    } else {
+                        visibleMask[i] = true
+                        append('[')
                         i += 1
                     }
                 }
@@ -365,6 +422,35 @@ private fun isWordBoundaryBefore(input: String, index: Int): Boolean {
     return !prev.isLetterOrDigit() && prev != '_'
 }
 
+private data class MarkdownLinkSpan(
+    val labelStart: Int,
+    val labelEnd: Int,
+    val url: String,
+    val totalEnd: Int
+)
+
+private fun findMarkdownLinkSpan(input: String, openBracketIdx: Int, limitEnd: Int): MarkdownLinkSpan? {
+    val labelStart = openBracketIdx + 1
+    if (labelStart >= limitEnd) return null
+    val closeBracketIdx = input.indexOf(']', labelStart)
+    if (closeBracketIdx <= labelStart || closeBracketIdx + 2 >= limitEnd) return null
+    if (input[closeBracketIdx + 1] != '(') return null
+    val labelSlice = input.substring(labelStart, closeBracketIdx)
+    if (labelSlice.contains('\n') || labelSlice.contains('[')) return null
+    val urlStart = closeBracketIdx + 2
+    val closeParenIdx = input.indexOf(')', urlStart)
+    if (closeParenIdx <= urlStart || closeParenIdx >= limitEnd) return null
+    val rawUrl = input.substring(urlStart, closeParenIdx).trim()
+    if (rawUrl.contains('\n') || rawUrl.contains(' ')) return null
+    if (!NoteOutlineManager.isSafeLinkUrl(rawUrl)) return null
+    return MarkdownLinkSpan(
+        labelStart = labelStart,
+        labelEnd = closeBracketIdx,
+        url = rawUrl,
+        totalEnd = closeParenIdx + 1
+    )
+}
+
 private fun isWordBoundaryAfter(input: String, index: Int): Boolean {
     if (index + 1 >= input.length) return true
     val next = input[index + 1]
@@ -387,6 +473,9 @@ fun RichNoteFormattingToolbar(
     onAddTable: () -> Unit,
     onPickImage: () -> Unit,
     onPasteFromClipboard: () -> Unit,
+    onToggleBlockquote: (() -> Unit)? = null,
+    onToggleCodeBlock: (() -> Unit)? = null,
+    onInsertDivider: (() -> Unit)? = null,
     onSelectAllDocument: (() -> Unit)? = null,
     canMoveActiveUp: Boolean = false,
     canMoveActiveDown: Boolean = false,
@@ -416,6 +505,8 @@ fun RichNoteFormattingToolbar(
             val isHeading3 = activeBlock?.type == NoteBlockType.HEADING && activeBlock.headingLevel == 3
             val isBullet = activeBlock?.type == NoteBlockType.BULLET_LIST
             val isNumbered = activeBlock?.type == NoteBlockType.NUMBERED_LIST
+            val isQuote = activeBlock?.type == NoteBlockType.BLOCKQUOTE
+            val isCodeBlock = activeBlock?.type == NoteBlockType.CODE_BLOCK
 
             ToolbarChipButton("Normal", selected = isParagraph, onClick = onSetParagraph)
             ToolbarChipButton("H1", selected = isHeading1, onClick = { onSetHeading(1) })
@@ -433,6 +524,9 @@ fun RichNoteFormattingToolbar(
             IconButton(onClick = { onWrapInlineStyle("__") }, modifier = Modifier.size(34.dp)) {
                 Icon(Icons.Rounded.FormatUnderlined, contentDescription = "Underline", modifier = Modifier.size(18.dp))
             }
+            IconButton(onClick = { onWrapInlineStyle("`") }, modifier = Modifier.size(34.dp)) {
+                Icon(Icons.Rounded.Code, contentDescription = "Inline code", modifier = Modifier.size(18.dp))
+            }
 
             VerticalDivider(modifier = Modifier.height(20.dp).padding(horizontal = 4.dp))
 
@@ -448,6 +542,27 @@ fun RichNoteFormattingToolbar(
                 selected = isNumbered,
                 onClick = { onSetListType(NoteBlockType.NUMBERED_LIST) }
             )
+            if (onToggleBlockquote != null) {
+                ToolbarIconToggle(
+                    icon = Icons.Rounded.FormatQuote,
+                    contentDescription = "Blockquote",
+                    selected = isQuote,
+                    onClick = onToggleBlockquote
+                )
+            }
+            if (onToggleCodeBlock != null) {
+                ToolbarIconToggle(
+                    icon = Icons.Rounded.DataObject,
+                    contentDescription = "Code block",
+                    selected = isCodeBlock,
+                    onClick = onToggleCodeBlock
+                )
+            }
+            if (onInsertDivider != null) {
+                IconButton(onClick = onInsertDivider, modifier = Modifier.size(34.dp)) {
+                    Icon(Icons.Rounded.HorizontalRule, contentDescription = "Insert divider", modifier = Modifier.size(18.dp))
+                }
+            }
 
             VerticalDivider(modifier = Modifier.height(20.dp).padding(horizontal = 4.dp))
 

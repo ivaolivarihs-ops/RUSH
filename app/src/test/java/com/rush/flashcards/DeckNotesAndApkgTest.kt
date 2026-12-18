@@ -336,5 +336,29 @@ class DeckNotesAndApkgTest {
         assertEquals(0.72f, decoded.blocks[5].displayWidthFraction, 0.001f)
         assertEquals("nephron_01.webp", decoded.blocks[5].attachmentFileName)
     }
+
+    @Test
+    fun `note rich codec round-trips blockquotes, code blocks, dividers, and strips link syntax in preview`() {
+        val doc = NoteRichDocument(
+            blocks = listOf(
+                NoteBlock(id = "q1", type = NoteBlockType.BLOCKQUOTE, text = "Starling's law of the heart"),
+                NoteBlock(id = "c1", type = NoteBlockType.CODE_BLOCK, text = "MAP = CO * SVR # preserve"),
+                NoteBlock(id = "d1", type = NoteBlockType.DIVIDER),
+                NoteBlock(id = "p1", type = NoteBlockType.PARAGRAPH, text = "See [AHA Guide](https://heart.org) for **details**.")
+            )
+        )
+        val decoded = NoteRichCodec.decode(NoteRichCodec.encode(doc))
+        assertEquals(4, decoded.blocks.size)
+        assertEquals(NoteBlockType.BLOCKQUOTE, decoded.blocks[0].type)
+        assertEquals(NoteBlockType.CODE_BLOCK, decoded.blocks[1].type)
+        assertEquals("MAP = CO * SVR # preserve", decoded.blocks[1].text)
+        assertEquals(NoteBlockType.DIVIDER, decoded.blocks[2].type)
+
+        val preview = NoteRichCodec.buildPlainTextPreview(decoded)
+        assertTrue(preview.contains("AHA Guide"))
+        assertTrue(preview.contains("details"))
+        assertTrue(!preview.contains("https://heart.org"))
+        assertTrue(!preview.contains("**"))
+    }
 }
 

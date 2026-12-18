@@ -47,8 +47,11 @@ import androidx.compose.ui.platform.LocalTextToolbar
 import androidx.compose.ui.platform.TextToolbar
 import androidx.compose.ui.platform.TextToolbarStatus
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -1104,6 +1107,26 @@ private fun NoteEditorView(
                         )
                     }
                     DropdownMenuItem(
+                        text = { Text("Select All") },
+                        leadingIcon = {
+                            Icon(Icons.Rounded.SelectAll, contentDescription = null, modifier = Modifier.size(18.dp))
+                        },
+                        onClick = {
+                            showOverflowMenu = false
+                            isFullDocumentSelected = true
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Copy Entire Note") },
+                        leadingIcon = {
+                            Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+                        },
+                        onClick = {
+                            showOverflowMenu = false
+                            copyEntireDocumentToClipboard()
+                        }
+                    )
+                    DropdownMenuItem(
                         text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
                         leadingIcon = {
                             Icon(
@@ -1201,6 +1224,16 @@ private fun NoteEditorView(
                 onAddTable = { showTableSizeDialog = true },
                 onPickImage = { imagePicker.launch("image/*") },
                 onPasteFromClipboard = { handlePasteFromClipboard() },
+                onToggleBlockquote = { applyStyleToActiveSelection(NoteBlockType.BLOCKQUOTE) },
+                onToggleCodeBlock = { applyStyleToActiveSelection(NoteBlockType.CODE_BLOCK) },
+                onInsertDivider = {
+                    insertBlocksAfterActive(
+                        listOf(
+                            NoteBlock(type = NoteBlockType.DIVIDER),
+                            NoteBlock(type = NoteBlockType.PARAGRAPH, text = "")
+                        )
+                    )
+                },
                 onSelectAllDocument = { isFullDocumentSelected = true },
                 canMoveActiveUp = activeBlockIndex > 0,
                 canMoveActiveDown = activeBlockIndex in 0 until docDraft.blocks.lastIndex,
@@ -1368,6 +1401,8 @@ private fun NoteEditorView(
                                                             2 -> MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
                                                             else -> MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
                                                         }
+                                                        NoteBlockType.BLOCKQUOTE -> MaterialTheme.typography.bodyLarge.copy(fontStyle = FontStyle.Italic)
+                                                        NoteBlockType.CODE_BLOCK -> MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace)
                                                         else -> MaterialTheme.typography.bodyLarge
                                                     }
                                                     val prefix = when (block.type) {
@@ -1380,11 +1415,13 @@ private fun NoteEditorView(
                                                         block.type == NoteBlockType.HEADING && block.headingLevel == 2 -> if (index == 0) 2.dp else 10.dp
                                                         block.type == NoteBlockType.HEADING -> if (index == 0) 2.dp else 8.dp
                                                         block.type == NoteBlockType.BULLET_LIST || block.type == NoteBlockType.NUMBERED_LIST -> 2.dp
+                                                        block.type == NoteBlockType.BLOCKQUOTE || block.type == NoteBlockType.CODE_BLOCK -> 6.dp
                                                         else -> 3.dp
                                                     }
                                                     val bottomPadding = when (block.type) {
                                                         NoteBlockType.HEADING -> 4.dp
                                                         NoteBlockType.BULLET_LIST, NoteBlockType.NUMBERED_LIST -> 2.dp
+                                                        NoteBlockType.BLOCKQUOTE, NoteBlockType.CODE_BLOCK -> 6.dp
                                                         else -> 4.dp
                                                     }
                                                     val listIndent = if (block.type == NoteBlockType.BULLET_LIST || block.type == NoteBlockType.NUMBERED_LIST) {
@@ -1401,29 +1438,81 @@ private fun NoteEditorView(
                                                                 }
                                                             }
                                                     ) {
-                                                        Row(
-                                                            verticalAlignment = Alignment.Top,
-                                                            modifier = Modifier
-                                                                .fillMaxWidth()
-                                                                .clip(RoundedCornerShape(4.dp))
-                                                                .background(docSelectionTint)
-                                                                .padding(start = listIndent, top = topPadding, bottom = bottomPadding)
-                                                        ) {
-                                                            if (prefix.isNotEmpty()) {
-                                                                Text(
-                                                                    text = prefix,
-                                                                    style = textStyle,
-                                                                    fontWeight = FontWeight.Bold,
-                                                                    color = MaterialTheme.colorScheme.primary
-                                                                )
+                                                        when (block.type) {
+                                                            NoteBlockType.BLOCKQUOTE -> {
+                                                                Row(
+                                                                    verticalAlignment = Alignment.Top,
+                                                                    modifier = Modifier
+                                                                        .fillMaxWidth()
+                                                                        .padding(top = topPadding, bottom = bottomPadding)
+                                                                        .clip(RoundedCornerShape(topEnd = 8.dp, bottomEnd = 8.dp))
+                                                                        .background(
+                                                                            if (isFullDocumentSelected) docSelectionTint
+                                                                            else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.32f)
+                                                                        )
+                                                                        .height(IntrinsicSize.Min)
+                                                                ) {
+                                                                    Box(
+                                                                        modifier = Modifier
+                                                                            .width(3.5.dp)
+                                                                            .fillMaxHeight()
+                                                                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.78f))
+                                                                    )
+                                                                    FormattedNoteText(
+                                                                        text = block.text,
+                                                                        style = textStyle,
+                                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                        textAlign = block.align,
+                                                                        modifier = Modifier
+                                                                            .weight(1f)
+                                                                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                                                                    )
+                                                                }
                                                             }
-                                                            FormattedNoteText(
-                                                                text = block.text,
-                                                                style = textStyle,
-                                                                color = MaterialTheme.colorScheme.onBackground,
-                                                                textAlign = block.align,
-                                                                modifier = Modifier.weight(1f)
-                                                            )
+                                                            NoteBlockType.CODE_BLOCK -> {
+                                                                Surface(
+                                                                    shape = RoundedCornerShape(10.dp),
+                                                                    color = if (isFullDocumentSelected) docSelectionTint
+                                                                    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.56f),
+                                                                    border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+                                                                    modifier = Modifier
+                                                                        .fillMaxWidth()
+                                                                        .padding(top = topPadding, bottom = bottomPadding)
+                                                                ) {
+                                                                    Text(
+                                                                        text = block.text,
+                                                                        style = textStyle,
+                                                                        color = MaterialTheme.colorScheme.onSurface,
+                                                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                                                                    )
+                                                                }
+                                                            }
+                                                            else -> {
+                                                                Row(
+                                                                    verticalAlignment = Alignment.Top,
+                                                                    modifier = Modifier
+                                                                        .fillMaxWidth()
+                                                                        .clip(RoundedCornerShape(4.dp))
+                                                                        .background(docSelectionTint)
+                                                                        .padding(start = listIndent, top = topPadding, bottom = bottomPadding)
+                                                                ) {
+                                                                    if (prefix.isNotEmpty()) {
+                                                                        Text(
+                                                                            text = prefix,
+                                                                            style = textStyle,
+                                                                            fontWeight = FontWeight.Bold,
+                                                                            color = MaterialTheme.colorScheme.primary
+                                                                        )
+                                                                    }
+                                                                    FormattedNoteText(
+                                                                        text = block.text,
+                                                                        style = textStyle,
+                                                                        color = MaterialTheme.colorScheme.onBackground,
+                                                                        textAlign = block.align,
+                                                                        modifier = Modifier.weight(1f)
+                                                                    )
+                                                                }
+                                                            }
                                                         }
                                                     }
                                                 }
@@ -1470,6 +1559,21 @@ private fun NoteEditorView(
                                                     isSelected = false,
                                                     isDocumentSelected = isFullDocumentSelected
                                                 )
+                                            }
+
+                                            NoteBlockType.DIVIDER -> {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .clip(RoundedCornerShape(4.dp))
+                                                        .background(docSelectionTint)
+                                                        .padding(vertical = 10.dp)
+                                                ) {
+                                                    HorizontalDivider(
+                                                        thickness = 1.dp,
+                                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.85f)
+                                                    )
+                                                }
                                             }
 
                                             else -> Unit
@@ -1519,13 +1623,19 @@ private fun NoteEditorView(
                                 NoteBlockType.HEADING,
                                 NoteBlockType.PARAGRAPH,
                                 NoteBlockType.BULLET_LIST,
-                                NoteBlockType.NUMBERED_LIST -> {
+                                NoteBlockType.NUMBERED_LIST,
+                                NoteBlockType.BLOCKQUOTE,
+                                NoteBlockType.CODE_BLOCK -> {
+                                    val isCodeBlock = block.type == NoteBlockType.CODE_BLOCK
+                                    val isBlockquote = block.type == NoteBlockType.BLOCKQUOTE
                                     val textStyle = when (block.type) {
                                         NoteBlockType.HEADING -> when (block.headingLevel) {
                                             1 -> MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold)
                                             2 -> MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
                                             else -> MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
                                         }
+                                        NoteBlockType.BLOCKQUOTE -> MaterialTheme.typography.bodyLarge.copy(fontStyle = FontStyle.Italic)
+                                        NoteBlockType.CODE_BLOCK -> MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace)
                                         else -> MaterialTheme.typography.bodyLarge
                                     }
                                     val resolvedAlign = when (block.align) {
@@ -1543,11 +1653,13 @@ private fun NoteEditorView(
                                         block.type == NoteBlockType.HEADING && block.headingLevel == 2 -> if (index == 0) 2.dp else 10.dp
                                         block.type == NoteBlockType.HEADING -> if (index == 0) 2.dp else 8.dp
                                         block.type == NoteBlockType.BULLET_LIST || block.type == NoteBlockType.NUMBERED_LIST -> 2.dp
+                                        isBlockquote || isCodeBlock -> 6.dp
                                         else -> 3.dp
                                     }
-                                    val bottomPadding = when (block.type) {
-                                        NoteBlockType.HEADING -> 4.dp
-                                        NoteBlockType.BULLET_LIST, NoteBlockType.NUMBERED_LIST -> 2.dp
+                                    val bottomPadding = when {
+                                        block.type == NoteBlockType.HEADING -> 4.dp
+                                        block.type == NoteBlockType.BULLET_LIST || block.type == NoteBlockType.NUMBERED_LIST -> 2.dp
+                                        isBlockquote || isCodeBlock -> 6.dp
                                         else -> 4.dp
                                     }
                                     val listIndent = if (block.type == NoteBlockType.BULLET_LIST || block.type == NoteBlockType.NUMBERED_LIST) {
@@ -1590,28 +1702,40 @@ private fun NoteEditorView(
                                         }
                                     }
 
-                                    // Seamless borderless Docs-style text block (no boxed container)
+                                    // Seamless borderless Docs-style text block (with subtle styling for blockquotes & code blocks)
+                                    val blockSurfaceBg = when {
+                                        isFullDocumentSelected -> docSelectionTint
+                                        isCodeBlock -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.56f)
+                                        isBlockquote -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.30f)
+                                        else -> Color.Transparent
+                                    }
                                     Row(
                                         verticalAlignment = Alignment.Top,
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clip(RoundedCornerShape(4.dp))
-                                            .background(docSelectionTint)
                                             .padding(top = topPadding, bottom = bottomPadding)
+                                            .clip(RoundedCornerShape(if (isCodeBlock) 10.dp else 4.dp))
+                                            .background(blockSurfaceBg)
+                                            .then(if (isBlockquote || isCodeBlock) Modifier.height(IntrinsicSize.Min) else Modifier)
                                     ) {
-                                        // Subtle 2dp indicator on the active block only
+                                        // Subtle indicator bar (primary vertical bar for blockquotes or active block marker)
                                         Box(
                                             modifier = Modifier
-                                                .width(2.5.dp)
-                                                .height(if (block.type == NoteBlockType.HEADING) 22.dp else 18.dp)
-                                                .padding(top = 2.dp)
+                                                .width(if (isBlockquote) 3.5.dp else 2.5.dp)
+                                                .then(
+                                                    if (isBlockquote || isCodeBlock) Modifier.fillMaxHeight()
+                                                    else Modifier.height(if (block.type == NoteBlockType.HEADING) 22.dp else 18.dp).padding(top = 2.dp)
+                                                )
                                                 .clip(RoundedCornerShape(2.dp))
                                                 .background(
-                                                    if (isActiveText) MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
-                                                    else Color.Transparent
+                                                    when {
+                                                        isBlockquote -> MaterialTheme.colorScheme.primary.copy(alpha = if (isActiveText) 0.95f else 0.72f)
+                                                        isActiveText -> MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+                                                        else -> Color.Transparent
+                                                    }
                                                 )
                                         )
-                                        Spacer(Modifier.width(6.dp + listIndent))
+                                        Spacer(Modifier.width((if (isCodeBlock || isBlockquote) 10.dp else 6.dp) + listIndent))
                                         if (prefix.isNotEmpty()) {
                                             Text(
                                                 text = prefix,
@@ -1622,13 +1746,33 @@ private fun NoteEditorView(
                                             )
                                         }
                                         val editorCodeBg = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f)
-                                        val editorVisualTransformation = remember(editorCodeBg) {
-                                            RichNoteVisualTransformation(codeBackground = editorCodeBg)
+                                        val editorLinkColor = MaterialTheme.colorScheme.primary
+                                        val editorVisualTransformation: VisualTransformation = remember(isCodeBlock, editorCodeBg, editorLinkColor) {
+                                            if (isCodeBlock) {
+                                                VisualTransformation.None
+                                            } else {
+                                                RichNoteVisualTransformation(
+                                                    codeBackground = editorCodeBg,
+                                                    linkColor = editorLinkColor
+                                                )
+                                            }
                                         }
                                         BasicTextField(
                                             value = fieldValue,
                                             onValueChange = { nextVal ->
                                                 if (isFullDocumentSelected) isFullDocumentSelected = false
+
+                                                // Inside CODE_BLOCK, preserve literal code/Markdown characters verbatim.
+                                                if (isCodeBlock) {
+                                                    fieldValue = nextVal
+                                                    textSelections = textSelections + (block.id to nextVal.selection)
+                                                    docDraft = docDraft.copy(
+                                                        blocks = docDraft.blocks.map {
+                                                            if (it.id == block.id) it.copy(text = nextVal.text) else it
+                                                        }
+                                                    )
+                                                    return@BasicTextField
+                                                }
 
                                                 // Marker-safe Backspace: deleting at hidden bold/italic/underline/code boundaries
                                                 // removes the visible character cleanly without exposing raw Markdown symbols
@@ -1847,6 +1991,70 @@ private fun NoteEditorView(
                                                         )
                                                         return@BasicTextField
                                                     }
+
+                                                    val parsedQuote = NoteOutlineManager.parseMarkdownBlockquotePrefix(nextVal.text)
+                                                    if (parsedQuote != null) {
+                                                        val removedChars = (nextVal.text.length - parsedQuote.length).coerceAtLeast(0)
+                                                        val selStart = (nextVal.selection.start - removedChars).coerceIn(0, parsedQuote.length)
+                                                        val selEnd = (nextVal.selection.end - removedChars).coerceIn(0, parsedQuote.length)
+                                                        val adjustedVal = TextFieldValue(
+                                                            text = parsedQuote,
+                                                            selection = TextRange(selStart, selEnd)
+                                                        )
+                                                        fieldValue = adjustedVal
+                                                        textSelections = textSelections + (block.id to adjustedVal.selection)
+                                                        docDraft = docDraft.copy(
+                                                            blocks = docDraft.blocks.map {
+                                                                if (it.id == block.id) it.copy(type = NoteBlockType.BLOCKQUOTE, text = parsedQuote) else it
+                                                            }
+                                                        )
+                                                        return@BasicTextField
+                                                    }
+
+                                                    if (NoteOutlineManager.isMarkdownCodeFence(nextVal.text)) {
+                                                        val clearedVal = TextFieldValue(text = "", selection = TextRange(0))
+                                                        fieldValue = clearedVal
+                                                        textSelections = textSelections + (block.id to TextRange(0))
+                                                        docDraft = docDraft.copy(
+                                                            blocks = docDraft.blocks.map {
+                                                                if (it.id == block.id) it.copy(type = NoteBlockType.CODE_BLOCK, text = "", align = NoteTextAlign.LEFT) else it
+                                                            }
+                                                        )
+                                                        return@BasicTextField
+                                                    }
+
+                                                    if (NoteOutlineManager.isMarkdownHorizontalRule(nextVal.text)) {
+                                                        val currentIdx = docDraft.blocks.indexOfFirst { it.id == block.id }
+                                                        if (currentIdx >= 0) {
+                                                            val dividerBlock = NoteBlock(type = NoteBlockType.DIVIDER)
+                                                            val nextParagraph = NoteBlock(type = NoteBlockType.PARAGRAPH, text = "")
+                                                            val mutable = docDraft.blocks.toMutableList()
+                                                            mutable[currentIdx] = dividerBlock
+                                                            mutable.add(currentIdx + 1, nextParagraph)
+                                                            docDraft = NoteRichCodec.sanitizeDocument(docDraft.copy(blocks = mutable))
+                                                            activeBlockId = nextParagraph.id
+                                                            textSelections = textSelections + (nextParagraph.id to TextRange(0))
+                                                            return@BasicTextField
+                                                        }
+                                                    }
+                                                }
+
+                                                // Pressing Enter on an empty list item or blockquote converts back to Paragraph
+                                                if ((block.type == NoteBlockType.BULLET_LIST ||
+                                                        block.type == NoteBlockType.NUMBERED_LIST ||
+                                                        block.type == NoteBlockType.BLOCKQUOTE) &&
+                                                    block.text.isEmpty() &&
+                                                    nextVal.text == "\n"
+                                                ) {
+                                                    val clearedVal = TextFieldValue(text = "", selection = TextRange(0))
+                                                    fieldValue = clearedVal
+                                                    textSelections = textSelections + (block.id to TextRange(0))
+                                                    docDraft = docDraft.copy(
+                                                        blocks = docDraft.blocks.map {
+                                                            if (it.id == block.id) it.copy(type = NoteBlockType.PARAGRAPH, text = "") else it
+                                                        }
+                                                    )
+                                                    return@BasicTextField
                                                 }
 
                                                 fieldValue = nextVal
@@ -1860,12 +2068,13 @@ private fun NoteEditorView(
                                             visualTransformation = editorVisualTransformation,
                                             textStyle = textStyle.copy(
                                                 textAlign = resolvedAlign,
-                                                color = MaterialTheme.colorScheme.onBackground
+                                                color = if (isBlockquote) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onBackground
                                             ),
                                             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                                             modifier = Modifier
                                                 .weight(1f)
                                                 .defaultMinSize(minHeight = 26.dp)
+                                                .then(if (isCodeBlock || isBlockquote) Modifier.padding(end = 10.dp, top = 8.dp, bottom = 8.dp) else Modifier)
                                                 .onFocusChanged { focusState ->
                                                     if (focusState.isFocused) activeBlockId = block.id
                                                 },
@@ -1877,6 +2086,8 @@ private fun NoteEditorView(
                                                                 NoteBlockType.HEADING -> "Heading ${block.headingLevel}"
                                                                 NoteBlockType.BULLET_LIST -> "List item"
                                                                 NoteBlockType.NUMBERED_LIST -> "Numbered item"
+                                                                NoteBlockType.BLOCKQUOTE -> "Quote..."
+                                                                NoteBlockType.CODE_BLOCK -> "Code..."
                                                                 else -> "Start writing your note..."
                                                             },
                                                             style = textStyle.copy(textAlign = resolvedAlign),
@@ -1976,6 +2187,37 @@ private fun NoteEditorView(
                                         onMoveUp = { moveBlock(block.id, -1) },
                                         onMoveDown = { moveBlock(block.id, 1) }
                                     )
+                                }
+
+                                NoteBlockType.DIVIDER -> {
+                                    val isSelectedDivider = activeBlockId == block.id
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(
+                                                when {
+                                                    isFullDocumentSelected -> docSelectionTint
+                                                    isSelectedDivider -> MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
+                                                    else -> Color.Transparent
+                                                }
+                                            )
+                                            .clickable {
+                                                if (isFullDocumentSelected) isFullDocumentSelected = false
+                                                activeBlockId = block.id
+                                            }
+                                            .padding(vertical = 12.dp, horizontal = 6.dp)
+                                    ) {
+                                        HorizontalDivider(
+                                            thickness = if (isSelectedDivider) 2.dp else 1.dp,
+                                            color = if (isSelectedDivider) {
+                                                MaterialTheme.colorScheme.primary.copy(alpha = 0.8f)
+                                            } else {
+                                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.85f)
+                                            }
+                                        )
+                                    }
                                 }
 
                                 NoteBlockType.DOCUMENT -> Unit
@@ -2211,7 +2453,9 @@ private fun isEditableTextBlock(type: NoteBlockType): Boolean =
     type == NoteBlockType.HEADING ||
         type == NoteBlockType.PARAGRAPH ||
         type == NoteBlockType.BULLET_LIST ||
-        type == NoteBlockType.NUMBERED_LIST
+        type == NoteBlockType.NUMBERED_LIST ||
+        type == NoteBlockType.BLOCKQUOTE ||
+        type == NoteBlockType.CODE_BLOCK
 
 private sealed interface PreviewSegment {
     data class TextGroup(val entries: List<Pair<Int, NoteBlock>>) : PreviewSegment
