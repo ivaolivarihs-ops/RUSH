@@ -57,12 +57,24 @@ class DeckNotesAndApkgTest {
     }
 
     @Test
-    fun `note rich codec round-trips blocks and computes stable canonical content hashes`() {
+    fun `note rich codec round-trips blocks, table column widths, image width fractions, and canonical content hashes`() {
         val docA = NoteRichDocument(
             blocks = listOf(
                 NoteBlock(id = "id_1", type = NoteBlockType.HEADING, text = "Renal Physiology", headingLevel = 1),
                 NoteBlock(id = "id_2", type = NoteBlockType.PARAGRAPH, text = "**GFR** equals Kf × net filtration pressure", align = NoteTextAlign.CENTER),
-                NoteBlock(id = "id_3", type = NoteBlockType.TABLE, tableRows = listOf(listOf("Segment", "Role"), listOf("PCT", "Reabsorption")))
+                NoteBlock(
+                    id = "id_3",
+                    type = NoteBlockType.TABLE,
+                    tableRows = listOf(listOf("Segment", "Role"), listOf("PCT", "Reabsorption")),
+                    tableColumnWidthsDp = listOf(110f, 220f)
+                ),
+                NoteBlock(
+                    id = "id_4",
+                    type = NoteBlockType.IMAGE,
+                    attachmentFileName = "nephron.webp",
+                    displayWidthFraction = 0.65f,
+                    align = NoteTextAlign.CENTER
+                )
             )
         )
         val docB = docA.copy(
@@ -70,9 +82,11 @@ class DeckNotesAndApkgTest {
         )
 
         val decoded = NoteRichCodec.decode(NoteRichCodec.encode(docA))
-        assertEquals(3, decoded.blocks.size)
+        assertEquals(4, decoded.blocks.size)
         assertEquals(NoteTextAlign.CENTER, decoded.blocks[1].align)
         assertEquals("Reabsorption", decoded.blocks[2].tableRows[1][1])
+        assertEquals(listOf(110f, 220f), decoded.blocks[2].tableColumnWidthsDp)
+        assertEquals(0.65f, decoded.blocks[3].displayWidthFraction, 0.001f)
 
         assertEquals(
             NoteRichCodec.computeContentHash("Lecture 1", docA),

@@ -10,13 +10,17 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.FormatAlignLeft
 import androidx.compose.material.icons.automirrored.rounded.FormatAlignRight
@@ -27,9 +31,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -57,6 +63,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.max
+import kotlin.math.roundToInt
 
 /**
  * Renders inline lightweight markup (`**bold**`, `*italic*`, `__underline__`) inside Note blocks
@@ -136,6 +143,11 @@ internal fun parseNoteInlineFormatting(input: String): AnnotatedString {
     }
 }
 
+/**
+ * Clean Google Docs-style formatting toolbar docked above the continuous note editor canvas.
+ * Controls paragraph/heading styles (Normal, H1, H2, H3), inline emphasis, lists, alignment,
+ * paste/table/image/document insertion, and optional block reordering/removal.
+ */
 @Composable
 fun RichNoteFormattingToolbar(
     activeBlock: NoteBlock?,
@@ -148,10 +160,18 @@ fun RichNoteFormattingToolbar(
     onPickImage: () -> Unit,
     onImportDocument: () -> Unit,
     onPasteFromClipboard: () -> Unit,
+    canMoveActiveUp: Boolean = false,
+    canMoveActiveDown: Boolean = false,
+    canRemoveActive: Boolean = false,
+    onMoveActiveUp: (() -> Unit)? = null,
+    onMoveActiveDown: (() -> Unit)? = null,
+    onRemoveActive: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    RushGlassSubSurface(
-        shape = RoundedCornerShape(14.dp),
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.48f),
+        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
         modifier = modifier.fillMaxWidth()
     ) {
         Row(
@@ -160,21 +180,21 @@ fun RichNoteFormattingToolbar(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 8.dp, vertical = 4.dp)
+                .padding(horizontal = 6.dp, vertical = 4.dp)
         ) {
+            val isParagraph = activeBlock?.type == NoteBlockType.PARAGRAPH
             val isHeading1 = activeBlock?.type == NoteBlockType.HEADING && activeBlock.headingLevel == 1
             val isHeading2 = activeBlock?.type == NoteBlockType.HEADING && activeBlock.headingLevel == 2
             val isHeading3 = activeBlock?.type == NoteBlockType.HEADING && activeBlock.headingLevel == 3
-            val isParagraph = activeBlock?.type == NoteBlockType.PARAGRAPH
             val isBullet = activeBlock?.type == NoteBlockType.BULLET_LIST
             val isNumbered = activeBlock?.type == NoteBlockType.NUMBERED_LIST
 
+            ToolbarChipButton("Normal", selected = isParagraph, onClick = onSetParagraph)
             ToolbarChipButton("H1", selected = isHeading1, onClick = { onSetHeading(1) })
             ToolbarChipButton("H2", selected = isHeading2, onClick = { onSetHeading(2) })
             ToolbarChipButton("H3", selected = isHeading3, onClick = { onSetHeading(3) })
-            ToolbarChipButton("P", selected = isParagraph, onClick = onSetParagraph)
 
-            VerticalDivider(modifier = Modifier.height(22.dp).padding(horizontal = 4.dp))
+            VerticalDivider(modifier = Modifier.height(20.dp).padding(horizontal = 4.dp))
 
             IconButton(onClick = { onWrapInlineStyle("**") }, modifier = Modifier.size(34.dp)) {
                 Icon(Icons.Rounded.FormatBold, contentDescription = "Bold", modifier = Modifier.size(18.dp))
@@ -186,7 +206,7 @@ fun RichNoteFormattingToolbar(
                 Icon(Icons.Rounded.FormatUnderlined, contentDescription = "Underline", modifier = Modifier.size(18.dp))
             }
 
-            VerticalDivider(modifier = Modifier.height(22.dp).padding(horizontal = 4.dp))
+            VerticalDivider(modifier = Modifier.height(20.dp).padding(horizontal = 4.dp))
 
             ToolbarIconToggle(
                 icon = Icons.AutoMirrored.Rounded.FormatListBulleted,
@@ -201,7 +221,7 @@ fun RichNoteFormattingToolbar(
                 onClick = { onSetListType(NoteBlockType.NUMBERED_LIST) }
             )
 
-            VerticalDivider(modifier = Modifier.height(22.dp).padding(horizontal = 4.dp))
+            VerticalDivider(modifier = Modifier.height(20.dp).padding(horizontal = 4.dp))
 
             ToolbarIconToggle(
                 icon = Icons.AutoMirrored.Rounded.FormatAlignLeft,
@@ -222,7 +242,7 @@ fun RichNoteFormattingToolbar(
                 onClick = { onSetAlignment(NoteTextAlign.RIGHT) }
             )
 
-            VerticalDivider(modifier = Modifier.height(22.dp).padding(horizontal = 4.dp))
+            VerticalDivider(modifier = Modifier.height(20.dp).padding(horizontal = 4.dp))
 
             IconButton(onClick = onPasteFromClipboard, modifier = Modifier.size(34.dp)) {
                 Icon(Icons.Rounded.ContentPaste, contentDescription = "Paste", modifier = Modifier.size(18.dp))
@@ -235,6 +255,42 @@ fun RichNoteFormattingToolbar(
             }
             IconButton(onClick = onImportDocument, modifier = Modifier.size(34.dp)) {
                 Icon(Icons.Rounded.AttachFile, contentDescription = "Attach PDF or Word", modifier = Modifier.size(18.dp))
+            }
+
+            if (onMoveActiveUp != null || onMoveActiveDown != null || onRemoveActive != null) {
+                VerticalDivider(modifier = Modifier.height(20.dp).padding(horizontal = 4.dp))
+                if (onMoveActiveUp != null) {
+                    IconButton(
+                        onClick = onMoveActiveUp,
+                        enabled = canMoveActiveUp,
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = "Move section up", modifier = Modifier.size(18.dp))
+                    }
+                }
+                if (onMoveActiveDown != null) {
+                    IconButton(
+                        onClick = onMoveActiveDown,
+                        enabled = canMoveActiveDown,
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Move section down", modifier = Modifier.size(18.dp))
+                    }
+                }
+                if (onRemoveActive != null) {
+                    IconButton(
+                        onClick = onRemoveActive,
+                        enabled = canRemoveActive,
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.DeleteOutline,
+                            contentDescription = "Remove selected block",
+                            tint = if (canRemoveActive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
+                            modifier = Modifier.size(17.dp)
+                        )
+                    }
+                }
             }
         }
     }
@@ -256,7 +312,7 @@ private fun ToolbarChipButton(
         Text(
             text = label,
             style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.Bold,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
             color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
         )
@@ -289,12 +345,25 @@ private fun ToolbarIconToggle(
     }
 }
 
+private const val DEFAULT_TABLE_COL_WIDTH_DP = 132f
+private const val MIN_TABLE_COL_WIDTH_DP = 68f
+private const val MAX_TABLE_COL_WIDTH_DP = 360f
+
+/**
+ * Docs-like inline table component embedded directly within the document flow (no outer card box).
+ * Supports borderless inline cell editing, draggable column borders for live width adjustment,
+ * structured table copy/paste preserving formatting, and a contextual action bar shown only when active.
+ */
 @Composable
 fun NoteTableBlockCard(
     block: NoteBlock,
     onRowsChange: (List<List<String>>) -> Unit,
     onRemoveBlock: () -> Unit,
     isPreviewMode: Boolean = false,
+    isActive: Boolean = false,
+    onSelectBlock: () -> Unit = {},
+    onColumnWidthsChange: (List<Float>) -> Unit = {},
+    onCopyTable: ((rows: List<List<String>>, columnWidthsDp: List<Float>) -> Unit)? = null,
     canMoveUp: Boolean = false,
     canMoveDown: Boolean = false,
     onMoveUp: (() -> Unit)? = null,
@@ -308,135 +377,308 @@ fun NoteTableBlockCard(
     }
     val colCount = rows.maxOfOrNull { it.size }?.coerceAtLeast(1) ?: 1
 
-    RushGlassSubSurface(
-        shape = RoundedCornerShape(14.dp),
-        modifier = modifier.fillMaxWidth()
+    val resolvedWidths = remember(block.tableColumnWidthsDp, colCount) {
+        List(colCount) { idx ->
+            block.tableColumnWidthsDp.getOrNull(idx)
+                ?.coerceIn(MIN_TABLE_COL_WIDTH_DP, MAX_TABLE_COL_WIDTH_DP)
+                ?: DEFAULT_TABLE_COL_WIDTH_DP
+        }
+    }
+
+    var liveWidths by remember(block.id, colCount) { mutableStateOf(resolvedWidths) }
+    LaunchedEffect(resolvedWidths) {
+        liveWidths = resolvedWidths
+    }
+    val currentWidths by rememberUpdatedState(liveWidths)
+    val latestOnColumnWidthsChange by rememberUpdatedState(onColumnWidthsChange)
+    var draggingColIndex by remember(block.id) { mutableIntStateOf(-1) }
+    var showCopiedBadge by remember(block.id) { mutableStateOf(false) }
+    var showPreviewCopyBar by remember(block.id) { mutableStateOf(false) }
+
+    LaunchedEffect(showCopiedBadge) {
+        if (showCopiedBadge) {
+            kotlinx.coroutines.delay(1400)
+            showCopiedBadge = false
+        }
+    }
+
+    val density = LocalDensity.current
+    val gridBorderColor = if (isActive && !isPreviewMode) {
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
+    } else {
+        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f)
+    }
+
+    Column(
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(vertical = 6.dp)
+            .clickable(enabled = !isActive || isPreviewMode) {
+                if (isPreviewMode) {
+                    showPreviewCopyBar = !showPreviewCopyBar
+                } else {
+                    onSelectBlock()
+                }
+            }
     ) {
-        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (!isPreviewMode) {
+        // Minimal contextual action bar shown only when active in Edit mode, or toggled in Preview to copy
+        if (!isPreviewMode && isActive) {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+            ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier.fillMaxWidth()
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    modifier = Modifier
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Icon(
-                            Icons.Rounded.TableChart,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            "Table (${rows.size} × $colCount)",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
+                    TextButton(
+                        onClick = { onRowsChange(rows + listOf(List(colCount) { "" })) },
+                        contentPadding = PaddingValues(horizontal = 7.dp, vertical = 2.dp)
+                    ) { Text("+Row", style = MaterialTheme.typography.labelSmall) }
+                    if (rows.size > 1) {
+                        TextButton(
+                            onClick = { onRowsChange(rows.dropLast(1)) },
+                            contentPadding = PaddingValues(horizontal = 7.dp, vertical = 2.dp)
+                        ) { Text("-Row", style = MaterialTheme.typography.labelSmall) }
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    TextButton(
+                        onClick = {
+                            onRowsChange(rows.map { r -> r + "" })
+                            onColumnWidthsChange(liveWidths + DEFAULT_TABLE_COL_WIDTH_DP)
+                        },
+                        contentPadding = PaddingValues(horizontal = 7.dp, vertical = 2.dp)
+                    ) { Text("+Col", style = MaterialTheme.typography.labelSmall) }
+                    if (colCount > 1) {
                         TextButton(
-                            onClick = { onRowsChange(rows + listOf(List(colCount) { "" })) },
-                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
-                        ) { Text("+Row", style = MaterialTheme.typography.labelSmall) }
+                            onClick = {
+                                onRowsChange(rows.map { r -> if (r.size > 1) r.dropLast(1) else r })
+                                onColumnWidthsChange(liveWidths.dropLast(1))
+                            },
+                            contentPadding = PaddingValues(horizontal = 7.dp, vertical = 2.dp)
+                        ) { Text("-Col", style = MaterialTheme.typography.labelSmall) }
+                    }
+                    if (onCopyTable != null) {
+                        VerticalDivider(modifier = Modifier.height(16.dp).padding(horizontal = 3.dp))
                         TextButton(
-                            onClick = { onRowsChange(rows.map { r -> r + "" }) },
-                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
-                        ) { Text("+Col", style = MaterialTheme.typography.labelSmall) }
-                        if (rows.size > 1) {
-                            TextButton(
-                                onClick = { onRowsChange(rows.dropLast(1)) },
-                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
-                            ) { Text("-Row", style = MaterialTheme.typography.labelSmall) }
+                            onClick = {
+                                onCopyTable(rows, liveWidths)
+                                showCopiedBadge = true
+                            },
+                            contentPadding = PaddingValues(horizontal = 7.dp, vertical = 2.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (showCopiedBadge) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                                contentDescription = "Copy table",
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(if (showCopiedBadge) "Copied" else "Copy", style = MaterialTheme.typography.labelSmall)
                         }
-                        if (colCount > 1) {
-                            TextButton(
-                                onClick = { onRowsChange(rows.map { r -> if (r.size > 1) r.dropLast(1) else r }) },
-                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
-                            ) { Text("-Col", style = MaterialTheme.typography.labelSmall) }
+                    }
+                    VerticalDivider(modifier = Modifier.height(16.dp).padding(horizontal = 3.dp))
+                    if (onMoveUp != null) {
+                        IconButton(onClick = onMoveUp, enabled = canMoveUp, modifier = Modifier.size(26.dp)) {
+                            Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = "Move up", modifier = Modifier.size(15.dp))
                         }
-                        if (onMoveUp != null) {
-                            IconButton(onClick = onMoveUp, enabled = canMoveUp, modifier = Modifier.size(26.dp)) {
-                                Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = "Move up", modifier = Modifier.size(16.dp))
-                            }
+                    }
+                    if (onMoveDown != null) {
+                        IconButton(onClick = onMoveDown, enabled = canMoveDown, modifier = Modifier.size(26.dp)) {
+                            Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Move down", modifier = Modifier.size(15.dp))
                         }
-                        if (onMoveDown != null) {
-                            IconButton(onClick = onMoveDown, enabled = canMoveDown, modifier = Modifier.size(26.dp)) {
-                                Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Move down", modifier = Modifier.size(16.dp))
-                            }
-                        }
-                        IconButton(onClick = onRemoveBlock, modifier = Modifier.size(28.dp)) {
-                            Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remove table", modifier = Modifier.size(16.dp))
-                        }
+                    }
+                    IconButton(onClick = onRemoveBlock, modifier = Modifier.size(26.dp)) {
+                        Icon(
+                            Icons.Rounded.DeleteOutline,
+                            contentDescription = "Remove table",
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(15.dp)
+                        )
                     }
                 }
             }
+        } else if (isPreviewMode && showPreviewCopyBar && onCopyTable != null) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.End,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable {
+                            onCopyTable(rows, liveWidths)
+                            showCopiedBadge = true
+                        }
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (showCopiedBadge) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                            contentDescription = "Copy table",
+                            modifier = Modifier.size(14.dp),
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = if (showCopiedBadge) "Table copied" else "Copy table",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+            }
+        }
 
+        // Seamless Docs-like inline table grid with draggable column borders
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+        ) {
             Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .border(
-                        width = 1.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant,
-                        shape = RoundedCornerShape(10.dp)
-                    )
-                    .clip(RoundedCornerShape(10.dp))
+                    .border(1.dp, gridBorderColor, RoundedCornerShape(4.dp))
+                    .clip(RoundedCornerShape(4.dp))
             ) {
                 rows.forEachIndexed { rIdx, row ->
                     val normalizedRow = if (row.size < colCount) row + List(colCount - row.size) { "" } else row
+                    if (rIdx > 0) {
+                        HorizontalDivider(
+                            thickness = 0.75.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f)
+                        )
+                    }
                     Row(
                         modifier = Modifier
+                            .height(IntrinsicSize.Min)
                             .background(
-                                if (rIdx == 0) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
+                                if (rIdx == 0) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f)
                                 else Color.Transparent
-                            )
-                            .then(
-                                if (isPreviewMode && rIdx < rows.lastIndex) {
-                                    Modifier.border(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
-                                } else {
-                                    Modifier
-                                }
                             )
                     ) {
                         normalizedRow.forEachIndexed { cIdx, cellValue ->
-                            if (isPreviewMode) {
-                                Box(
-                                    modifier = Modifier
-                                        .width(140.dp)
-                                        .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                                        .padding(horizontal = 10.dp, vertical = 8.dp)
-                                ) {
+                            val colWidthDp = (liveWidths.getOrNull(cIdx) ?: DEFAULT_TABLE_COL_WIDTH_DP).dp
+                            val isHeaderRow = rIdx == 0
+                            val cellTextStyle = MaterialTheme.typography.bodySmall.copy(
+                                fontWeight = if (isHeaderRow) FontWeight.SemiBold else FontWeight.Normal,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+
+                            Box(
+                                contentAlignment = Alignment.TopStart,
+                                modifier = Modifier
+                                    .width(colWidthDp)
+                                    .fillMaxHeight()
+                                    .padding(horizontal = 9.dp, vertical = 7.dp)
+                            ) {
+                                if (isPreviewMode) {
                                     FormattedNoteText(
                                         text = cellValue.ifBlank { " " },
-                                        style = MaterialTheme.typography.bodySmall.copy(
-                                            fontWeight = if (rIdx == 0) FontWeight.SemiBold else FontWeight.Normal
-                                        ),
+                                        style = cellTextStyle,
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
-                                }
-                            } else {
-                                OutlinedTextField(
-                                    value = cellValue,
-                                    onValueChange = { updatedText ->
-                                        val updated = rows.mapIndexed { ri, r ->
-                                            val padded = if (r.size < colCount) r + List(colCount - r.size) { "" } else r
-                                            if (ri == rIdx) {
-                                                padded.mapIndexed { ci, oldVal -> if (ci == cIdx) updatedText else oldVal }
-                                            } else {
-                                                padded
+                                } else {
+                                    BasicTextField(
+                                        value = cellValue,
+                                        onValueChange = { updatedText ->
+                                            val updated = rows.mapIndexed { ri, r ->
+                                                val padded = if (r.size < colCount) r + List(colCount - r.size) { "" } else r
+                                                if (ri == rIdx) {
+                                                    padded.mapIndexed { ci, oldVal -> if (ci == cIdx) updatedText else oldVal }
+                                                } else {
+                                                    padded
+                                                }
+                                            }
+                                            onRowsChange(updated)
+                                        },
+                                        textStyle = cellTextStyle,
+                                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .defaultMinSize(minHeight = 20.dp)
+                                            .onFocusChanged { focus ->
+                                                if (focus.isFocused) onSelectBlock()
+                                            },
+                                        decorationBox = { innerTextField ->
+                                            Box(modifier = Modifier.fillMaxWidth()) {
+                                                if (cellValue.isEmpty() && isHeaderRow) {
+                                                    Text(
+                                                        text = "Col ${cIdx + 1}",
+                                                        style = cellTextStyle,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                                                    )
+                                                }
+                                                innerTextField()
                                             }
                                         }
-                                        onRowsChange(updated)
-                                    },
-                                    textStyle = MaterialTheme.typography.bodySmall.copy(
-                                        fontWeight = if (rIdx == 0) FontWeight.SemiBold else FontWeight.Normal,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    ),
-                                    singleLine = false,
-                                    maxLines = 4,
+                                    )
+                                }
+                            }
+
+                            // Column divider — draggable in Edit mode to resize column widths naturally
+                            val isLastColumn = cIdx == colCount - 1
+                            val isDraggingThisCol = draggingColIndex == cIdx
+                            if (!isPreviewMode) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
                                     modifier = Modifier
-                                        .width(132.dp)
-                                        .padding(2.dp)
+                                        .width(if (isLastColumn) 10.dp else 12.dp)
+                                        .fillMaxHeight()
+                                        .pointerInput(block.id, cIdx, colCount) {
+                                            detectHorizontalDragGestures(
+                                                onDragStart = {
+                                                    onSelectBlock()
+                                                    draggingColIndex = cIdx
+                                                },
+                                                onDragEnd = {
+                                                    draggingColIndex = -1
+                                                    latestOnColumnWidthsChange(currentWidths)
+                                                },
+                                                onDragCancel = {
+                                                    draggingColIndex = -1
+                                                    latestOnColumnWidthsChange(currentWidths)
+                                                },
+                                                onHorizontalDrag = { change, dragAmount ->
+                                                    change.consume()
+                                                    val deltaDp = with(density) { dragAmount.toDp().value }
+                                                    val updated = currentWidths.toMutableList()
+                                                    if (cIdx in updated.indices) {
+                                                        updated[cIdx] = (updated[cIdx] + deltaDp)
+                                                            .coerceIn(MIN_TABLE_COL_WIDTH_DP, MAX_TABLE_COL_WIDTH_DP)
+                                                        liveWidths = updated
+                                                    }
+                                                }
+                                            )
+                                        }
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .width(if (isDraggingThisCol) 2.5.dp else 0.75.dp)
+                                            .fillMaxHeight()
+                                            .background(
+                                                when {
+                                                    isDraggingThisCol -> MaterialTheme.colorScheme.primary
+                                                    isLastColumn -> Color.Transparent
+                                                    else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.85f)
+                                                }
+                                            )
+                                    )
+                                }
+                            } else if (!isLastColumn) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(0.75.dp)
+                                        .fillMaxHeight()
+                                        .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f))
                                 )
                             }
                         }
@@ -447,6 +689,14 @@ fun NoteTableBlockCard(
     }
 }
 
+private const val MIN_IMAGE_WIDTH_FRACTION = 0.28f
+private const val MAX_IMAGE_WIDTH_FRACTION = 1.0f
+
+/**
+ * Docs-like inline image displayed directly inside the document flow without boxed card wrappers.
+ * In Edit mode, tapping selects the image to reveal corner and side-edge drag handles for resizing
+ * (preserving aspect ratio) plus alignment (Left / Center / Right) and fullscreen zoom controls.
+ */
 @Composable
 fun NoteImageBlockCard(
     block: NoteBlock,
@@ -454,6 +704,10 @@ fun NoteImageBlockCard(
     onCaptionChange: (String) -> Unit,
     onRemoveBlock: () -> Unit,
     isPreviewMode: Boolean = false,
+    isSelected: Boolean = false,
+    onSelectBlock: () -> Unit = {},
+    onWidthFractionChange: (Float) -> Unit = {},
+    onAlignmentChange: (NoteTextAlign) -> Unit = {},
     canMoveUp: Boolean = false,
     canMoveDown: Boolean = false,
     onMoveUp: (() -> Unit)? = null,
@@ -478,110 +732,264 @@ fun NoteImageBlockCard(
         }
     }
 
-    RushGlassSubSurface(
-        shape = RoundedCornerShape(14.dp),
-        modifier = modifier.fillMaxWidth()
+    val persistedFraction = block.displayWidthFraction.coerceIn(MIN_IMAGE_WIDTH_FRACTION, MAX_IMAGE_WIDTH_FRACTION)
+    var liveFraction by remember(block.id) { mutableFloatStateOf(persistedFraction) }
+    LaunchedEffect(persistedFraction) {
+        liveFraction = persistedFraction
+    }
+    val currentFraction by rememberUpdatedState(liveFraction)
+    val currentAlign by rememberUpdatedState(block.align)
+    val latestOnWidthFractionChange by rememberUpdatedState(onWidthFractionChange)
+
+    val horizontalAlignment = when (block.align) {
+        NoteTextAlign.LEFT -> Alignment.Start
+        NoteTextAlign.CENTER -> Alignment.CenterHorizontally
+        NoteTextAlign.RIGHT -> Alignment.End
+    }
+    val captionTextAlign = when (block.align) {
+        NoteTextAlign.LEFT -> TextAlign.Start
+        NoteTextAlign.CENTER -> TextAlign.Center
+        NoteTextAlign.RIGHT -> TextAlign.End
+    }
+
+    Column(
+        horizontalAlignment = horizontalAlignment,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(vertical = 8.dp)
     ) {
-        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth()
+        // Floating minimal image toolbar shown only when selected in Edit mode
+        if (!isPreviewMode && isSelected) {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+                border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f))
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.weight(1f)
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                 ) {
-                    Icon(
-                        Icons.Rounded.Image,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(16.dp)
+                    ToolbarIconToggle(
+                        icon = Icons.AutoMirrored.Rounded.FormatAlignLeft,
+                        contentDescription = "Align image left",
+                        selected = block.align == NoteTextAlign.LEFT,
+                        onClick = { onAlignmentChange(NoteTextAlign.LEFT) }
+                    )
+                    ToolbarIconToggle(
+                        icon = Icons.Rounded.FormatAlignCenter,
+                        contentDescription = "Align image center",
+                        selected = block.align == NoteTextAlign.CENTER,
+                        onClick = { onAlignmentChange(NoteTextAlign.CENTER) }
+                    )
+                    ToolbarIconToggle(
+                        icon = Icons.AutoMirrored.Rounded.FormatAlignRight,
+                        contentDescription = "Align image right",
+                        selected = block.align == NoteTextAlign.RIGHT,
+                        onClick = { onAlignmentChange(NoteTextAlign.RIGHT) }
                     )
                     Text(
-                        text = block.attachmentDisplayName?.takeIf { it.isNotBlank() } ?: "Image",
-                        style = MaterialTheme.typography.labelMedium,
+                        text = "${(liveFraction * 100f).roundToInt()}%",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        modifier = Modifier.padding(horizontal = 6.dp)
                     )
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (!isPreviewMode) {
-                        if (onMoveUp != null) {
-                            IconButton(onClick = onMoveUp, enabled = canMoveUp, modifier = Modifier.size(26.dp)) {
-                                Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = "Move up", modifier = Modifier.size(16.dp))
-                            }
-                        }
-                        if (onMoveDown != null) {
-                            IconButton(onClick = onMoveDown, enabled = canMoveDown, modifier = Modifier.size(26.dp)) {
-                                Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Move down", modifier = Modifier.size(16.dp))
-                            }
-                        }
-                    }
                     if (loadedBitmap != null) {
-                        IconButton(onClick = { showZoomDialog = true }, modifier = Modifier.size(28.dp)) {
-                            Icon(Icons.Rounded.Fullscreen, contentDescription = "Expand image", modifier = Modifier.size(18.dp))
+                        IconButton(onClick = { showZoomDialog = true }, modifier = Modifier.size(30.dp)) {
+                            Icon(Icons.Rounded.Fullscreen, contentDescription = "Expand image", modifier = Modifier.size(17.dp))
                         }
                     }
-                    if (!isPreviewMode) {
-                        IconButton(onClick = onRemoveBlock, modifier = Modifier.size(28.dp)) {
-                            Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remove image", modifier = Modifier.size(16.dp))
+                    if (onMoveUp != null) {
+                        IconButton(onClick = onMoveUp, enabled = canMoveUp, modifier = Modifier.size(28.dp)) {
+                            Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = "Move up", modifier = Modifier.size(16.dp))
                         }
                     }
-                }
-            }
-
-            if (loadedBitmap != null) {
-                Image(
-                    bitmap = loadedBitmap!!,
-                    contentDescription = block.text.ifBlank { block.attachmentDisplayName ?: "Note image" },
-                    contentScale = ContentScale.Fit,
-                    filterQuality = FilterQuality.High,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(aspectRatio)
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable { showZoomDialog = true }
-                )
-            } else {
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                    modifier = Modifier.fillMaxWidth().height(120.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Text(
-                            "Image unavailable offline",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                    if (onMoveDown != null) {
+                        IconButton(onClick = onMoveDown, enabled = canMoveDown, modifier = Modifier.size(28.dp)) {
+                            Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Move down", modifier = Modifier.size(16.dp))
+                        }
+                    }
+                    IconButton(onClick = onRemoveBlock, modifier = Modifier.size(30.dp)) {
+                        Icon(
+                            Icons.Rounded.DeleteOutline,
+                            contentDescription = "Remove image",
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(16.dp)
                         )
                     }
                 }
             }
+        }
 
-            if (isPreviewMode) {
-                if (block.text.isNotBlank()) {
-                    Text(
-                        text = block.text,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 4.dp, vertical = 2.dp)
-                    )
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val density = LocalDensity.current
+            val availableWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
+            val targetWidth = (maxWidth * liveFraction).coerceAtLeast(96.dp)
+            val boxAlignment = when (block.align) {
+                NoteTextAlign.LEFT -> Alignment.CenterStart
+                NoteTextAlign.CENTER -> Alignment.Center
+                NoteTextAlign.RIGHT -> Alignment.CenterEnd
+            }
+
+            fun applySignedDelta(signedDeltaPx: Float) {
+                val multiplier = if (currentAlign == NoteTextAlign.CENTER) 1.5f else 1.0f
+                val fractionDelta = (signedDeltaPx * multiplier) / availableWidthPx
+                liveFraction = (currentFraction + fractionDelta)
+                    .coerceIn(MIN_IMAGE_WIDTH_FRACTION, MAX_IMAGE_WIDTH_FRACTION)
+            }
+
+            Box(
+                contentAlignment = boxAlignment,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(targetWidth)
+                        .then(
+                            if (!isPreviewMode && isSelected) {
+                                Modifier.border(
+                                    width = 1.5.dp,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    shape = RoundedCornerShape(6.dp)
+                                )
+                            } else {
+                                Modifier
+                            }
+                        )
+                ) {
+                    if (loadedBitmap != null) {
+                        Image(
+                            bitmap = loadedBitmap!!,
+                            contentDescription = block.text.ifBlank { block.attachmentDisplayName ?: "Note image" },
+                            contentScale = ContentScale.Fit,
+                            filterQuality = FilterQuality.High,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(aspectRatio)
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable {
+                                    if (isPreviewMode) {
+                                        showZoomDialog = true
+                                    } else {
+                                        onSelectBlock()
+                                    }
+                                }
+                        )
+                    } else {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(112.dp)
+                                .clickable { if (!isPreviewMode) onSelectBlock() }
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    "Image unavailable offline",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+
+                    // Interactive corner & side-edge resize handles when selected in Edit mode
+                    if (!isPreviewMode && isSelected) {
+                        ImageResizeHandle(
+                            alignment = Alignment.TopStart,
+                            horizontalSign = -1f,
+                            verticalSign = -1f,
+                            onSignedDrag = { delta -> applySignedDelta(delta) },
+                            onDragFinished = { latestOnWidthFractionChange(currentFraction) }
+                        )
+                        ImageResizeHandle(
+                            alignment = Alignment.TopEnd,
+                            horizontalSign = 1f,
+                            verticalSign = -1f,
+                            onSignedDrag = { delta -> applySignedDelta(delta) },
+                            onDragFinished = { latestOnWidthFractionChange(currentFraction) }
+                        )
+                        ImageResizeHandle(
+                            alignment = Alignment.BottomStart,
+                            horizontalSign = -1f,
+                            verticalSign = 1f,
+                            onSignedDrag = { delta -> applySignedDelta(delta) },
+                            onDragFinished = { latestOnWidthFractionChange(currentFraction) }
+                        )
+                        ImageResizeHandle(
+                            alignment = Alignment.BottomEnd,
+                            horizontalSign = 1f,
+                            verticalSign = 1f,
+                            onSignedDrag = { delta -> applySignedDelta(delta) },
+                            onDragFinished = { latestOnWidthFractionChange(currentFraction) }
+                        )
+                        ImageEdgeResizeHandle(
+                            alignment = Alignment.CenterStart,
+                            horizontalSign = -1f,
+                            onSignedDrag = { delta -> applySignedDelta(delta) },
+                            onDragFinished = { latestOnWidthFractionChange(currentFraction) }
+                        )
+                        ImageEdgeResizeHandle(
+                            alignment = Alignment.CenterEnd,
+                            horizontalSign = 1f,
+                            onSignedDrag = { delta -> applySignedDelta(delta) },
+                            onDragFinished = { latestOnWidthFractionChange(currentFraction) }
+                        )
+                    }
                 }
-            } else {
-                OutlinedTextField(
-                    value = block.text,
-                    onValueChange = onCaptionChange,
-                    placeholder = { Text("Caption (optional)") },
-                    singleLine = true,
-                    textStyle = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.fillMaxWidth()
+            }
+        }
+
+        // Clean borderless caption inline under the image
+        if (isPreviewMode) {
+            if (block.text.isNotBlank()) {
+                Text(
+                    text = block.text,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = captionTextAlign,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp)
                 )
             }
+        } else if (isSelected || block.text.isNotBlank()) {
+            BasicTextField(
+                value = block.text,
+                onValueChange = onCaptionChange,
+                singleLine = true,
+                textStyle = MaterialTheme.typography.bodySmall.copy(
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = captionTextAlign
+                ),
+                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp, vertical = 2.dp)
+                    .onFocusChanged { if (it.isFocused) onSelectBlock() },
+                decorationBox = { innerTextField ->
+                    Box(
+                        contentAlignment = when (block.align) {
+                            NoteTextAlign.LEFT -> Alignment.CenterStart
+                            NoteTextAlign.CENTER -> Alignment.Center
+                            NoteTextAlign.RIGHT -> Alignment.CenterEnd
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        if (block.text.isEmpty()) {
+                            Text(
+                                text = "Add a caption...",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+                            )
+                        }
+                        innerTextField()
+                    }
+                }
+            )
         }
     }
 
@@ -641,6 +1049,86 @@ fun NoteImageBlockCard(
 }
 
 @Composable
+private fun BoxScope.ImageResizeHandle(
+    alignment: Alignment,
+    horizontalSign: Float,
+    verticalSign: Float,
+    onSignedDrag: (Float) -> Unit,
+    onDragFinished: () -> Unit
+) {
+    val latestOnSignedDrag by rememberUpdatedState(onSignedDrag)
+    val latestOnDragFinished by rememberUpdatedState(onDragFinished)
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .align(alignment)
+            .size(26.dp)
+            .pointerInput(alignment, horizontalSign, verticalSign) {
+                detectDragGestures(
+                    onDragEnd = { latestOnDragFinished() },
+                    onDragCancel = { latestOnDragFinished() }
+                ) { change, dragAmount ->
+                    change.consume()
+                    val signedDelta = if (kotlin.math.abs(dragAmount.x) >= kotlin.math.abs(dragAmount.y)) {
+                        dragAmount.x * horizontalSign
+                    } else {
+                        dragAmount.y * verticalSign
+                    }
+                    latestOnSignedDrag(signedDelta)
+                }
+            }
+    ) {
+        Box(
+            modifier = Modifier
+                .size(11.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.primary)
+                .border(1.5.dp, MaterialTheme.colorScheme.onPrimary, CircleShape)
+        )
+    }
+}
+
+@Composable
+private fun BoxScope.ImageEdgeResizeHandle(
+    alignment: Alignment,
+    horizontalSign: Float,
+    onSignedDrag: (Float) -> Unit,
+    onDragFinished: () -> Unit
+) {
+    val latestOnSignedDrag by rememberUpdatedState(onSignedDrag)
+    val latestOnDragFinished by rememberUpdatedState(onDragFinished)
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .align(alignment)
+            .width(20.dp)
+            .height(38.dp)
+            .pointerInput(alignment, horizontalSign) {
+                detectHorizontalDragGestures(
+                    onDragEnd = { latestOnDragFinished() },
+                    onDragCancel = { latestOnDragFinished() }
+                ) { change, dragAmount ->
+                    change.consume()
+                    latestOnSignedDrag(dragAmount * horizontalSign)
+                }
+            }
+    ) {
+        Box(
+            modifier = Modifier
+                .width(4.dp)
+                .height(22.dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(MaterialTheme.colorScheme.primary)
+                .border(0.75.dp, MaterialTheme.colorScheme.onPrimary, RoundedCornerShape(2.dp))
+        )
+    }
+}
+
+/**
+ * Lightweight inline document attachment strip embedded directly in the document flow
+ * without heavy outer card wrappers, preserving inline lazy PDF rendering and external open.
+ */
+@Composable
 fun NoteDocumentAttachmentCard(
     block: NoteBlock,
     documentFile: File?,
@@ -658,48 +1146,64 @@ fun NoteDocumentAttachmentCard(
         fileName.endsWith(".pdf", ignoreCase = true)
     var showInlinePdf by remember(block.id) { mutableStateOf(false) }
 
-    RushGlassSubSurface(
-        shape = RoundedCornerShape(14.dp),
-        modifier = modifier.fillMaxWidth()
+    Column(
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(vertical = 6.dp)
     ) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+            border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 8.dp)
             ) {
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
-                    modifier = Modifier.size(40.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = if (isPdf) Icons.Rounded.PictureAsPdf else Icons.Rounded.Description,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
-                }
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Icon(
+                    imageVector = if (isPdf) Icons.Rounded.PictureAsPdf else Icons.Rounded.Description,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(22.dp)
+                )
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                     Text(
                         text = fileName.ifBlank { "Attached Document" },
-                        style = MaterialTheme.typography.titleSmall,
+                        style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 2,
+                        maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     val sizeText = formatAttachmentSize(block.attachmentSizeBytes)
                     val kindLabel = if (isPdf) "PDF" else fileName.substringAfterLast('.', "DOC").uppercase()
                     Text(
-                        text = "$kindLabel • $sizeText • Original layout preserved",
+                        text = "$kindLabel • $sizeText",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    if (isPdf && documentFile != null && documentFile.exists()) {
+                        TextButton(
+                            onClick = { showInlinePdf = !showInlinePdf },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
+                            Text(if (showInlinePdf) "Hide" else "Preview", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                    IconButton(
+                        onClick = onOpenExternally,
+                        enabled = documentFile != null && documentFile.exists(),
+                        modifier = Modifier.size(30.dp)
+                    ) {
+                        Icon(Icons.Rounded.OpenInNew, contentDescription = "Open document", modifier = Modifier.size(17.dp))
+                    }
                     if (!isPreviewMode) {
                         if (onMoveUp != null) {
                             IconButton(onClick = onMoveUp, enabled = canMoveUp, modifier = Modifier.size(26.dp)) {
@@ -712,50 +1216,23 @@ fun NoteDocumentAttachmentCard(
                             }
                         }
                         IconButton(onClick = onRemoveBlock, modifier = Modifier.size(28.dp)) {
-                            Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remove attachment", modifier = Modifier.size(16.dp))
+                            Icon(
+                                Icons.Rounded.DeleteOutline,
+                                contentDescription = "Remove attachment",
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(16.dp)
+                            )
                         }
                     }
                 }
             }
+        }
 
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                if (isPdf && documentFile != null && documentFile.exists()) {
-                    FilledTonalButton(
-                        onClick = { showInlinePdf = !showInlinePdf },
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(
-                            imageVector = if (showInlinePdf) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(if (showInlinePdf) "Hide PDF" else "Preview PDF")
-                    }
-                }
-                OutlinedButton(
-                    onClick = onOpenExternally,
-                    enabled = documentFile != null && documentFile.exists(),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    modifier = if (isPdf && documentFile != null && documentFile.exists()) Modifier.weight(1f) else Modifier.fillMaxWidth()
-                ) {
-                    Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Open")
-                }
-            }
-
-            if (isPdf && showInlinePdf && documentFile != null && documentFile.exists()) {
-                LazyPdfDocumentViewer(
-                    pdfFile = documentFile,
-                    onOpenExternally = onOpenExternally
-                )
-            }
+        if (isPdf && showInlinePdf && documentFile != null && documentFile.exists()) {
+            LazyPdfDocumentViewer(
+                pdfFile = documentFile,
+                onOpenExternally = onOpenExternally
+            )
         }
     }
 }
@@ -917,23 +1394,23 @@ private fun PdfRenderedPageCard(
                     contentScale = ContentScale.Fit,
                     filterQuality = FilterQuality.High,
                     modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(ratio)
-                    .background(Color.White, RoundedCornerShape(8.dp))
-                    .clip(RoundedCornerShape(8.dp))
-                    .border(0.75.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp))
-            )
-        } else {
-            Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-                modifier = Modifier.fillMaxWidth().height(220.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.5.dp)
+                        .fillMaxWidth()
+                        .aspectRatio(ratio)
+                        .background(Color.White, RoundedCornerShape(8.dp))
+                        .clip(RoundedCornerShape(8.dp))
+                        .border(0.75.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp))
+                )
+            } else {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                    modifier = Modifier.fillMaxWidth().height(220.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.5.dp)
+                    }
                 }
             }
-        }
         }
     }
 }

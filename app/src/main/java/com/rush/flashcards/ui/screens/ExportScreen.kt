@@ -59,6 +59,9 @@ fun ExportScreen(
                         FilterChip(
                             selected = selectedFormat == fmt,
                             onClick = { selectedFormat = fmt },
+                            leadingIcon = if (fmt == ExportFormat.APKG) {
+                                { RushApkgIconBadge(size = 18.dp) }
+                            } else null,
                             label = { Text(fmt.label) },
                             colors = chipColors
                         )
@@ -69,7 +72,7 @@ fun ExportScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        RushApkgIconBadge(size = 28.dp)
+                        RushApkgIconBadge(size = 32.dp)
                         Text(
                             "Anki package (.apkg) with decks, media, cloze cards, RUSH categories, deck notes, and optional progress.",
                             style = MaterialTheme.typography.bodySmall,
@@ -191,7 +194,7 @@ fun ExportScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    RushApkgIconBadge(size = 30.dp)
+                    RushApkgIconBadge(size = 32.dp)
                     Text("APKG Export Options")
                 }
             },

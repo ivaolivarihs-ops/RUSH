@@ -19,6 +19,7 @@ import com.rush.flashcards.data.local.dao.DeckWithStats
 import com.rush.flashcards.data.local.entity.ActivityLogEntity
 import com.rush.flashcards.data.local.entity.ActivityType
 import com.rush.flashcards.ui.components.DeckCard
+import com.rush.flashcards.ui.components.RushApkgIconBadge
 import com.rush.flashcards.ui.components.RushGlassSubSurface
 import com.rush.flashcards.ui.components.RushModernCard
 import java.text.SimpleDateFormat
@@ -165,6 +166,9 @@ private fun ActivityLogCard(
         ActivityType.APKG_EXPORTED -> Icons.Rounded.UploadFile to "APKG Exported"
         ActivityType.BACKUP_SYNCED -> Icons.Rounded.CloudDone to "Backup Synced"
     }
+    val usesApkgIcon = log.type == ActivityType.APKG_IMPORTED ||
+        log.type == ActivityType.APKG_EXPORTED ||
+        log.type == ActivityType.BACKUP_SYNCED
 
     val cardShape = RoundedCornerShape(18.dp)
     RushModernCard(
@@ -179,18 +183,22 @@ private fun ActivityLogCard(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier.padding(12.dp)
         ) {
-            RushGlassSubSurface(
-                shape = RoundedCornerShape(10.dp),
-                highlighted = true,
-                modifier = Modifier.size(36.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = typeLabel,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(20.dp)
-                    )
+            if (usesApkgIcon) {
+                RushApkgIconBadge(size = 36.dp)
+            } else {
+                RushGlassSubSurface(
+                    shape = RoundedCornerShape(10.dp),
+                    highlighted = true,
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = typeLabel,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
             }
 

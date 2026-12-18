@@ -5,6 +5,7 @@ import com.rush.flashcards.data.local.entity.NoteBlockType
 import com.rush.flashcards.domain.NoteOutlineManager
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Test
 
@@ -142,5 +143,75 @@ class NoteOutlineManagerTest {
                 visibleBlockIndices = listOf(4)
             )
         )
+    }
+
+    @Test
+    fun `applyBlockStyleToSelection converts highlighted text into heading and splits surrounding prose`() {
+        val initial = listOf(
+            NoteBlock(
+                id = "p1",
+                type = NoteBlockType.PARAGRAPH,
+                text = "Intro line\nKey Topic\nFollow-up body"
+            )
+        )
+        val start = initial[0].text.indexOf("Key Topic")
+        val end = start + "Key Topic".length
+
+        val result = NoteOutlineManager.applyBlockStyleToSelection(
+            blocks = initial,
+            targetBlockId = "p1",
+            selectionStart = start,
+            selectionEnd = end,
+            targetType = NoteBlockType.HEADING,
+            headingLevel = 2
+        )
+
+        assertEquals(3, result.blocks.size)
+        assertEquals(NoteBlockType.PARAGRAPH, result.blocks[0].type)
+        assertEquals("Intro line", result.blocks[0].text)
+        assertEquals(NoteBlockType.HEADING, result.blocks[1].type)
+        assertEquals(2, result.blocks[1].headingLevel)
+        assertEquals("Key Topic", result.blocks[1].text)
+        assertEquals(result.blocks[1].id, result.focusedBlockId)
+        assertEquals(NoteBlockType.PARAGRAPH, result.blocks[2].type)
+        assertEquals("Follow-up body", result.blocks[2].text)
+
+        // Converting the heading back to paragraph with collapsed cursor updates in place
+        val reverted = NoteOutlineManager.applyBlockStyleToSelection(
+            blocks = result.blocks,
+            targetBlockId = result.focusedBlockId,
+            selectionStart = 0,
+            selectionEnd = 0,
+            targetType = NoteBlockType.PARAGRAPH
+        )
+        assertEquals(3, reverted.blocks.size)
+        assertEquals(NoteBlockType.PARAGRAPH, reverted.blocks[1].type)
+    }
+
+    @Test
+    fun `table clipboard serialize and parse preserve rows, multi-line cells, and inline formatting`() {
+        val rows = listOf(
+            listOf("**Drug**", "__Mechanism__", "*Adverse Effect*"),
+            listOf("Lisinopril", "ACE inhibitor\nReduces Ang II", "Dry cough")
+        )
+
+        val tsv = NoteOutlineManager.serializeTableToClipboard(rows)
+        val parsedTsv = NoteOutlineManager.parseTableFromClipboard(tsv)
+        assertNotNull(parsedTsv)
+        assertEquals(rows, parsedTsv)
+
+        val markdownTable = """
+            | **Enzyme** | Role |
+            | --- | --- |
+            | *Hexokinase* | Phosphorylates glucose |
+        """.trimIndent()
+        val parsedMd = NoteOutlineManager.parseTableFromClipboard(markdownTable)
+        assertNotNull(parsedMd)
+        assertEquals(2, parsedMd!!.size)
+        assertEquals(listOf("**Enzyme**", "Role"), parsedMd[0])
+        assertEquals(listOf("*Hexokinase*", "Phosphorylates glucose"), parsedMd[1])
+
+        // Regular prose must never be misparsed as a table
+        assertNull(NoteOutlineManager.parseTableFromClipboard("Just a normal study note paragraph."))
     }
 }
