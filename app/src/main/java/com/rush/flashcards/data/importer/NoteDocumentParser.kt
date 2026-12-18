@@ -150,7 +150,7 @@ object NoteDocumentParser {
             else -> "Document"
         }
 
-        if (file == null || !file.exists()) {
+        if (file == null || !file.isFile || !file.exists()) {
             return InAppDocumentPreviewContent(
                 title = cleanTitle,
                 formatLabel = formatLabel,

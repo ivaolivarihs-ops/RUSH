@@ -104,7 +104,7 @@ private class DocumentSelectAllTextToolbar(
     private val onSelectAllDocument: () -> Unit
 ) : TextToolbar {
     override val status: TextToolbarStatus
-        get() = delegate.status
+        get() = runCatching { delegate.status }.getOrDefault(TextToolbarStatus.Hidden)
 
     override fun showMenu(
         rect: Rect,
@@ -113,20 +113,22 @@ private class DocumentSelectAllTextToolbar(
         onCutRequested: (() -> Unit)?,
         onSelectAllRequested: (() -> Unit)?
     ) {
-        delegate.showMenu(
-            rect = rect,
-            onCopyRequested = onCopyRequested,
-            onPasteRequested = onPasteRequested,
-            onCutRequested = onCutRequested,
-            onSelectAllRequested = {
-                delegate.hide()
-                onSelectAllDocument()
-            }
-        )
+        runCatching {
+            delegate.showMenu(
+                rect = rect,
+                onCopyRequested = onCopyRequested,
+                onPasteRequested = onPasteRequested,
+                onCutRequested = onCutRequested,
+                onSelectAllRequested = {
+                    runCatching { delegate.hide() }
+                    onSelectAllDocument()
+                }
+            )
+        }
     }
 
     override fun hide() {
-        delegate.hide()
+        runCatching { delegate.hide() }
     }
 }
 
@@ -147,18 +149,32 @@ fun DeckNotesScreen(
     onOpenDocumentExternally: (fileName: String, mimeType: String) -> Unit
 ) {
     var selectedNoteId by remember { mutableStateOf<String?>(null) }
+    var pendingCreatedNote by remember { mutableStateOf<DeckNoteEntity?>(null) }
     var showCreateNoteDialog by remember { mutableStateOf(false) }
     var renamingNoteTarget by remember { mutableStateOf<DeckNoteEntity?>(null) }
     var deletingNoteTarget by remember { mutableStateOf<DeckNoteEntity?>(null) }
     var isImportingDoc by remember { mutableStateOf(false) }
 
-    val selectedNote = remember(notes, selectedNoteId) {
+    val selectedNote = remember(notes, selectedNoteId, pendingCreatedNote) {
         notes.firstOrNull { it.id == selectedNoteId }
+            ?: pendingCreatedNote?.takeIf { it.id == selectedNoteId }
     }
 
-    LaunchedEffect(notes, selectedNoteId) {
+    LaunchedEffect(notes, selectedNoteId, pendingCreatedNote) {
+        val pendingId = pendingCreatedNote?.id
+        if (pendingId != null && notes.any { it.id == pendingId }) {
+            pendingCreatedNote = null
+        }
         if (selectedNoteId != null && selectedNote == null) {
             selectedNoteId = null
+        }
+    }
+
+    // Safety guard so failed document imports never leave the Upload Document button stuck
+    LaunchedEffect(isImportingDoc) {
+        if (isImportingDoc) {
+            kotlinx.coroutines.delay(15_000)
+            isImportingDoc = false
         }
     }
 
@@ -169,6 +185,7 @@ fun DeckNotesScreen(
             isImportingDoc = true
             onImportDocumentAsNewNote(uri) { created ->
                 isImportingDoc = false
+                pendingCreatedNote = created
                 selectedNoteId = created.id
             }
         }
@@ -178,10 +195,14 @@ fun DeckNotesScreen(
         NoteEditorView(
             note = selectedNote,
             noteFileProvider = noteFileProvider,
-            onBackToList = { selectedNoteId = null },
+            onBackToList = {
+                pendingCreatedNote = null
+                selectedNoteId = null
+            },
             onSaveNote = onSaveNote,
             onDeleteNote = {
                 onDeleteNote(selectedNote.id)
+                pendingCreatedNote = null
                 selectedNoteId = null
             },
             onAddImageFromUri = onAddImageFromUri,
@@ -415,6 +436,7 @@ fun DeckNotesScreen(
                         val finalTitle = titleDraft.trim().ifBlank { "Untitled Note" }
                         showCreateNoteDialog = false
                         onCreateBlankNote(finalTitle) { created ->
+                            pendingCreatedNote = created
                             selectedNoteId = created.id
                         }
                     }
@@ -498,24 +520,30 @@ private fun NoteEditorView(
     var isNavPaneOpen by remember(note.id) { mutableStateOf(false) }
     var showOverflowMenu by remember(note.id) { mutableStateOf(false) }
 
+    val initialDecodedDoc = remember(note.id) { NoteRichCodec.decode(note.contentJson) }
+    var lastSyncedTitle by remember(note.id) { mutableStateOf(note.title) }
+    var lastSyncedJson by remember(note.id) { mutableStateOf(note.contentJson) }
     var savedTitleBaseline by remember(note.id) { mutableStateOf(note.title) }
-    var savedDocBaseline by remember(note.id) { mutableStateOf(NoteRichCodec.decode(note.contentJson)) }
+    var savedDocBaseline by remember(note.id) { mutableStateOf(initialDecodedDoc) }
     var titleDraft by remember(note.id) { mutableStateOf(note.title) }
-    var docDraft by remember(note.id) { mutableStateOf(NoteRichCodec.decode(note.contentJson)) }
+    var docDraft by remember(note.id) { mutableStateOf(initialDecodedDoc) }
 
-    // Keep baseline synced with external updates only when not actively editing.
+    // Keep baseline synced with external updates only when not actively editing and payload actually changed.
     LaunchedEffect(note.id, note.title, note.contentJson) {
-        if (!isEditing) {
+        if (!isEditing && (note.title != lastSyncedTitle || note.contentJson != lastSyncedJson)) {
             val decoded = NoteRichCodec.decode(note.contentJson)
             titleDraft = note.title
             docDraft = decoded
             savedTitleBaseline = note.title
             savedDocBaseline = decoded
+            lastSyncedTitle = note.title
+            lastSyncedJson = note.contentJson
         }
     }
 
     var activeBlockId by remember(note.id) { mutableStateOf(docDraft.blocks.firstOrNull()?.id) }
     var textSelections by remember(note.id) { mutableStateOf<Map<String, TextRange>>(emptyMap()) }
+    var selectionSyncVersion by remember(note.id) { mutableIntStateOf(0) }
     var isFullDocumentSelected by remember(note.id) { mutableStateOf(false) }
     var fullDocCopiedFeedback by remember(note.id) { mutableStateOf(false) }
     var isSaving by remember(note.id) { mutableStateOf(false) }
@@ -587,26 +615,35 @@ private fun NoteEditorView(
     suspend fun saveCurrentNote(exitToReadOnly: Boolean): Boolean {
         if (isSaving) return false
         isSaving = true
-        val normalizedTitle = titleDraft.trim().ifBlank {
-            savedTitleBaseline.ifBlank { "Untitled Note" }
+        return try {
+            val normalizedTitle = titleDraft.trim().ifBlank {
+                savedTitleBaseline.ifBlank { "Untitled Note" }
+            }
+            val sanitizedDraft = NoteRichCodec.sanitizeDocument(docDraft)
+            val savedEntity = runCatching {
+                onSaveNote(note.id, normalizedTitle, sanitizedDraft)
+            }.getOrNull()
+            if (savedEntity != null) {
+                val decodedSaved = NoteRichCodec.decode(savedEntity.contentJson)
+                titleDraft = savedEntity.title
+                docDraft = decodedSaved
+                savedTitleBaseline = savedEntity.title
+                savedDocBaseline = decodedSaved
+                lastSyncedTitle = savedEntity.title
+                lastSyncedJson = savedEntity.contentJson
+            } else {
+                titleDraft = normalizedTitle
+                docDraft = sanitizedDraft
+                savedTitleBaseline = normalizedTitle
+                savedDocBaseline = sanitizedDraft
+            }
+            if (exitToReadOnly) {
+                isEditing = false
+            }
+            true
+        } finally {
+            isSaving = false
         }
-        val savedEntity = onSaveNote(note.id, normalizedTitle, docDraft)
-        if (savedEntity != null) {
-            val decodedSaved = NoteRichCodec.decode(savedEntity.contentJson)
-            titleDraft = savedEntity.title
-            docDraft = decodedSaved
-            savedTitleBaseline = savedEntity.title
-            savedDocBaseline = decodedSaved
-        } else {
-            titleDraft = normalizedTitle
-            savedTitleBaseline = normalizedTitle
-            savedDocBaseline = docDraft
-        }
-        isSaving = false
-        if (exitToReadOnly) {
-            isEditing = false
-        }
-        return true
     }
 
     fun discardUnsavedAndExit() {
@@ -636,14 +673,19 @@ private fun NoteEditorView(
 
     fun insertBlocksAfterActive(newBlocks: List<NoteBlock>) {
         if (newBlocks.isEmpty() || !isEditing) return
+        val existingIds = docDraft.blocks.mapTo(HashSet()) { it.id }
+        val uniqueNewBlocks = newBlocks.map { b ->
+            if (b.id.isNotBlank() && existingIds.add(b.id)) b
+            else b.copy(id = UUID.randomUUID().toString()).also { existingIds.add(it.id) }
+        }
         val idx = docDraft.blocks.indexOfFirst { it.id == activeBlockId }
         val updated = if (idx >= 0) {
-            docDraft.blocks.toMutableList().apply { addAll(idx + 1, newBlocks) }
+            docDraft.blocks.toMutableList().apply { addAll(idx + 1, uniqueNewBlocks) }
         } else {
-            docDraft.blocks + newBlocks
+            docDraft.blocks + uniqueNewBlocks
         }
         docDraft = docDraft.copy(blocks = updated)
-        activeBlockId = newBlocks.last().id
+        activeBlockId = uniqueNewBlocks.last().id
     }
 
     fun moveBlock(blockId: String, delta: Int) {
@@ -663,6 +705,7 @@ private fun NoteEditorView(
         if (!isEditing || docDraft.blocks.size <= 1) return
         val idx = docDraft.blocks.indexOfFirst { it.id == blockId }
         val remaining = docDraft.blocks.filterNot { it.id == blockId }
+        if (remaining.isEmpty()) return
         docDraft = docDraft.copy(blocks = remaining)
         if (activeBlockId == blockId) {
             activeBlockId = remaining.getOrNull((idx - 1).coerceAtLeast(0))?.id ?: remaining.firstOrNull()?.id
@@ -673,9 +716,13 @@ private fun NoteEditorView(
         val tsv = NoteOutlineManager.serializeTableToClipboard(rows)
         if (tsv.isEmpty()) return
         NoteTableClipboardCache.lastTsv = tsv
-        NoteTableClipboardCache.lastColumnWidthsDp = columnWidthsDp
-        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
-        clipboard.setPrimaryClip(ClipData.newPlainText("RUSH Table", tsv))
+        NoteTableClipboardCache.lastColumnWidthsDp = columnWidthsDp.map {
+            if (it.isFinite() && it > 0f) it.coerceIn(68f, 360f) else 132f
+        }
+        runCatching {
+            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+            clipboard.setPrimaryClip(ClipData.newPlainText("RUSH Table", tsv))
+        }
     }
 
     fun copyEntireDocumentToClipboard(): Boolean {
@@ -684,10 +731,15 @@ private fun NoteEditorView(
         if (plainText.isBlank() && docDraft.blocks.isEmpty()) return false
         NoteDocumentClipboardCache.lastPlainText = plainText
         NoteDocumentClipboardCache.lastBlocks = docDraft.blocks.map { it.copy() }
-        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return false
-        clipboard.setPrimaryClip(ClipData.newHtmlText("RUSH Note", plainText, html))
-        fullDocCopiedFeedback = true
-        return true
+        val copied = runCatching {
+            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return false
+            clipboard.setPrimaryClip(ClipData.newHtmlText("RUSH Note", plainText, html))
+            true
+        }.getOrDefault(false)
+        if (copied) {
+            fullDocCopiedFeedback = true
+        }
+        return copied
     }
 
     fun cutEntireDocument() {
@@ -755,11 +807,12 @@ private fun NoteEditorView(
             targetType = targetType,
             headingLevel = headingLevel
         )
-        docDraft = docDraft.copy(blocks = result.blocks)
+        docDraft = NoteRichCodec.sanitizeDocument(docDraft.copy(blocks = result.blocks))
         activeBlockId = result.focusedBlockId
         textSelections = textSelections + (
             result.focusedBlockId to TextRange(result.selectionStart, result.selectionEnd)
         )
+        selectionSyncVersion++
     }
 
     fun updateActiveTextBlock(transform: (NoteBlock) -> NoteBlock) {
@@ -769,6 +822,7 @@ private fun NoteEditorView(
             val fresh = transform(NoteBlock(type = NoteBlockType.PARAGRAPH, text = ""))
             docDraft = docDraft.copy(blocks = docDraft.blocks + fresh)
             activeBlockId = fresh.id
+            selectionSyncVersion++
             return
         }
         docDraft = docDraft.copy(
@@ -776,17 +830,20 @@ private fun NoteEditorView(
                 if (block.id == targetId && isEditableTextBlock(block.type)) transform(block) else block
             }
         )
+        selectionSyncVersion++
     }
 
     fun handlePasteFromClipboard() {
         if (!isEditing) return
-        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
-        val clip = clipboard.primaryClip ?: return
+        val clipboard = runCatching {
+            context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        }.getOrNull() ?: return
+        val clip = runCatching { clipboard.primaryClip }.getOrNull() ?: return
         if (clip.itemCount == 0) return
-        val item = clip.getItemAt(0)
+        val item = runCatching { clip.getItemAt(0) }.getOrNull() ?: return
         val clipUri = item.uri
         if (clipUri != null) {
-            val mime = context.contentResolver.getType(clipUri).orEmpty()
+            val mime = runCatching { context.contentResolver.getType(clipUri).orEmpty() }.getOrDefault("")
             if (mime.startsWith("image/", ignoreCase = true)) {
                 scope.launch {
                     val decoded = withContext(Dispatchers.IO) {
@@ -801,7 +858,11 @@ private fun NoteEditorView(
                         }.getOrNull()
                     }
                     val block = if (decoded != null) {
-                        onPasteBitmapImage(decoded).also { decoded.recycle() }
+                        try {
+                            onPasteBitmapImage(decoded)
+                        } finally {
+                            runCatching { decoded.recycle() }
+                        }
                     } else {
                         onAddImageFromUri(clipUri)
                     }
@@ -812,7 +873,7 @@ private fun NoteEditorView(
                 return
             }
         }
-        val pastedText = item.coerceToText(context)?.toString().orEmpty()
+        val pastedText = runCatching { item.coerceToText(context)?.toString().orEmpty() }.getOrDefault("")
         if (pastedText.isEmpty()) return
 
         // Preserve full-document Select All copy (headings, paragraphs, tables + column widths, images, attachments)
@@ -1302,12 +1363,20 @@ private fun NoteEditorView(
             }
         }
 
+        // Keep cached preview block offsets trimmed to current block count
+        LaunchedEffect(docDraft.blocks.size) {
+            val maxIdx = docDraft.blocks.lastIndex
+            val staleKeys = previewBlockOffsetsPx.keys.filter { it > maxIdx }
+            staleKeys.forEach { previewBlockOffsetsPx.remove(it) }
+        }
+
         // Continuous Docs-like document canvas wrapped with document-wide Select All text toolbar
         val baseTextToolbar = LocalTextToolbar.current
-        val documentTextToolbar = remember(baseTextToolbar) {
+        val latestOnSelectAll by rememberUpdatedState(newValue = { isFullDocumentSelected = true })
+        val documentTextToolbar = remember(note.id, baseTextToolbar) {
             DocumentSelectAllTextToolbar(
                 delegate = baseTextToolbar,
-                onSelectAllDocument = { isFullDocumentSelected = true }
+                onSelectAllDocument = { latestOnSelectAll() }
             )
         }
         val docSelectionTint = if (isFullDocumentSelected) {
@@ -1321,28 +1390,37 @@ private fun NoteEditorView(
                 .weight(1f)
                 .fillMaxWidth()
         ) {
-            CompositionLocalProvider(LocalTextToolbar provides documentTextToolbar) {
-                Box(modifier = Modifier.fillMaxSize()) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                CompositionLocalProvider(LocalTextToolbar provides documentTextToolbar) {
                 if (isPreviewMode) {
-                    // Single unified SelectionContainer across the entire read-only document
-                    // so dragging handles or tapping Select All spans headers, paragraphs, lists, tables, images, and documents.
-                    SelectionContainer(modifier = Modifier.fillMaxSize()) {
-                        Column(
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .verticalScroll(previewScrollState)
-                                .padding(horizontal = 8.dp, vertical = 10.dp)
-                        ) {
-                            docDraft.blocks.forEachIndexed { index, block ->
-                                val itemNumber = numberedOrdinals[block.id] ?: 1
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .onGloballyPositioned { coords ->
-                                            previewBlockOffsetsPx[index] = coords.positionInParent().y.toInt()
-                                        }
-                                ) {
+                    // Place verticalScroll OUTSIDE SelectionContainer so SelectionRegistrar coordinates
+                    // stay valid across scrolls, tables, images, and attachments (prevents Compose crashes).
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(previewScrollState)
+                    ) {
+                        SelectionContainer(modifier = Modifier.fillMaxWidth()) {
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 8.dp, vertical = 10.dp)
+                            ) {
+                                docDraft.blocks.forEachIndexed { index, block ->
+                                    val itemNumber = numberedOrdinals[block.id] ?: 1
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .onGloballyPositioned { coords ->
+                                                if (coords.isAttached) {
+                                                    val y = coords.positionInParent().y.toInt()
+                                                    if (previewBlockOffsetsPx[index] != y) {
+                                                        previewBlockOffsetsPx[index] = y
+                                                    }
+                                                }
+                                            }
+                                    ) {
                                     when (block.type) {
                                         NoteBlockType.HEADING,
                                         NoteBlockType.PARAGRAPH,
@@ -1418,7 +1496,9 @@ private fun NoteEditorView(
                                         }
 
                                         NoteBlockType.IMAGE -> {
-                                            val file = block.attachmentFileName?.let(noteFileProvider)
+                                            val file = block.attachmentFileName
+                                                ?.takeIf { it.isNotBlank() }
+                                                ?.let { runCatching { noteFileProvider(it) }.getOrNull() }
                                             NoteImageBlockCard(
                                                 block = block,
                                                 imageFile = file,
@@ -1431,12 +1511,14 @@ private fun NoteEditorView(
                                         }
 
                                         NoteBlockType.DOCUMENT -> {
-                                            val file = block.attachmentFileName?.let(noteFileProvider)
+                                            val file = block.attachmentFileName
+                                                ?.takeIf { it.isNotBlank() }
+                                                ?.let { runCatching { noteFileProvider(it) }.getOrNull() }
                                             NoteDocumentAttachmentCard(
                                                 block = block,
                                                 documentFile = file,
                                                 onOpenExternally = {
-                                                    block.attachmentFileName?.let { storedName ->
+                                                    block.attachmentFileName?.takeIf { it.isNotBlank() }?.let { storedName ->
                                                         onOpenDocumentExternally(
                                                             storedName,
                                                             block.attachmentMimeType.orEmpty()
@@ -1475,6 +1557,7 @@ private fun NoteEditorView(
                                 }
                             }
                         }
+                        }
                     }
                 } else {
                     LazyColumn(
@@ -1483,7 +1566,10 @@ private fun NoteEditorView(
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
-                        itemsIndexed(docDraft.blocks, key = { _, block -> block.id }) { index, block ->
+                        itemsIndexed(
+                            items = docDraft.blocks,
+                            key = { idx, block -> block.id.ifBlank { "note_block_$idx" } }
+                        ) { index, block ->
                             val itemNumber = numberedOrdinals[block.id] ?: 1
 
                             when (block.type) {
@@ -1529,14 +1615,20 @@ private fun NoteEditorView(
 
                                     val isActiveText = activeBlockId == block.id
                                     var fieldValue by remember(block.id) {
+                                        val initialSel = textSelections[block.id]?.let { sel ->
+                                            TextRange(
+                                                sel.start.coerceIn(0, block.text.length),
+                                                sel.end.coerceIn(0, block.text.length)
+                                            )
+                                        } ?: TextRange(block.text.length)
                                         mutableStateOf(
                                             TextFieldValue(
                                                 text = block.text,
-                                                selection = textSelections[block.id] ?: TextRange(block.text.length)
+                                                selection = initialSel
                                             )
                                         )
                                     }
-                                    LaunchedEffect(block.text, textSelections[block.id]) {
+                                    LaunchedEffect(block.text, selectionSyncVersion) {
                                         val desiredSel = textSelections[block.id]
                                         if (fieldValue.text != block.text) {
                                             val safeSel = desiredSel?.let {
@@ -1546,7 +1638,7 @@ private fun NoteEditorView(
                                                 )
                                             } ?: TextRange(block.text.length)
                                             fieldValue = TextFieldValue(text = block.text, selection = safeSel)
-                                        } else if (desiredSel != null && fieldValue.selection != desiredSel) {
+                                        } else if (desiredSel != null && selectionSyncVersion > 0 && fieldValue.selection != desiredSel) {
                                             val safeSel = TextRange(
                                                 desiredSel.start.coerceIn(0, block.text.length),
                                                 desiredSel.end.coerceIn(0, block.text.length)
@@ -1729,6 +1821,7 @@ private fun NoteEditorView(
 
                                                 // Pressing Enter in a Heading seamlessly creates a Paragraph below
                                                 if (block.type == NoteBlockType.HEADING &&
+                                                    !block.text.contains('\n') &&
                                                     nextVal.text.length == block.text.length + 1 &&
                                                     nextVal.text.contains('\n')
                                                 ) {
@@ -1890,7 +1983,9 @@ private fun NoteEditorView(
                                 }
 
                                 NoteBlockType.IMAGE -> {
-                                    val file = block.attachmentFileName?.let(noteFileProvider)
+                                    val file = block.attachmentFileName
+                                        ?.takeIf { it.isNotBlank() }
+                                        ?.let { runCatching { noteFileProvider(it) }.getOrNull() }
                                     NoteImageBlockCard(
                                         block = block,
                                         imageFile = file,
@@ -1911,10 +2006,15 @@ private fun NoteEditorView(
                                             activeBlockId = block.id
                                         },
                                         onWidthFractionChange = { updatedFraction ->
+                                            val safeFraction = if (updatedFraction.isFinite() && updatedFraction > 0f) {
+                                                updatedFraction.coerceIn(0.28f, 1.0f)
+                                            } else {
+                                                1.0f
+                                            }
                                             docDraft = docDraft.copy(
                                                 blocks = docDraft.blocks.map {
                                                     if (it.id == block.id) {
-                                                        it.copy(displayWidthFraction = updatedFraction.coerceIn(0.28f, 1.0f))
+                                                        it.copy(displayWidthFraction = safeFraction)
                                                     } else {
                                                         it
                                                     }
@@ -1936,12 +2036,14 @@ private fun NoteEditorView(
                                 }
 
                                 NoteBlockType.DOCUMENT -> {
-                                    val file = block.attachmentFileName?.let(noteFileProvider)
+                                    val file = block.attachmentFileName
+                                        ?.takeIf { it.isNotBlank() }
+                                        ?.let { runCatching { noteFileProvider(it) }.getOrNull() }
                                     NoteDocumentAttachmentCard(
                                         block = block,
                                         documentFile = file,
                                         onOpenExternally = {
-                                            block.attachmentFileName?.let { storedName ->
+                                            block.attachmentFileName?.takeIf { it.isNotBlank() }?.let { storedName ->
                                                 onOpenDocumentExternally(
                                                     storedName,
                                                     block.attachmentMimeType.orEmpty()
@@ -1991,6 +2093,7 @@ private fun NoteEditorView(
                             }
                         }
                     }
+                }
                 }
 
                 // Collapsible Word-style Navigation Pane overlay docked on the right side.
@@ -2050,7 +2153,6 @@ private fun NoteEditorView(
                     )
                 }
             }
-        }
         }
     }
 

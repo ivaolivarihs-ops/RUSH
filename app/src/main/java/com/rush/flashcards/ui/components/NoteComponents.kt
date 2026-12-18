@@ -40,7 +40,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
@@ -66,6 +68,8 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -79,8 +83,6 @@ import com.rush.flashcards.domain.NoteOutlineItem
 import com.rush.flashcards.domain.NoteOutlineManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.max
@@ -121,11 +123,15 @@ fun FormattedNoteText(
  * (bold, italic, underline, strikethrough, inline code) just like Google Docs, with exact monotonic
  * cursor and selection offset mapping.
  */
-class RichNoteVisualTransformation(
+data class RichNoteVisualTransformation(
     private val codeBackground: Color = Color.Unspecified
 ) : VisualTransformation {
     override fun filter(text: AnnotatedString): TransformedText {
-        return buildRichNoteInlineTransform(text.text, codeBackground)
+        return runCatching {
+            buildRichNoteInlineTransform(text.text, codeBackground)
+        }.getOrElse {
+            TransformedText(text, OffsetMapping.Identity)
+        }
     }
 }
 
@@ -134,7 +140,11 @@ internal fun parseNoteInlineFormatting(
     codeBackground: Color = Color.Unspecified
 ): AnnotatedString {
     if (input.isEmpty()) return AnnotatedString("")
-    return buildRichNoteInlineTransform(input, codeBackground).text
+    return runCatching {
+        buildRichNoteInlineTransform(input, codeBackground).text
+    }.getOrElse {
+        AnnotatedString(input)
+    }
 }
 
 internal fun buildRichNoteInlineTransform(
@@ -210,7 +220,7 @@ internal fun buildRichNoteInlineTransform(
                 // `inline code`
                 input[i] == '`' -> {
                     val close = input.indexOf('`', i + 1)
-                    if (close in (i + 1) until end && !input.substring(i + 1, close).contains('\n')) {
+                    if (close > i + 1 && close < end && !input.substring(i + 1, close).contains('\n')) {
                         pushStyle(
                             SpanStyle(
                                 fontFamily = FontFamily.Monospace,
@@ -605,6 +615,7 @@ fun NoteTableBlockCard(
     val resolvedWidths = remember(block.tableColumnWidthsDp, colCount) {
         List(colCount) { idx ->
             block.tableColumnWidthsDp.getOrNull(idx)
+                ?.takeIf { it.isFinite() && it > 0f }
                 ?.coerceIn(MIN_TABLE_COL_WIDTH_DP, MAX_TABLE_COL_WIDTH_DP)
                 ?: DEFAULT_TABLE_COL_WIDTH_DP
         }
@@ -794,6 +805,9 @@ fun NoteTableBlockCard(
         val handleStripHeightDp = if (!isPreviewMode) 28.dp else 0.dp
         val gridHeightDp = with(density) { tableGridHeightPx.toDp() }
 
+        val dividerColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f)
+        val activeDragDividerColor = MaterialTheme.colorScheme.primary
+
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -806,7 +820,12 @@ fun NoteTableBlockCard(
                 Column(modifier = Modifier.padding(top = handleStripHeightDp)) {
                     Column(
                         modifier = Modifier
-                            .onSizeChanged { tableGridHeightPx = it.height }
+                            .width(totalTableWidthDp.dp)
+                            .onSizeChanged { size ->
+                                if (tableGridHeightPx != size.height) {
+                                    tableGridHeightPx = size.height
+                                }
+                            }
                             .border(
                                 width = if (isDocumentSelected) 1.5.dp else 1.dp,
                                 color = gridBorderColor,
@@ -815,34 +834,50 @@ fun NoteTableBlockCard(
                             .clip(RoundedCornerShape(4.dp))
                     ) {
                         rows.forEachIndexed { rIdx, row ->
-                            val normalizedRow = if (row.size < colCount) row + List(colCount - row.size) { "" } else row
+                            val normalizedRow = when {
+                                row.size < colCount -> row + List(colCount - row.size) { "" }
+                                row.size > colCount -> row.take(colCount)
+                                else -> row
+                            }
                             if (rIdx > 0) {
                                 HorizontalDivider(
                                     thickness = 0.75.dp,
                                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f)
                                 )
                             }
+                            // Draw full-height column dividers directly on the row canvas instead of using
+                            // IntrinsicSize.Min with BasicTextField / SelectionContainer (which causes Compose layout crashes).
                             Row(
+                                verticalAlignment = Alignment.Top,
                                 modifier = Modifier
-                                    .height(IntrinsicSize.Min)
+                                    .fillMaxWidth()
                                     .background(
                                         if (rIdx == 0) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f)
                                         else Color.Transparent
                                     )
+                                    .drawBehind {
+                                        val strokePx = 1.dp.toPx()
+                                        for (cIdx in 0 until (colCount - 1)) {
+                                            val boundaryDp = columnBoundaryOffsetsDp.getOrNull(cIdx) ?: continue
+                                            val xPx = boundaryDp.dp.toPx() + strokePx / 2f
+                                            drawLine(
+                                                color = if (draggingColIndex == cIdx) activeDragDividerColor else dividerColor,
+                                                start = Offset(xPx, 0f),
+                                                end = Offset(xPx, size.height),
+                                                strokeWidth = strokePx
+                                            )
+                                        }
+                                    }
                             ) {
                                 normalizedRow.forEachIndexed { cIdx, cellValue ->
                                     if (cIdx > 0) {
-                                        Box(
-                                            modifier = Modifier
-                                                .width(1.dp)
-                                                .fillMaxHeight()
-                                                .background(
-                                                    if (draggingColIndex == cIdx - 1) MaterialTheme.colorScheme.primary
-                                                    else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f)
-                                                )
-                                        )
+                                        Spacer(modifier = Modifier.width(1.dp))
                                     }
-                                    val colWidthDp = (liveWidths.getOrNull(cIdx) ?: DEFAULT_TABLE_COL_WIDTH_DP).dp
+                                    val safeColWidth = (liveWidths.getOrNull(cIdx) ?: DEFAULT_TABLE_COL_WIDTH_DP)
+                                        .takeIf { it.isFinite() && it > 0f }
+                                        ?.coerceIn(MIN_TABLE_COL_WIDTH_DP, MAX_TABLE_COL_WIDTH_DP)
+                                        ?: DEFAULT_TABLE_COL_WIDTH_DP
+                                    val colWidthDp = safeColWidth.dp
                                     val isHeaderRow = rIdx == 0
                                     val cellTextStyle = MaterialTheme.typography.bodySmall.copy(
                                         fontWeight = if (isHeaderRow) FontWeight.SemiBold else FontWeight.Normal,
@@ -853,7 +888,7 @@ fun NoteTableBlockCard(
                                         contentAlignment = Alignment.TopStart,
                                         modifier = Modifier
                                             .width(colWidthDp)
-                                            .fillMaxHeight()
+                                            .defaultMinSize(minHeight = 34.dp)
                                             .padding(horizontal = 9.dp, vertical = 7.dp)
                                     ) {
                                         if (isPreviewMode) {
@@ -882,7 +917,11 @@ fun NoteTableBlockCard(
                                                         rawUpdatedText
                                                     }
                                                     val updated = rows.mapIndexed { ri, r ->
-                                                        val padded = if (r.size < colCount) r + List(colCount - r.size) { "" } else r
+                                                        val padded = when {
+                                                            r.size < colCount -> r + List(colCount - r.size) { "" }
+                                                            r.size > colCount -> r.take(colCount)
+                                                            else -> r
+                                                        }
                                                         if (ri == rIdx) {
                                                             padded.mapIndexed { ci, oldVal -> if (ci == cIdx) normalizedCellText else oldVal }
                                                         } else {
@@ -927,7 +966,10 @@ fun NoteTableBlockCard(
                     columnBoundaryOffsetsDp.forEachIndexed { cIdx, boundaryXDp ->
                         val isDraggingThisCol = draggingColIndex == cIdx
                         val touchZoneWidthDp = 36f
-                        val startOffsetDp = (boundaryXDp + 1f - touchZoneWidthDp / 2f).coerceAtLeast(0f)
+                        val startOffsetDp = (boundaryXDp + 1f - touchZoneWidthDp / 2f)
+                            .takeIf { it.isFinite() }
+                            ?.coerceAtLeast(0f)
+                            ?: 0f
 
                         Box(
                             contentAlignment = Alignment.TopCenter,
@@ -945,14 +987,16 @@ fun NoteTableBlockCard(
                                         try {
                                             horizontalDrag(down.id) { change ->
                                                 val deltaPx = change.positionChange().x
-                                                if (deltaPx != 0f) {
+                                                if (deltaPx.isFinite() && deltaPx != 0f) {
                                                     change.consume()
                                                     val deltaDp = with(density) { deltaPx.toDp().value }
-                                                    val updated = currentWidths.toMutableList()
-                                                    if (cIdx in updated.indices) {
-                                                        updated[cIdx] = (updated[cIdx] + deltaDp)
-                                                            .coerceIn(MIN_TABLE_COL_WIDTH_DP, MAX_TABLE_COL_WIDTH_DP)
-                                                        liveWidths = updated
+                                                    if (deltaDp.isFinite()) {
+                                                        val updated = currentWidths.toMutableList()
+                                                        if (cIdx in updated.indices) {
+                                                            updated[cIdx] = (updated[cIdx] + deltaDp)
+                                                                .coerceIn(MIN_TABLE_COL_WIDTH_DP, MAX_TABLE_COL_WIDTH_DP)
+                                                            liveWidths = updated
+                                                        }
                                                     }
                                                 }
                                             }
@@ -1081,22 +1125,35 @@ fun NoteImageBlockCard(
     var showZoomDialog by remember { mutableStateOf(false) }
     val loadedBitmap by produceState<ImageBitmap?>(initialValue = null, key1 = imageFile?.absolutePath) {
         value = withContext(Dispatchers.IO) {
-            if (imageFile == null || !imageFile.exists()) return@withContext null
-            runCatching { decodeSampledBitmap(imageFile, maxDim = 1600)?.asImageBitmap() }.getOrNull()
+            if (imageFile == null || !imageFile.isFile || !imageFile.exists() || imageFile.length() <= 0L) {
+                return@withContext null
+            }
+            try {
+                decodeSampledBitmap(imageFile, maxDim = 1600)
+                    ?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
+                    ?.asImageBitmap()
+            } catch (_: Throwable) {
+                null
+            }
         }
     }
 
     val aspectRatio = remember(block.imageWidth, block.imageHeight, loadedBitmap) {
-        when {
+        val raw = when {
             block.imageWidth > 0 && block.imageHeight > 0 ->
-                (block.imageWidth.toFloat() / block.imageHeight.toFloat()).coerceIn(0.4f, 3.0f)
+                block.imageWidth.toFloat() / block.imageHeight.toFloat()
             loadedBitmap != null && loadedBitmap!!.height > 0 ->
-                (loadedBitmap!!.width.toFloat() / loadedBitmap!!.height.toFloat()).coerceIn(0.4f, 3.0f)
+                loadedBitmap!!.width.toFloat() / loadedBitmap!!.height.toFloat()
             else -> 1.5f
         }
+        if (raw.isFinite() && raw > 0f) raw.coerceIn(0.4f, 3.0f) else 1.5f
     }
 
-    val persistedFraction = block.displayWidthFraction.coerceIn(MIN_IMAGE_WIDTH_FRACTION, MAX_IMAGE_WIDTH_FRACTION)
+    val persistedFraction = if (block.displayWidthFraction.isFinite() && block.displayWidthFraction > 0f) {
+        block.displayWidthFraction.coerceIn(MIN_IMAGE_WIDTH_FRACTION, MAX_IMAGE_WIDTH_FRACTION)
+    } else {
+        MAX_IMAGE_WIDTH_FRACTION
+    }
     var liveFraction by remember(block.id) { mutableFloatStateOf(persistedFraction) }
     LaunchedEffect(persistedFraction) {
         liveFraction = persistedFraction
@@ -1192,27 +1249,42 @@ fun NoteImageBlockCard(
             }
         }
 
-        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-            val density = LocalDensity.current
-            val availableWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
-            val targetWidth = (maxWidth * liveFraction).coerceAtLeast(96.dp)
-            val boxAlignment = when (block.align) {
-                NoteTextAlign.LEFT -> Alignment.CenterStart
-                NoteTextAlign.CENTER -> Alignment.Center
-                NoteTextAlign.RIGHT -> Alignment.CenterEnd
-            }
+        DisableSelection {
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val density = LocalDensity.current
+                val safeMaxWidth = if (maxWidth != Dp.Unspecified && maxWidth != Dp.Infinity && maxWidth.value.isFinite() && maxWidth > 0.dp) {
+                    maxWidth
+                } else {
+                    320.dp
+                }
+                val availableWidthPx = with(density) { safeMaxWidth.toPx() }
+                    .takeIf { it.isFinite() && it > 1f }
+                    ?: 1f
+                val safeFraction = liveFraction
+                    .takeIf { it.isFinite() && it > 0f }
+                    ?.coerceIn(MIN_IMAGE_WIDTH_FRACTION, MAX_IMAGE_WIDTH_FRACTION)
+                    ?: MAX_IMAGE_WIDTH_FRACTION
+                val targetWidth = (safeMaxWidth * safeFraction).coerceAtLeast(96.dp)
+                val boxAlignment = when (block.align) {
+                    NoteTextAlign.LEFT -> Alignment.CenterStart
+                    NoteTextAlign.CENTER -> Alignment.Center
+                    NoteTextAlign.RIGHT -> Alignment.CenterEnd
+                }
 
-            fun applySignedDelta(signedDeltaPx: Float) {
-                val multiplier = if (currentAlign == NoteTextAlign.CENTER) 1.5f else 1.0f
-                val fractionDelta = (signedDeltaPx * multiplier) / availableWidthPx
-                liveFraction = (currentFraction + fractionDelta)
-                    .coerceIn(MIN_IMAGE_WIDTH_FRACTION, MAX_IMAGE_WIDTH_FRACTION)
-            }
+                fun applySignedDelta(signedDeltaPx: Float) {
+                    if (!signedDeltaPx.isFinite()) return
+                    val multiplier = if (currentAlign == NoteTextAlign.CENTER) 1.5f else 1.0f
+                    val fractionDelta = (signedDeltaPx * multiplier) / availableWidthPx
+                    if (fractionDelta.isFinite()) {
+                        liveFraction = (currentFraction + fractionDelta)
+                            .coerceIn(MIN_IMAGE_WIDTH_FRACTION, MAX_IMAGE_WIDTH_FRACTION)
+                    }
+                }
 
-            Box(
-                contentAlignment = boxAlignment,
-                modifier = Modifier.fillMaxWidth()
-            ) {
+                Box(
+                    contentAlignment = boxAlignment,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
                 Box(
                     modifier = Modifier
                         .width(targetWidth)
@@ -1310,6 +1382,7 @@ fun NoteImageBlockCard(
                     }
                 }
             }
+        }
         }
 
         // Clean borderless caption inline under the image
@@ -1516,7 +1589,7 @@ fun NoteDocumentAttachmentCard(
     val mimeType = block.attachmentMimeType.orEmpty()
     val isPdf = mimeType.contains("pdf", ignoreCase = true) ||
         fileName.endsWith(".pdf", ignoreCase = true)
-    val fileExists = documentFile != null && documentFile.exists() && documentFile.length() > 0L
+    val fileExists = documentFile != null && documentFile.isFile && documentFile.exists() && documentFile.length() > 0L
 
     var showInlinePdf by remember(block.id) { mutableStateOf(false) }
     var showInAppViewer by remember(block.id) { mutableStateOf(false) }
@@ -1630,12 +1703,14 @@ fun NoteDocumentAttachmentCard(
         }
 
         if (isPdf && showInlinePdf && documentFile != null && fileExists) {
-            LazyPdfDocumentViewer(
-                pdfFile = documentFile,
-                displayTitle = fileName,
-                onOpenFullViewer = { showInAppViewer = true },
-                onOpenExternally = onOpenExternally
-            )
+            DisableSelection {
+                LazyPdfDocumentViewer(
+                    pdfFile = documentFile,
+                    displayTitle = fileName,
+                    onOpenFullViewer = { showInAppViewer = true },
+                    onOpenExternally = onOpenExternally
+                )
+            }
         }
     }
 
@@ -1660,7 +1735,9 @@ fun NoteDocumentAttachmentCard(
 }
 
 /**
- * Lazy inline page-by-page PDF preview backed by Android's built-in PdfRenderer and a bounded LRU bitmap cache.
+ * Safe inline page-by-page PDF preview backed by Android's built-in PdfRenderer and a bounded LRU cache.
+ * Uses non-nested page navigation (Prev/Next + Open Reader) so it never nests a vertically scrollable
+ * LazyColumn inside the parent Deck Notes scroll container or LazyColumn.
  */
 @Composable
 fun LazyPdfDocumentViewer(
@@ -1671,16 +1748,40 @@ fun LazyPdfDocumentViewer(
     modifier: Modifier = Modifier
 ) {
     var showLocalFullViewer by remember { mutableStateOf(false) }
-    val session = remember(pdfFile.absolutePath) {
-        PdfRendererHolder.open(pdfFile)
+    var currentPage by remember(pdfFile.absolutePath) { mutableIntStateOf(0) }
+    var isLoadingSession by remember(pdfFile.absolutePath) { mutableStateOf(true) }
+    var session by remember(pdfFile.absolutePath) { mutableStateOf<PdfRendererHolder?>(null) }
+
+    LaunchedEffect(pdfFile.absolutePath) {
+        isLoadingSession = true
+        val opened = withContext(Dispatchers.IO) { PdfRendererHolder.open(pdfFile) }
+        session?.close()
+        session = opened
+        currentPage = 0
+        isLoadingSession = false
     }
-    DisposableEffect(session) {
+    DisposableEffect(pdfFile.absolutePath) {
         onDispose {
             session?.close()
+            session = null
         }
     }
 
-    if (session == null || session.pageCount <= 0) {
+    if (isLoadingSession) {
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+            modifier = modifier.fillMaxWidth().height(120.dp)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.5.dp)
+            }
+        }
+        return
+    }
+
+    val activeSession = session
+    if (activeSession == null || activeSession.pageCount <= 0) {
         Surface(
             shape = RoundedCornerShape(10.dp),
             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
@@ -1696,6 +1797,8 @@ fun LazyPdfDocumentViewer(
         return
     }
 
+    val clampedPage = currentPage.coerceIn(0, activeSession.pageCount - 1)
+
     Column(
         verticalArrangement = Arrangement.spacedBy(8.dp),
         modifier = modifier
@@ -1709,12 +1812,32 @@ fun LazyPdfDocumentViewer(
             horizontalArrangement = Arrangement.SpaceBetween,
             modifier = Modifier.fillMaxWidth()
         ) {
-            Text(
-                text = "${session.pageCount} page(s)",
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (activeSession.pageCount > 1) {
+                    IconButton(
+                        onClick = { if (clampedPage > 0) currentPage = clampedPage - 1 },
+                        enabled = clampedPage > 0,
+                        modifier = Modifier.size(30.dp)
+                    ) {
+                        Icon(Icons.Rounded.ChevronLeft, contentDescription = "Previous page", modifier = Modifier.size(18.dp))
+                    }
+                }
+                Text(
+                    text = "Page ${clampedPage + 1} / ${activeSession.pageCount}",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (activeSession.pageCount > 1) {
+                    IconButton(
+                        onClick = { if (clampedPage < activeSession.pageCount - 1) currentPage = clampedPage + 1 },
+                        enabled = clampedPage < activeSession.pageCount - 1,
+                        modifier = Modifier.size(30.dp)
+                    ) {
+                        Icon(Icons.Rounded.ChevronRight, contentDescription = "Next page", modifier = Modifier.size(18.dp))
+                    }
+                }
+            }
             TextButton(
                 onClick = {
                     if (onOpenFullViewer != null) onOpenFullViewer()
@@ -1728,16 +1851,11 @@ fun LazyPdfDocumentViewer(
             }
         }
 
-        LazyColumn(
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 240.dp, max = 420.dp)
-        ) {
-            items(session.pageCount, key = { it }) { pageIndex ->
-                PdfRenderedPageCard(session = session, pageIndex = pageIndex, zoomScale = 1f)
-            }
-        }
+        PdfRenderedPageCard(
+            session = activeSession,
+            pageIndex = clampedPage,
+            zoomScale = 1f
+        )
     }
 
     if (showLocalFullViewer) {
@@ -1762,12 +1880,22 @@ fun InAppPdfViewerDialog(
     onOpenExternally: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
-    val session = remember(pdfFile?.absolutePath) {
-        pdfFile?.let { PdfRendererHolder.open(it) }
+    var isLoadingSession by remember(pdfFile?.absolutePath) { mutableStateOf(true) }
+    var session by remember(pdfFile?.absolutePath) { mutableStateOf<PdfRendererHolder?>(null) }
+
+    LaunchedEffect(pdfFile?.absolutePath) {
+        isLoadingSession = true
+        val opened = withContext(Dispatchers.IO) {
+            pdfFile?.let { PdfRendererHolder.open(it) }
+        }
+        session?.close()
+        session = opened
+        isLoadingSession = false
     }
-    DisposableEffect(session) {
+    DisposableEffect(pdfFile?.absolutePath) {
         onDispose {
             session?.close()
+            session = null
         }
     }
 
@@ -1819,17 +1947,20 @@ fun InAppPdfViewerDialog(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        Text(
-                            text = if (session != null && session.pageCount > 0) {
-                                "PDF Reader • Page ${(currentPageIndex + 1).coerceAtMost(session.pageCount)} of ${session.pageCount}"
-                            } else {
-                                "PDF Reader"
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                val activeSession = session
+                Text(
+                    text = if (activeSession != null && activeSession.pageCount > 0) {
+                        "PDF Reader • Page ${(currentPageIndex + 1).coerceAtMost(activeSession.pageCount)} of ${activeSession.pageCount}"
+                    } else if (isLoadingSession) {
+                        "Loading PDF..."
+                    } else {
+                        "PDF Reader"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
                     }
-                    if (pdfFile != null && pdfFile.exists()) {
+                    if (pdfFile != null && pdfFile.isFile && pdfFile.exists()) {
                         IconButton(onClick = onOpenExternally) {
                             Icon(Icons.Rounded.OpenInNew, contentDescription = "Open in external app")
                         }
@@ -1838,7 +1969,17 @@ fun InAppPdfViewerDialog(
 
                 HorizontalDivider()
 
-                if (session == null || session.pageCount <= 0) {
+                val activePdf = session
+                if (isLoadingSession) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 2.5.dp)
+                    }
+                } else if (activePdf == null || activePdf.pageCount <= 0) {
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
@@ -1857,7 +1998,7 @@ fun InAppPdfViewerDialog(
                                 modifier = Modifier.size(40.dp)
                             )
                             Text(
-                                text = if (pdfFile == null || !pdfFile.exists()) {
+                                text = if (pdfFile == null || !pdfFile.isFile || !pdfFile.exists()) {
                                     "PDF attachment is missing from local storage."
                                 } else {
                                     "Unable to render this PDF inline. It may be password-protected or corrupted."
@@ -1866,7 +2007,7 @@ fun InAppPdfViewerDialog(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center
                             )
-                            if (pdfFile != null && pdfFile.exists()) {
+                            if (pdfFile != null && pdfFile.isFile && pdfFile.exists()) {
                                 OutlinedButton(onClick = onOpenExternally) {
                                     Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(6.dp))
@@ -1904,17 +2045,17 @@ fun InAppPdfViewerDialog(
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
                                 ) {
                                     Text(
-                                        text = "${(currentPageIndex + 1).coerceAtMost(session.pageCount)} / ${session.pageCount}",
+                                        text = "${(currentPageIndex + 1).coerceAtMost(activePdf.pageCount)} / ${activePdf.pageCount}",
                                         style = MaterialTheme.typography.labelMedium,
                                         fontWeight = FontWeight.SemiBold
                                     )
                                 }
                                 IconButton(
                                     onClick = {
-                                        val next = (currentPageIndex + 1).coerceAtMost(session.pageCount - 1)
+                                        val next = (currentPageIndex + 1).coerceAtMost(activePdf.pageCount - 1)
                                         scope.launch { listState.animateScrollToItem(next) }
                                     },
-                                    enabled = currentPageIndex < session.pageCount - 1,
+                                    enabled = currentPageIndex < activePdf.pageCount - 1,
                                     modifier = Modifier.size(34.dp)
                                 ) {
                                     Icon(Icons.Rounded.ChevronRight, contentDescription = "Next page")
@@ -1995,9 +2136,9 @@ fun InAppPdfViewerDialog(
                                     translationY = panY
                                 }
                         ) {
-                            items(session.pageCount, key = { it }) { pageIndex ->
+                            items(activePdf.pageCount, key = { it }) { pageIndex ->
                                 PdfRenderedPageCard(
-                                    session = session,
+                                    session = activePdf,
                                     pageIndex = pageIndex,
                                     zoomScale = zoomScale
                                 )
@@ -2009,7 +2150,8 @@ fun InAppPdfViewerDialog(
         }
     }
 
-    if (showJumpDialog && session != null && session.pageCount > 1) {
+    val jumpSession = session
+    if (showJumpDialog && jumpSession != null && jumpSession.pageCount > 1) {
         var pageInput by remember(currentPageIndex) { mutableStateOf("${currentPageIndex + 1}") }
         AlertDialog(
             onDismissRequest = { showJumpDialog = false },
@@ -2018,7 +2160,7 @@ fun InAppPdfViewerDialog(
                 OutlinedTextField(
                     value = pageInput,
                     onValueChange = { pageInput = it.filter { ch -> ch.isDigit() } },
-                    label = { Text("Page (1 - ${session.pageCount})") },
+                    label = { Text("Page (1 - ${jumpSession.pageCount})") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier.fillMaxWidth()
@@ -2027,7 +2169,7 @@ fun InAppPdfViewerDialog(
             confirmButton = {
                 TextButton(
                     onClick = {
-                        val target = (pageInput.toIntOrNull() ?: 1).coerceIn(1, session.pageCount) - 1
+                        val target = (pageInput.toIntOrNull() ?: 1).coerceIn(1, jumpSession.pageCount) - 1
                         showJumpDialog = false
                         updateZoom(1f)
                         scope.launch { listState.scrollToItem(target) }
@@ -2186,81 +2328,97 @@ fun InAppDocumentViewerDialog(
                         }
                     }
                     else -> {
-                        SelectionContainer(
+                        Column(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth()
+                                .verticalScroll(scrollState)
                         ) {
-                            Column(
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .verticalScroll(scrollState)
-                                    .padding(horizontal = 16.dp, vertical = 14.dp)
-                            ) {
-                                var numberedOrdinal = 0
-                                content.blocks.forEach { block ->
-                                    if (block.type == NoteBlockType.NUMBERED_LIST) {
-                                        numberedOrdinal += 1
-                                    } else {
-                                        numberedOrdinal = 0
-                                    }
-                                    when (block.type) {
-                                        NoteBlockType.HEADING -> {
-                                            val baseStyle = when (block.headingLevel) {
-                                                1 -> MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold)
-                                                2 -> MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
-                                                else -> MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
-                                            }
-                                            FormattedNoteText(
-                                                text = block.text,
-                                                style = baseStyle.copy(fontSize = baseStyle.fontSize * textScale),
-                                                color = MaterialTheme.colorScheme.onBackground,
-                                                textAlign = block.align,
-                                                modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
-                                            )
+                            SelectionContainer(modifier = Modifier.fillMaxWidth()) {
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 14.dp)
+                                ) {
+                                    var numberedOrdinal = 0
+                                    content.blocks.forEach { block ->
+                                        if (block.type == NoteBlockType.NUMBERED_LIST) {
+                                            numberedOrdinal += 1
+                                        } else {
+                                            numberedOrdinal = 0
                                         }
-                                        NoteBlockType.PARAGRAPH -> {
-                                            val baseStyle = MaterialTheme.typography.bodyLarge
-                                            FormattedNoteText(
-                                                text = block.text,
-                                                style = baseStyle.copy(fontSize = baseStyle.fontSize * textScale),
-                                                color = MaterialTheme.colorScheme.onBackground,
-                                                textAlign = block.align,
-                                                modifier = Modifier.fillMaxWidth()
-                                            )
-                                        }
-                                        NoteBlockType.BULLET_LIST, NoteBlockType.NUMBERED_LIST -> {
-                                            val baseStyle = MaterialTheme.typography.bodyLarge
-                                            val scaled = baseStyle.copy(fontSize = baseStyle.fontSize * textScale)
-                                            Row(
-                                                verticalAlignment = Alignment.Top,
-                                                modifier = Modifier.fillMaxWidth().padding(start = 10.dp)
-                                            ) {
-                                                Text(
-                                                    text = if (block.type == NoteBlockType.BULLET_LIST) "• " else "$numberedOrdinal. ",
-                                                    style = scaled,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = MaterialTheme.colorScheme.primary
-                                                )
+                                        when (block.type) {
+                                            NoteBlockType.HEADING -> {
+                                                val baseStyle = when (block.headingLevel) {
+                                                    1 -> MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold)
+                                                    2 -> MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
+                                                    else -> MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
+                                                }
+                                                val scaledStyle = if (baseStyle.fontSize != TextUnit.Unspecified) {
+                                                    baseStyle.copy(fontSize = baseStyle.fontSize * textScale)
+                                                } else {
+                                                    baseStyle
+                                                }
                                                 FormattedNoteText(
                                                     text = block.text,
-                                                    style = scaled,
+                                                    style = scaledStyle,
                                                     color = MaterialTheme.colorScheme.onBackground,
                                                     textAlign = block.align,
-                                                    modifier = Modifier.weight(1f)
+                                                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
                                                 )
                                             }
+                                            NoteBlockType.PARAGRAPH -> {
+                                                val baseStyle = MaterialTheme.typography.bodyLarge
+                                                val scaledStyle = if (baseStyle.fontSize != TextUnit.Unspecified) {
+                                                    baseStyle.copy(fontSize = baseStyle.fontSize * textScale)
+                                                } else {
+                                                    baseStyle
+                                                }
+                                                FormattedNoteText(
+                                                    text = block.text,
+                                                    style = scaledStyle,
+                                                    color = MaterialTheme.colorScheme.onBackground,
+                                                    textAlign = block.align,
+                                                    modifier = Modifier.fillMaxWidth()
+                                                )
+                                            }
+                                            NoteBlockType.BULLET_LIST, NoteBlockType.NUMBERED_LIST -> {
+                                                val baseStyle = MaterialTheme.typography.bodyLarge
+                                                val scaled = if (baseStyle.fontSize != TextUnit.Unspecified) {
+                                                    baseStyle.copy(fontSize = baseStyle.fontSize * textScale)
+                                                } else {
+                                                    baseStyle
+                                                }
+                                                Row(
+                                                    verticalAlignment = Alignment.Top,
+                                                    modifier = Modifier.fillMaxWidth().padding(start = 10.dp)
+                                                ) {
+                                                    Text(
+                                                        text = if (block.type == NoteBlockType.BULLET_LIST) "• " else "$numberedOrdinal. ",
+                                                        style = scaled,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = MaterialTheme.colorScheme.primary
+                                                    )
+                                                    FormattedNoteText(
+                                                        text = block.text,
+                                                        style = scaled,
+                                                        color = MaterialTheme.colorScheme.onBackground,
+                                                        textAlign = block.align,
+                                                        modifier = Modifier.weight(1f)
+                                                    )
+                                                }
+                                            }
+                                            NoteBlockType.TABLE -> {
+                                                NoteTableBlockCard(
+                                                    block = block,
+                                                    onRowsChange = {},
+                                                    onRemoveBlock = {},
+                                                    isPreviewMode = true
+                                                )
+                                            }
+                                            else -> Unit
                                         }
-                                        NoteBlockType.TABLE -> {
-                                            NoteTableBlockCard(
-                                                block = block,
-                                                onRowsChange = {},
-                                                onRemoveBlock = {},
-                                                isPreviewMode = true
-                                            )
-                                        }
-                                        else -> Unit
                                     }
                                 }
                             }
@@ -2287,9 +2445,14 @@ private fun PdfRenderedPageCard(
                 else -> 1.0f
             }
         }
-        val targetWidthPx = remember(maxWidth, density, zoomBucket) {
-            val rawPx = with(density) { maxWidth.toPx() } * zoomBucket
-            rawPx.toInt().coerceIn(720, 2200)
+        val safeMaxWidth = if (maxWidth != Dp.Unspecified && maxWidth != Dp.Infinity && maxWidth.value.isFinite() && maxWidth > 0.dp) {
+            maxWidth
+        } else {
+            360.dp
+        }
+        val targetWidthPx = remember(safeMaxWidth, density, zoomBucket) {
+            val rawPx = with(density) { safeMaxWidth.toPx() } * zoomBucket
+            if (rawPx.isFinite()) rawPx.toInt().coerceIn(720, 2200) else 1080
         }
         val pageBitmap by produceState<Bitmap?>(initialValue = null, key1 = session, key2 = pageIndex, key3 = targetWidthPx) {
             value = session.renderPage(pageIndex, targetWidthPx)
@@ -2302,8 +2465,11 @@ private fun PdfRenderedPageCard(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             val bmp = pageBitmap
-            if (bmp != null && bmp.height > 0) {
-                val ratio = (bmp.width.toFloat() / bmp.height.toFloat()).coerceIn(0.4f, 2.2f)
+            if (bmp != null && !bmp.isRecycled && bmp.width > 0 && bmp.height > 0) {
+                val ratio = (bmp.width.toFloat() / bmp.height.toFloat())
+                    .takeIf { it.isFinite() && it > 0f }
+                    ?.coerceIn(0.4f, 2.2f)
+                    ?: 0.77f
                 Image(
                     bitmap = bmp.asImageBitmap(),
                     contentDescription = "PDF page ${pageIndex + 1}",
@@ -2335,22 +2501,21 @@ private class PdfRendererHolder private constructor(
     private val pfd: ParcelFileDescriptor,
     private val renderer: PdfRenderer
 ) {
-    private val mutex = Mutex()
+    private val renderLock = Any()
     private val pageCache = LruCache<String, Bitmap>(6)
     @Volatile
     private var isClosed = false
 
-    val pageCount: Int = renderer.pageCount
+    val pageCount: Int = runCatching { renderer.pageCount }.getOrDefault(0).coerceAtLeast(0)
 
     suspend fun renderPage(pageIndex: Int, targetWidthPx: Int): Bitmap? = withContext(Dispatchers.IO) {
-        if (isClosed) return@withContext null
+        if (isClosed || pageIndex !in 0 until pageCount) return@withContext null
         val clampedWidth = targetWidthPx.coerceIn(540, 2200)
         val cacheKey = "${pageIndex}_$clampedWidth"
-        pageCache.get(cacheKey)?.let { return@withContext it }
-        mutex.withLock {
-            if (isClosed) return@withLock null
-            pageCache.get(cacheKey)?.let { return@withLock it }
-            runCatching {
+        synchronized(renderLock) {
+            if (isClosed) return@synchronized null
+            pageCache.get(cacheKey)?.takeIf { !it.isRecycled }?.let { return@synchronized it }
+            try {
                 val page = renderer.openPage(pageIndex)
                 try {
                     val safeWidth = page.width.coerceAtLeast(1)
@@ -2363,42 +2528,56 @@ private class PdfRendererHolder private constructor(
                     pageCache.put(cacheKey, bitmap)
                     bitmap
                 } finally {
-                    page.close()
+                    runCatching { page.close() }
                 }
-            }.getOrNull()
+            } catch (_: Throwable) {
+                null
+            }
         }
     }
 
     fun close() {
-        isClosed = true
-        runCatching { pageCache.evictAll() }
-        runCatching { renderer.close() }
-        runCatching { pfd.close() }
+        synchronized(renderLock) {
+            if (isClosed) return
+            isClosed = true
+            runCatching { pageCache.evictAll() }
+            runCatching { renderer.close() }
+            runCatching { pfd.close() }
+        }
     }
 
     companion object {
         fun open(file: File): PdfRendererHolder? {
-            if (!file.exists() || file.length() <= 0L) return null
-            return runCatching {
-                val pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+            if (!file.isFile || !file.exists() || file.length() <= 0L) return null
+            var pfd: ParcelFileDescriptor? = null
+            return try {
+                pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
                 val renderer = PdfRenderer(pfd)
                 PdfRendererHolder(pfd, renderer)
-            }.getOrNull()
+            } catch (_: Throwable) {
+                runCatching { pfd?.close() }
+                null
+            }
         }
     }
 }
 
 private fun decodeSampledBitmap(file: File, maxDim: Int): Bitmap? {
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeFile(file.absolutePath, bounds)
-    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-    val longest = max(bounds.outWidth, bounds.outHeight)
-    var sampleSize = 1
-    while (longest / sampleSize > maxDim * 2) {
-        sampleSize *= 2
+    if (!file.isFile || !file.exists() || file.length() <= 0L) return null
+    return try {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        val longest = max(bounds.outWidth, bounds.outHeight)
+        var sampleSize = 1
+        while (longest / sampleSize > maxDim * 2) {
+            sampleSize *= 2
+        }
+        val opts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+        BitmapFactory.decodeFile(file.absolutePath, opts)
+    } catch (_: Throwable) {
+        null
     }
-    val opts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
-    return BitmapFactory.decodeFile(file.absolutePath, opts)
 }
 
 private fun formatAttachmentSize(bytes: Long): String {
@@ -2489,7 +2668,7 @@ fun DeckNotesNavigationPane(
                 ) {
                     itemsIndexed(
                         items = outlineItems,
-                        key = { _, item -> item.blockId }
+                        key = { idx, item -> "${item.blockId}_$idx" }
                     ) { _, item ->
                         val isActive = item.blockId == activeHeadingId
                         val indentDp = when (item.level) {

@@ -336,4 +336,150 @@ class DeckNotesAndApkgTest {
         assertEquals(3, decoded.noteCount)
         assertEquals(4, decoded.noteAttachmentCount)
     }
+
+    @Test
+    fun `note rich codec sanitizes empty, malformed, legacy null-field, duplicate-id, and non-finite documents safely`() {
+        // Empty, null, blank, and corrupted JSON must always produce a valid non-empty document
+        val fallbackCases = listOf(null, "", "   ", "{}", "{not valid json", "{\"version\":1,\"blocks\":[]}")
+        for (raw in fallbackCases) {
+            val decoded = NoteRichCodec.decode(raw)
+            assertTrue(decoded.blocks.isNotEmpty())
+            assertTrue(decoded.blocks.all { it.id.isNotBlank() })
+        }
+
+        // Legacy / APKG JSON where optional fields are explicitly null must decode cleanly via coerceInputValues
+        val legacyNullFieldJson = """
+            {
+              "version": 1,
+              "blocks": [
+                {
+                  "id": "",
+                  "type": "HEADING",
+                  "text": "Cardiology Notes",
+                  "headingLevel": 99,
+                  "align": null,
+                  "tableRows": null,
+                  "tableColumnWidthsDp": null,
+                  "displayWidthFraction": null
+                },
+                {
+                  "id": "dup_id",
+                  "type": "TABLE",
+                  "text": "",
+                  "tableRows": [["Drug", "Class"], ["Lisinopril"]],
+                  "tableColumnWidthsDp": [120.0]
+                },
+                {
+                  "id": "dup_id",
+                  "type": "PARAGRAPH",
+                  "text": "Keep **bold** and *italic* intact."
+                }
+              ]
+            }
+        """.trimIndent()
+        val decodedLegacy = NoteRichCodec.decode(legacyNullFieldJson)
+        assertEquals(3, decodedLegacy.blocks.size)
+        // Unique non-blank IDs guaranteed (prevents LazyColumn duplicate-key crash)
+        assertEquals(3, decodedLegacy.blocks.map { it.id }.toSet().size)
+        assertTrue(decodedLegacy.blocks.all { it.id.isNotBlank() })
+        // Heading level clamped to 1..3
+        assertEquals(3, decodedLegacy.blocks[0].headingLevel)
+        assertEquals("Cardiology Notes", decodedLegacy.blocks[0].text)
+        // Jagged table row normalized to uniform column count
+        assertEquals(2, decodedLegacy.blocks[1].tableRows[0].size)
+        assertEquals(2, decodedLegacy.blocks[1].tableRows[1].size)
+        assertEquals("Lisinopril", decodedLegacy.blocks[1].tableRows[1][0])
+        assertEquals("Keep **bold** and *italic* intact.", decodedLegacy.blocks[2].text)
+
+        // Non-finite floats (NaN / Infinity) must be sanitized before JSON encoding so kotlinx.serialization never throws
+        val unsafeDoc = NoteRichDocument(
+            blocks = listOf(
+                NoteBlock(
+                    id = "same",
+                    type = NoteBlockType.IMAGE,
+                    attachmentFileName = "diagram.webp",
+                    displayWidthFraction = Float.NaN,
+                    attachmentWidth = -10,
+                    attachmentHeight = -5
+                ),
+                NoteBlock(
+                    id = "same",
+                    type = NoteBlockType.TABLE,
+                    tableRows = emptyList(),
+                    tableColumnWidthsDp = listOf(Float.NaN, Float.POSITIVE_INFINITY, -40f)
+                )
+            )
+        )
+        val encoded = NoteRichCodec.encode(unsafeDoc)
+        val roundTrip = NoteRichCodec.decode(encoded)
+        assertEquals(2, roundTrip.blocks.size)
+        assertEquals(2, roundTrip.blocks.map { it.id }.toSet().size)
+        assertTrue(roundTrip.blocks[0].displayWidthFraction.isFinite())
+        assertEquals(1.0f, roundTrip.blocks[0].displayWidthFraction, 0.001f)
+        assertEquals(0, roundTrip.blocks[0].attachmentWidth)
+        assertEquals(0, roundTrip.blocks[0].attachmentHeight)
+        assertTrue(roundTrip.blocks[1].tableRows.isNotEmpty())
+        assertTrue(roundTrip.blocks[1].tableColumnWidthsDp.all { it.isFinite() && it in 68f..360f })
+    }
+
+    @Test
+    fun `complex note with headings, rich text, tables, images, and attachments round-trips without data loss`() {
+        val original = NoteRichDocument(
+            blocks = listOf(
+                NoteBlock(id = "h1", type = NoteBlockType.HEADING, headingLevel = 1, text = "Renal Physiology"),
+                NoteBlock(id = "p1", type = NoteBlockType.PARAGRAPH, text = "**GFR** depends on *Starling* forces and `P_GC`."),
+                NoteBlock(id = "b1", type = NoteBlockType.BULLET_LIST, text = "Proximal tubule reabsorbs 65% of Na+"),
+                NoteBlock(id = "n1", type = NoteBlockType.NUMBERED_LIST, text = "Loop of Henle concentrates filtrate"),
+                NoteBlock(
+                    id = "t1",
+                    type = NoteBlockType.TABLE,
+                    tableRows = listOf(
+                        listOf("Segment", "Transporter", "Diuretic"),
+                        listOf("PCT", "CA", "Acetazolamide"),
+                        listOf("TAL", "NKCC2", "Furosemide")
+                    ),
+                    tableColumnWidthsDp = listOf(110f, 150f, 175f)
+                ),
+                NoteBlock(
+                    id = "img1",
+                    type = NoteBlockType.IMAGE,
+                    text = "Nephron diagram",
+                    attachmentFileName = "nephron_01.webp",
+                    attachmentMimeType = "image/webp",
+                    displayWidthFraction = 0.72f
+                ),
+                NoteBlock(
+                    id = "doc1",
+                    type = NoteBlockType.DOCUMENT,
+                    attachmentFileName = "renal_lecture.pdf",
+                    attachmentDisplayName = "Renal Lecture.pdf",
+                    attachmentMimeType = "application/pdf",
+                    attachmentSizeBytes = 248_512L
+                )
+            )
+        )
+
+        val encoded = NoteRichCodec.encode(original)
+        val decoded = NoteRichCodec.decode(encoded)
+        assertEquals(original.blocks.size, decoded.blocks.size)
+        assertEquals("Renal Physiology", decoded.blocks[0].text)
+        assertEquals(1, decoded.blocks[0].headingLevel)
+        assertEquals("**GFR** depends on *Starling* forces and `P_GC`.", decoded.blocks[1].text)
+        assertEquals(listOf(110f, 150f, 175f), decoded.blocks[4].tableColumnWidthsDp)
+        assertEquals(listOf("TAL", "NKCC2", "Furosemide"), decoded.blocks[4].tableRows[2])
+        assertEquals(0.72f, decoded.blocks[5].displayWidthFraction, 0.001f)
+        assertEquals("nephron_01.webp", decoded.blocks[5].attachmentFileName)
+        assertEquals("renal_lecture.pdf", decoded.blocks[6].attachmentFileName)
+        assertEquals(248_512L, decoded.blocks[6].attachmentSizeBytes)
+
+        // Passing a directory instead of a regular file must fail gracefully without crashing
+        val tempDir = java.nio.file.Files.createTempDirectory("rush_dir_guard_test").toFile()
+        try {
+            val dirPreview = NoteDocumentParser.parseDocumentForInAppViewing(tempDir, "blank.pdf", "application/pdf")
+            assertTrue(!dirPreview.errorMessage.isNullOrBlank())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }
+

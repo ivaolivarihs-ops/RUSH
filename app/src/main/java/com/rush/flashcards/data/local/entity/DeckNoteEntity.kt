@@ -87,6 +87,8 @@ object NoteRichCodec {
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
+        coerceInputValues = true
+        isLenient = true
     }
 
     fun emptyDocument(): NoteRichDocument = NoteRichDocument(
@@ -94,13 +96,98 @@ object NoteRichCodec {
         blocks = listOf(NoteBlock(type = NoteBlockType.PARAGRAPH, text = ""))
     )
 
+    /**
+     * Ensures every decoded or saved [NoteRichDocument] has:
+     * - at least one block,
+     * - unique, non-blank [NoteBlock.id] values (preventing LazyColumn duplicate-key crashes),
+     * - valid heading levels (1..3),
+     * - finite, clamped float layout metrics (`displayWidthFraction`, `tableColumnWidthsDp`)
+     *   so neither Compose layout/rounding nor kotlinx.serialization JSON encoding can fail on NaN/Infinity.
+     */
+    fun sanitizeDocument(doc: NoteRichDocument): NoteRichDocument {
+        if (doc.blocks.isEmpty()) return emptyDocument()
+        val seenIds = HashSet<String>(doc.blocks.size)
+        val sanitizedBlocks = doc.blocks.map { block ->
+            val rawId = block.id.trim()
+            val uniqueId = if (rawId.isNotEmpty() && seenIds.add(rawId)) {
+                rawId
+            } else {
+                var candidate = UUID.randomUUID().toString()
+                while (!seenIds.add(candidate)) {
+                    candidate = UUID.randomUUID().toString()
+                }
+                candidate
+            }
+
+            val safeHeadingLevel = block.headingLevel.coerceIn(1, 3)
+            val safeWidthFraction = if (block.displayWidthFraction.isFinite() && block.displayWidthFraction > 0f) {
+                block.displayWidthFraction.coerceIn(0.28f, 1.0f)
+            } else {
+                1.0f
+            }
+            val safeColWidths = if (block.tableColumnWidthsDp.isEmpty()) {
+                emptyList()
+            } else {
+                block.tableColumnWidthsDp.map { w ->
+                    if (w.isFinite() && w > 0f) w.coerceIn(68f, 360f) else 132f
+                }
+            }
+            val safeTableRows = if (block.type == NoteBlockType.TABLE) {
+                if (block.tableRows.isEmpty()) {
+                    listOf(listOf("Column 1", "Column 2"), listOf("", ""))
+                } else {
+                    val colCount = block.tableRows.maxOfOrNull { it.size }?.coerceAtLeast(1) ?: 1
+                    block.tableRows.map { row ->
+                        when {
+                            row.size < colCount -> row + List(colCount - row.size) { "" }
+                            row.size > colCount -> row.take(colCount)
+                            else -> row
+                        }
+                    }
+                }
+            } else {
+                block.tableRows
+            }
+            val safeImageW = block.imageWidth.coerceAtLeast(0)
+            val safeImageH = block.imageHeight.coerceAtLeast(0)
+            val safeSizeBytes = block.attachmentSizeBytes.coerceAtLeast(0L)
+
+            if (uniqueId == block.id &&
+                safeHeadingLevel == block.headingLevel &&
+                safeWidthFraction == block.displayWidthFraction &&
+                safeColWidths == block.tableColumnWidthsDp &&
+                safeTableRows == block.tableRows &&
+                safeImageW == block.imageWidth &&
+                safeImageH == block.imageHeight &&
+                safeSizeBytes == block.attachmentSizeBytes
+            ) {
+                block
+            } else {
+                block.copy(
+                    id = uniqueId,
+                    headingLevel = safeHeadingLevel,
+                    displayWidthFraction = safeWidthFraction,
+                    tableColumnWidthsDp = safeColWidths,
+                    tableRows = safeTableRows,
+                    imageWidth = safeImageW,
+                    imageHeight = safeImageH,
+                    attachmentSizeBytes = safeSizeBytes
+                )
+            }
+        }
+        return doc.copy(
+            version = doc.version.coerceAtLeast(1),
+            blocks = sanitizedBlocks
+        )
+    }
+
     fun decode(rawJson: String?): NoteRichDocument {
         if (rawJson.isNullOrBlank()) return emptyDocument()
         val parsed = runCatching {
             json.decodeFromString<NoteRichDocument>(rawJson)
         }.getOrNull()
         if (parsed != null) {
-            return if (parsed.blocks.isEmpty()) emptyDocument() else parsed
+            return sanitizeDocument(parsed)
         }
         return NoteRichDocument(
             version = 1,
@@ -108,7 +195,7 @@ object NoteRichCodec {
         )
     }
 
-    fun encode(doc: NoteRichDocument): String = json.encodeToString(doc)
+    fun encode(doc: NoteRichDocument): String = json.encodeToString(sanitizeDocument(doc))
 
     fun buildPlainTextPreview(doc: NoteRichDocument, maxLength: Int = 400): String {
         val parts = buildList {

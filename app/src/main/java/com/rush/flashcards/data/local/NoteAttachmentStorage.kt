@@ -34,7 +34,10 @@ class NoteAttachmentStorage(private val context: Context) {
     }
 
     fun getFile(fileName: String): File {
-        val safeName = File(fileName).name
+        val safeName = File(fileName.trim()).name
+        if (safeName.isBlank() || safeName == "." || safeName == "..") {
+            return File(attachmentDir, "__invalid_note_attachment__")
+        }
         return File(attachmentDir, safeName)
     }
 
@@ -280,7 +283,7 @@ class NoteAttachmentStorage(private val context: Context) {
 
     fun openExternally(fileName: String, mimeType: String): Boolean {
         val file = getFile(fileName)
-        if (!file.exists()) return false
+        if (!file.isFile || !file.exists()) return false
         return runCatching {
             val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
             val intent = Intent(Intent.ACTION_VIEW).apply {

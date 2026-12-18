@@ -3381,7 +3381,7 @@ class RushRepository(
         val now = System.currentTimeMillis()
         val existingCount = noteDao.getByDeckOnce(deckId).size
         val cleanTitle = title.trim().ifBlank { "Untitled Note" }
-        val normalizedDoc = if (document.blocks.isEmpty()) NoteRichCodec.emptyDocument() else document
+        val normalizedDoc = NoteRichCodec.sanitizeDocument(document)
         val entity = DeckNoteEntity(
             id = UUID.randomUUID().toString(),
             deckId = deckId,
@@ -3405,7 +3405,7 @@ class RushRepository(
     ): DeckNoteEntity? = withContext(Dispatchers.IO) {
         val existing = noteDao.getById(noteId) ?: return@withContext null
         val cleanTitle = title.trim().ifBlank { "Untitled Note" }
-        val normalizedDoc = if (document.blocks.isEmpty()) NoteRichCodec.emptyDocument() else document
+        val normalizedDoc = NoteRichCodec.sanitizeDocument(document)
         val updated = existing.copy(
             title = cleanTitle,
             contentJson = NoteRichCodec.encode(normalizedDoc),
