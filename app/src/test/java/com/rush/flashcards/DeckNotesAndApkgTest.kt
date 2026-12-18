@@ -217,4 +217,123 @@ class DeckNotesAndApkgTest {
         assertEquals(NoteBlockType.NUMBERED_LIST, blocks[1].type)
         assertTrue(blocks[1].text.contains("\n"))
     }
+
+    @Test
+    fun `apkg notes metadata v2 sanitizes local paths, round-trips attachments, and reads legacy v1 array`() {
+        val manager = ApkgPackageManager()
+        val noteWithPath = DeckNoteEntity(
+            id = "n_att",
+            deckId = "d1",
+            title = "Pharmacology Handout",
+            contentJson = NoteRichCodec.encode(
+                NoteRichDocument(
+                    blocks = listOf(
+                        NoteBlock(id = "p1", type = NoteBlockType.PARAGRAPH, text = "See attached PDF."),
+                        NoteBlock(
+                            id = "d1",
+                            type = NoteBlockType.DOCUMENT,
+                            attachmentFileName = "/data/user/0/com.rush.flashcards/files/note_attachments/handout_1.pdf",
+                            attachmentDisplayName = "Handout.pdf",
+                            attachmentMimeType = "application/pdf"
+                        )
+                    )
+                )
+            )
+        )
+        val attachmentMeta = listOf(
+            com.rush.flashcards.data.export.ApkgNoteAttachmentMeta(
+                fileName = "handout_1.pdf",
+                displayName = "Handout.pdf",
+                mimeType = "application/pdf",
+                sizeBytes = 2048L,
+                sha256 = "abc123"
+            )
+        )
+
+        val v2Json = manager.buildNotesMetaJson(
+            notes = listOf(noteWithPath),
+            deckPathById = mapOf("d1" to "Medicine::Pharmacology"),
+            attachments = attachmentMeta
+        )
+        val envelope = manager.parseNotesMetadataEnvelope(v2Json)
+        assertEquals(2, envelope.formatVersion)
+        assertEquals(1, envelope.notes.size)
+        assertEquals(1, envelope.attachments.size)
+        assertEquals("abc123", envelope.attachments.first().sha256)
+
+        val decodedDoc = NoteRichCodec.decode(envelope.notes.first().contentJson)
+        assertEquals("handout_1.pdf", decodedDoc.blocks[1].attachmentFileName)
+
+        // Legacy v1 array JSON format must still decode cleanly
+        val legacyV1Json = """[{"id":"old_1","deckPath":"LegacyDeck","title":"Old Note","contentJson":"{\"version\":1,\"blocks\":[]}","contentHash":"h1","sortOrder":0,"createdAt":100,"updatedAt":200}]"""
+        val legacyEnvelope = manager.parseNotesMetadataEnvelope(legacyV1Json)
+        assertEquals(1, legacyEnvelope.formatVersion)
+        assertEquals(1, legacyEnvelope.notes.size)
+        assertEquals("Old Note", legacyEnvelope.notes.first().title)
+
+        // Missing or corrupted notes metadata fails gracefully with empty result
+        assertEquals(0, manager.parseNotesMetadataEnvelope(null).notes.size)
+        assertEquals(0, manager.parseNotesMetadataEnvelope("{corrupted json").notes.size)
+    }
+
+    @Test
+    fun `in-app document parser reads markdown, csv tables, rtf, and handles missing or unsupported files cleanly`() {
+        val tempDir = java.nio.file.Files.createTempDirectory("rush_doc_preview_test").toFile()
+        try {
+            val mdFile = java.io.File(tempDir, "summary.md").apply {
+                writeText("# Renal Summary\n- Loop of Henle\n1. Countercurrent multiplier\nKey takeaway line.")
+            }
+            val mdPreview = NoteDocumentParser.parseDocumentForInAppViewing(mdFile, "summary.md", "text/markdown")
+            assertNull(mdPreview.errorMessage)
+            assertTrue(mdPreview.blocks.any { it.type == NoteBlockType.HEADING && it.text == "Renal Summary" })
+            assertTrue(mdPreview.blocks.any { it.type == NoteBlockType.BULLET_LIST && it.text == "Loop of Henle" })
+            assertTrue(mdPreview.blocks.any { it.type == NoteBlockType.NUMBERED_LIST && it.text == "Countercurrent multiplier" })
+
+            val csvFile = java.io.File(tempDir, "labs.csv").apply {
+                writeText("Lab,Normal Range\nSodium,\"135-145 mEq/L\"\nPotassium,3.5-5.0 mEq/L")
+            }
+            val csvPreview = NoteDocumentParser.parseDocumentForInAppViewing(csvFile, "labs.csv", "text/csv")
+            assertNull(csvPreview.errorMessage)
+            assertEquals(1, csvPreview.blocks.size)
+            assertEquals(NoteBlockType.TABLE, csvPreview.blocks.first().type)
+            assertEquals(listOf("Sodium", "135-145 mEq/L"), csvPreview.blocks.first().tableRows[1])
+
+            val missingPreview = NoteDocumentParser.parseDocumentForInAppViewing(
+                java.io.File(tempDir, "does_not_exist.docx"),
+                "Missing.docx",
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            )
+            assertTrue(!missingPreview.errorMessage.isNullOrBlank())
+
+            val unsupportedFile = java.io.File(tempDir, "archive.bin").apply {
+                writeBytes(byteArrayOf(0x01, 0x02, 0x03))
+            }
+            val unsupportedPreview = NoteDocumentParser.parseDocumentForInAppViewing(
+                unsupportedFile,
+                "archive.bin",
+                "application/octet-stream"
+            )
+            assertTrue(!unsupportedPreview.errorMessage.isNullOrBlank())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `rush sync metadata encodes and decodes noteCount and noteAttachmentCount while supporting legacy payloads`() {
+        val payload = com.rush.flashcards.data.drive.RushSyncPayload()
+        val meta = com.rush.flashcards.data.drive.RushSyncMetadata(
+            deckCount = 2,
+            cardCount = 10,
+            historyCount = 5,
+            payloadSha256 = com.rush.flashcards.data.drive.RushSyncMetadata.computePayloadSha256(payload),
+            payload = payload,
+            noteCount = 3,
+            noteAttachmentCount = 4
+        )
+        val encoded = com.rush.flashcards.data.drive.RushSyncMetadata.encode(meta)
+        val decoded = com.rush.flashcards.data.drive.RushSyncMetadata.decode(encoded)
+        assertEquals(3, decoded.noteCount)
+        assertEquals(4, decoded.noteAttachmentCount)
+    }
 }

@@ -214,4 +214,54 @@ class NoteOutlineManagerTest {
         // Regular prose must never be misparsed as a table
         assertNull(NoteOutlineManager.parseTableFromClipboard("Just a normal study note paragraph."))
     }
+
+    @Test
+    fun `serializeDocumentToClipboard and serializeDocumentToHtml include headings, lists, tables, images, and documents`() {
+        val doc = com.rush.flashcards.data.local.entity.NoteRichDocument(
+            blocks = listOf(
+                NoteBlock(id = "h1", type = NoteBlockType.HEADING, headingLevel = 1, text = "Cardiology Review"),
+                NoteBlock(id = "p1", type = NoteBlockType.PARAGRAPH, text = "**Key Concept:** Preload increases stroke volume."),
+                NoteBlock(id = "b1", type = NoteBlockType.BULLET_LIST, text = "Frank-Starling law"),
+                NoteBlock(id = "n1", type = NoteBlockType.NUMBERED_LIST, text = "Diastolic filling"),
+                NoteBlock(
+                    id = "t1",
+                    type = NoteBlockType.TABLE,
+                    tableRows = listOf(listOf("Drug", "Effect"), listOf("Nitroglycerin", "Venodilation")),
+                    tableColumnWidthsDp = listOf(140f, 180f)
+                ),
+                NoteBlock(
+                    id = "img1",
+                    type = NoteBlockType.IMAGE,
+                    attachmentFileName = "ecg.webp",
+                    attachmentDisplayName = "Lead II ECG",
+                    text = "Normal sinus rhythm"
+                ),
+                NoteBlock(
+                    id = "doc1",
+                    type = NoteBlockType.DOCUMENT,
+                    attachmentFileName = "guidelines.pdf",
+                    attachmentDisplayName = "ACC Guidelines.pdf"
+                )
+            )
+        )
+
+        val plain = NoteOutlineManager.serializeDocumentToClipboard("Heart Failure Notes", doc)
+        org.junit.Assert.assertTrue(plain.contains("Heart Failure Notes"))
+        org.junit.Assert.assertTrue(plain.contains("# Cardiology Review"))
+        org.junit.Assert.assertTrue(plain.contains("Frank-Starling law"))
+        org.junit.Assert.assertTrue(plain.contains("1. Diastolic filling"))
+        org.junit.Assert.assertTrue(plain.contains("Drug\tEffect"))
+        org.junit.Assert.assertTrue(plain.contains("Nitroglycerin\tVenodilation"))
+        org.junit.Assert.assertTrue(plain.contains("Lead II ECG"))
+        org.junit.Assert.assertTrue(plain.contains("ACC Guidelines.pdf"))
+
+        val html = NoteOutlineManager.serializeDocumentToHtml("Heart Failure Notes", doc)
+        org.junit.Assert.assertTrue(html.contains("<h1>Cardiology Review</h1>"))
+        org.junit.Assert.assertTrue(html.contains("<strong>Key Concept:</strong>"))
+        org.junit.Assert.assertTrue(html.contains("<ul><li>Frank-Starling law</li></ul>"))
+        org.junit.Assert.assertTrue(html.contains("<ol><li>Diastolic filling</li></ol>"))
+        org.junit.Assert.assertTrue(html.contains("<table"))
+        org.junit.Assert.assertTrue(html.contains("Nitroglycerin"))
+        org.junit.Assert.assertTrue(html.contains("ACC Guidelines.pdf"))
+    }
 }

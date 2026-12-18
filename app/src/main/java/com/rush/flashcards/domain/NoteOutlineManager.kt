@@ -2,6 +2,7 @@ package com.rush.flashcards.domain
 
 import com.rush.flashcards.data.local.entity.NoteBlock
 import com.rush.flashcards.data.local.entity.NoteBlockType
+import com.rush.flashcards.data.local.entity.NoteRichDocument
 import com.rush.flashcards.data.local.entity.NoteTextAlign
 
 data class NoteOutlineItem(
@@ -325,6 +326,180 @@ object NoteOutlineManager {
         }
 
         return null
+    }
+
+    /**
+     * Serializes the entire Deck Notes document (title, headings, paragraphs, bullet/numbered lists,
+     * full tables, images, and attached documents) into structured plain text suitable for system clipboard copy.
+     */
+    fun serializeDocumentToClipboard(title: String, doc: NoteRichDocument): String {
+        val sections = mutableListOf<String>()
+        val cleanTitle = title.trim()
+        if (cleanTitle.isNotEmpty()) {
+            sections.add(cleanTitle)
+        }
+        var numberedOrdinal = 0
+        for (block in doc.blocks) {
+            if (block.type == NoteBlockType.NUMBERED_LIST) {
+                numberedOrdinal += 1
+            } else {
+                numberedOrdinal = 0
+            }
+            val rendered = when (block.type) {
+                NoteBlockType.HEADING -> {
+                    val content = block.text.trim()
+                    if (content.isEmpty()) "" else "${"#".repeat(block.headingLevel.coerceIn(1, 3))} $content"
+                }
+                NoteBlockType.PARAGRAPH -> block.text.trimEnd()
+                NoteBlockType.BULLET_LIST -> {
+                    val content = block.text.trim()
+                    if (content.isEmpty()) "" else "- $content"
+                }
+                NoteBlockType.NUMBERED_LIST -> {
+                    val content = block.text.trim()
+                    if (content.isEmpty()) "" else "$numberedOrdinal. $content"
+                }
+                NoteBlockType.TABLE -> serializeTableToClipboard(block.tableRows)
+                NoteBlockType.IMAGE -> {
+                    val label = block.text.trim()
+                        .ifBlank { block.attachmentDisplayName?.trim().orEmpty() }
+                        .ifBlank { block.attachmentFileName?.trim().orEmpty() }
+                        .ifBlank { "Image" }
+                    "[Image: $label]"
+                }
+                NoteBlockType.DOCUMENT -> {
+                    val label = block.attachmentDisplayName?.trim().orEmpty()
+                        .ifBlank { block.attachmentFileName?.trim().orEmpty() }
+                        .ifBlank { "Document" }
+                    "[Document: $label]"
+                }
+            }
+            if (rendered.isNotBlank()) {
+                sections.add(rendered)
+            }
+        }
+        return sections.joinToString("\n\n")
+    }
+
+    /**
+     * Serializes the entire Deck Notes document into clean semantic HTML (headings, inline bold/italic/underline,
+     * grouped lists, full HTML tables with column widths, image captions, and document labels) so pasting into
+     * rich editors such as Google Docs, Gmail, or Word preserves formatting and structure.
+     */
+    fun serializeDocumentToHtml(title: String, doc: NoteRichDocument): String {
+        val sb = StringBuilder()
+        sb.append("<!DOCTYPE html><html><body>")
+        val cleanTitle = title.trim()
+        if (cleanTitle.isNotEmpty()) {
+            sb.append("<h1>").append(escapeHtml(cleanTitle)).append("</h1>")
+        }
+
+        var openListTag: String? = null
+        fun closeListIfOpen() {
+            if (openListTag != null) {
+                sb.append("</").append(openListTag).append(">")
+                openListTag = null
+            }
+        }
+
+        for (block in doc.blocks) {
+            val alignAttr = when (block.align) {
+                NoteTextAlign.LEFT -> ""
+                NoteTextAlign.CENTER -> " style=\"text-align:center;\""
+                NoteTextAlign.RIGHT -> " style=\"text-align:right;\""
+            }
+            when (block.type) {
+                NoteBlockType.HEADING -> {
+                    closeListIfOpen()
+                    val level = block.headingLevel.coerceIn(1, 3)
+                    sb.append("<h").append(level).append(alignAttr).append(">")
+                        .append(inlineMarkupToHtml(block.text))
+                        .append("</h").append(level).append(">")
+                }
+                NoteBlockType.PARAGRAPH -> {
+                    closeListIfOpen()
+                    if (block.text.isNotBlank()) {
+                        sb.append("<p").append(alignAttr).append(">")
+                            .append(inlineMarkupToHtml(block.text).replace("\n", "<br/>"))
+                            .append("</p>")
+                    }
+                }
+                NoteBlockType.BULLET_LIST -> {
+                    if (openListTag != "ul") {
+                        closeListIfOpen()
+                        sb.append("<ul>")
+                        openListTag = "ul"
+                    }
+                    sb.append("<li>").append(inlineMarkupToHtml(block.text)).append("</li>")
+                }
+                NoteBlockType.NUMBERED_LIST -> {
+                    if (openListTag != "ol") {
+                        closeListIfOpen()
+                        sb.append("<ol>")
+                        openListTag = "ol"
+                    }
+                    sb.append("<li>").append(inlineMarkupToHtml(block.text)).append("</li>")
+                }
+                NoteBlockType.TABLE -> {
+                    closeListIfOpen()
+                    if (block.tableRows.isNotEmpty()) {
+                        val colCount = block.tableRows.maxOfOrNull { it.size }?.coerceAtLeast(1) ?: 1
+                        sb.append("<table border=\"1\" cellspacing=\"0\" cellpadding=\"6\" style=\"border-collapse:collapse;\">")
+                        block.tableRows.forEachIndexed { rIdx, row ->
+                            val padded = if (row.size < colCount) row + List(colCount - row.size) { "" } else row
+                            sb.append("<tr>")
+                            padded.forEachIndexed { cIdx, cell ->
+                                val tag = if (rIdx == 0) "th" else "td"
+                                val widthAttr = block.tableColumnWidthsDp.getOrNull(cIdx)?.let { w ->
+                                    " style=\"min-width:${w.toInt()}px;\""
+                                }.orEmpty()
+                                sb.append("<").append(tag).append(widthAttr).append(">")
+                                    .append(inlineMarkupToHtml(cell).replace("\n", "<br/>"))
+                                    .append("</").append(tag).append(">")
+                            }
+                            sb.append("</tr>")
+                        }
+                        sb.append("</table>")
+                    }
+                }
+                NoteBlockType.IMAGE -> {
+                    closeListIfOpen()
+                    val label = block.text.trim()
+                        .ifBlank { block.attachmentDisplayName?.trim().orEmpty() }
+                        .ifBlank { block.attachmentFileName?.trim().orEmpty() }
+                        .ifBlank { "Image" }
+                    sb.append("<figure").append(alignAttr).append("><figcaption>[Image: ")
+                        .append(escapeHtml(label))
+                        .append("]</figcaption></figure>")
+                }
+                NoteBlockType.DOCUMENT -> {
+                    closeListIfOpen()
+                    val label = block.attachmentDisplayName?.trim().orEmpty()
+                        .ifBlank { block.attachmentFileName?.trim().orEmpty() }
+                        .ifBlank { "Document" }
+                    sb.append("<p><strong>[Document: ").append(escapeHtml(label)).append("]</strong></p>")
+                }
+            }
+        }
+        closeListIfOpen()
+        sb.append("</body></html>")
+        return sb.toString()
+    }
+
+    private fun inlineMarkupToHtml(raw: String): String {
+        val escaped = escapeHtml(raw)
+        return escaped
+            .replace(Regex("""\*\*(.+?)\*\*"""), "<strong>$1</strong>")
+            .replace(Regex("""__(.+?)__"""), "<u>$1</u>")
+            .replace(Regex("""\*(.+?)\*"""), "<em>$1</em>")
+    }
+
+    private fun escapeHtml(text: String): String {
+        return text
+            .replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+            .replace("\"", "&quot;")
     }
 
     fun stripInlineMarkup(text: String): String {

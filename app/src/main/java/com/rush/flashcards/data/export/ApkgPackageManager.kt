@@ -13,6 +13,7 @@ import com.rush.flashcards.data.local.entity.CramDifficulty
 import com.rush.flashcards.data.local.entity.DeckEntity
 import com.rush.flashcards.data.local.entity.DeckNoteEntity
 import com.rush.flashcards.data.local.entity.NoteRichCodec
+import com.rush.flashcards.data.local.entity.NoteRichDocument
 import com.rush.flashcards.data.local.entity.ReviewHistoryEntity
 import com.rush.flashcards.data.local.entity.ReviewRating
 import com.rush.flashcards.domain.ClozeParser
@@ -20,6 +21,7 @@ import com.rush.flashcards.domain.DeckOrganizer
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
@@ -48,7 +50,8 @@ data class ApkgExportSummary(
     val imageCount: Int,
     val includeProgress: Boolean = true,
     val reviewLogCount: Int = 0,
-    val noteCount: Int = 0
+    val noteCount: Int = 0,
+    val noteAttachmentCount: Int = 0
 )
 
 data class ApkgArchiveInspection(
@@ -60,7 +63,8 @@ data class ApkgArchiveInspection(
     val hasCategorizationMetadata: Boolean = false,
     val categorizedDeckCount: Int = 0,
     val categorizedCardCount: Int = 0,
-    val noteCount: Int = 0
+    val noteCount: Int = 0,
+    val noteAttachmentCount: Int = 0
 )
 
 @Serializable
@@ -89,6 +93,15 @@ data class ApkgCategoryMetadataBundle(
 }
 
 @Serializable
+data class ApkgNoteAttachmentMeta(
+    val fileName: String,
+    val displayName: String = "",
+    val mimeType: String = "",
+    val sizeBytes: Long = 0L,
+    val sha256: String = ""
+)
+
+@Serializable
 data class ImportedApkgDeckNote(
     val id: String,
     val deckPath: String,
@@ -100,10 +113,23 @@ data class ImportedApkgDeckNote(
     val updatedAt: Long = 0L
 )
 
+@Serializable
+data class ApkgNotesMetadataEnvelope(
+    val formatVersion: Int = CURRENT_NOTES_META_VERSION,
+    val notes: List<ImportedApkgDeckNote> = emptyList(),
+    val attachments: List<ApkgNoteAttachmentMeta> = emptyList()
+) {
+    companion object {
+        const val CURRENT_NOTES_META_VERSION = 2
+    }
+}
+
 data class ApkgPackageImportResult(
     val decks: List<ImportedApkgDeck>,
     val categoryMetadata: ApkgCategoryMetadataBundle = ApkgCategoryMetadataBundle(),
-    val notes: List<ImportedApkgDeckNote> = emptyList()
+    val notes: List<ImportedApkgDeckNote> = emptyList(),
+    val restoredAttachmentCount: Int = 0,
+    val missingAttachmentCount: Int = 0
 )
 
 data class ImportedApkgRevLog(
@@ -365,23 +391,39 @@ class ApkgPackageManager(
                 val fullAnkiName = if (crumbs.isNotEmpty()) crumbs.joinToString("::") { it.title } else deck.title
                 deck.id to fullAnkiName
             }
-            val activeNotes = deckNotes.filter { it.deletedAt == null && deckPathById.containsKey(it.deckId) }
-            val notesMetaJson = buildNotesMetaJson(activeNotes, deckPathById)
+            val activeNotes = deckNotes
+                .filter { it.deletedAt == null && deckPathById.containsKey(it.deckId) }
+                .map { sanitizeNoteEntityForPortableExport(it) }
             val noteMediaFiles = mutableListOf<Pair<String, File>>()
+            val noteAttachmentMetas = mutableListOf<ApkgNoteAttachmentMeta>()
             if (noteAttachmentStorage != null && activeNotes.isNotEmpty()) {
                 val exportedNoteMedia = mutableSetOf<String>()
                 activeNotes.forEach { note ->
                     val doc = NoteRichCodec.decode(note.contentJson)
-                    NoteRichCodec.extractAttachmentFileNames(doc).forEach { fileName ->
-                        if (exportedNoteMedia.add(fileName)) {
-                            val f = noteAttachmentStorage.getFile(fileName)
-                            if (f.exists()) {
-                                noteMediaFiles.add(fileName to f)
+                    doc.blocks.forEach { block ->
+                        val rawName = block.attachmentFileName?.trim()?.takeIf { it.isNotBlank() } ?: return@forEach
+                        val safeName = sanitizePortableAttachmentName(rawName) ?: return@forEach
+                        if (exportedNoteMedia.add(safeName)) {
+                            val f = noteAttachmentStorage.getFile(safeName)
+                            if (f.exists() && f.length() > 0L) {
+                                noteMediaFiles.add(safeName to f)
+                                val sha = runCatching { sha256Hex(f.readBytes()) }.getOrDefault("")
+                                noteAttachmentMetas.add(
+                                    ApkgNoteAttachmentMeta(
+                                        fileName = safeName,
+                                        displayName = block.attachmentDisplayName.orEmpty(),
+                                        mimeType = block.attachmentMimeType
+                                            ?: NoteAttachmentStorage.inferMimeTypeFromName(safeName),
+                                        sizeBytes = f.length(),
+                                        sha256 = sha
+                                    )
+                                )
                             }
                         }
                     }
                 }
             }
+            val notesMetaJson = buildNotesMetaJson(activeNotes, deckPathById, noteAttachmentMetas)
 
             ZipOutputStream(outputStream).use { zos ->
                 zos.putNextEntry(ZipEntry("collection.anki2"))
@@ -442,7 +484,8 @@ class ApkgPackageManager(
                 imageCount = mediaEntries.size,
                 includeProgress = includeProgress,
                 reviewLogCount = totalRevLogs,
-                noteCount = activeNotes.size
+                noteCount = activeNotes.size,
+                noteAttachmentCount = noteMediaFiles.size
             )
         } finally {
             tempDbFile.delete()
@@ -480,6 +523,8 @@ class ApkgPackageManager(
             var categoriesMetaJson: String? = null
             var notesMetaJson: String? = null
             val numberedMediaFiles = mutableMapOf<String, File>()
+            val stagedNoteMediaFiles = linkedMapOf<String, File>()
+            val stagedNoteMediaDir = File(tempDir, "staged_note_media").apply { mkdirs() }
 
             ZipInputStream(inputStream).use { zis ->
                 var entry = zis.nextEntry
@@ -515,13 +560,12 @@ class ApkgPackageManager(
                         name == "rush_notes_meta.json" -> {
                             notesMetaJson = zis.readBytes().toString(Charsets.UTF_8)
                         }
-                        name.startsWith("rush_notes_media/") && noteAttachmentStorage != null -> {
-                            val safeName = name.removePrefix("rush_notes_media/")
-                            if (safeName.isNotBlank() && !safeName.contains("/") && !safeName.contains("\\") && !safeName.contains("..")) {
-                                val target = noteAttachmentStorage.getFile(safeName)
-                                if (!target.exists() || target.length() == 0L) {
-                                    target.outputStream().use { zis.copyTo(it, bufferSize = 65_536) }
-                                }
+                        name.startsWith("rush_notes_media/") -> {
+                            val safeName = sanitizePortableAttachmentName(name.removePrefix("rush_notes_media/"))
+                            if (safeName != null) {
+                                val staged = File(stagedNoteMediaDir, safeName)
+                                staged.outputStream().use { zis.copyTo(it, bufferSize = 65_536) }
+                                stagedNoteMediaFiles[safeName] = staged
                             }
                         }
                         name.all { it.isDigit() } && name.isNotEmpty() -> {
@@ -783,8 +827,71 @@ class ApkgPackageManager(
             }
 
             val categoryBundle = parseExtendedCategoryMetaJson(categoriesMetaJson)
+            val notesEnvelope = parseNotesMetadataEnvelope(notesMetaJson)
+            val attachmentMetaByName = notesEnvelope.attachments.associateBy {
+                sanitizePortableAttachmentName(it.fileName) ?: it.fileName
+            }
+
+            val remappedAttachments = mutableMapOf<String, String>()
+            var restoredAttachmentCount = 0
+            var corruptedOrMissingAttachmentCount = 0
+
+            if (noteAttachmentStorage != null && stagedNoteMediaFiles.isNotEmpty()) {
+                stagedNoteMediaFiles.forEach { (safeName, stagedFile) ->
+                    val expectedSha = attachmentMetaByName[safeName]?.sha256?.takeIf { it.isNotBlank() }
+                    val savedName = runCatching {
+                        if (!stagedFile.exists() || stagedFile.length() == 0L) {
+                            null
+                        } else {
+                            noteAttachmentStorage.saveValidatedAttachmentBytes(
+                                preferredFileName = safeName,
+                                bytes = stagedFile.readBytes(),
+                                expectedSha256 = expectedSha
+                            )
+                        }
+                    }.getOrNull()
+                    if (savedName != null) {
+                        remappedAttachments[safeName] = savedName
+                        restoredAttachmentCount++
+                    } else {
+                        corruptedOrMissingAttachmentCount++
+                    }
+                }
+            }
+
+            val importedNotes = notesEnvelope.notes.map { rawNote ->
+                val rawDoc = NoteRichCodec.decode(rawNote.contentJson)
+                val normalizedDoc = remapImportedNoteDocument(rawDoc, remappedAttachments)
+                if (noteAttachmentStorage != null) {
+                    NoteRichCodec.extractAttachmentFileNames(normalizedDoc).forEach { fileName ->
+                        val localFile = noteAttachmentStorage.getFile(fileName)
+                        if (!localFile.exists() || localFile.length() == 0L) {
+                            corruptedOrMissingAttachmentCount++
+                        }
+                    }
+                }
+                val encodedJson = NoteRichCodec.encode(normalizedDoc)
+                val cleanTitle = rawNote.title.trim().ifBlank { "Untitled Note" }
+                rawNote.copy(
+                    title = cleanTitle,
+                    contentJson = encodedJson,
+                    contentHash = rawNote.contentHash.ifBlank {
+                        NoteRichCodec.computeContentHash(cleanTitle, normalizedDoc)
+                    }
+                )
+            }
+
+            // Preserve note-only decks (decks that have Deck Notes but 0 flashcards)
+            importedNotes.forEach { note ->
+                val path = note.deckPath.trim()
+                if (path.isNotBlank() && !cardsByDeckPath.containsKey(path)) {
+                    cardsByDeckPath[path] = mutableListOf()
+                }
+            }
+            val noteDeckPaths = importedNotes.map { it.deckPath.trim() }.filter { it.isNotBlank() }.toSet()
+
             val importedDecks = cardsByDeckPath.entries
-                .filter { it.value.isNotEmpty() }
+                .filter { it.value.isNotEmpty() || it.key in noteDeckPaths }
                 .map { (fullPath, cards) ->
                     val segments = fullPath.split("::").map { it.trim() }.filter { it.isNotBlank() }
                     val mainTitle = if (segments.size >= 2) segments.first() else null
@@ -798,29 +905,32 @@ class ApkgPackageManager(
                         categoryName = categoryBundle.deckCategories[fullPath]
                     )
                 }
-            val importedNotes = parseNotesMetaJson(notesMetaJson)
+
             return ApkgPackageImportResult(
                 decks = importedDecks,
                 categoryMetadata = categoryBundle,
-                notes = importedNotes
+                notes = importedNotes,
+                restoredAttachmentCount = restoredAttachmentCount,
+                missingAttachmentCount = corruptedOrMissingAttachmentCount
             )
         } finally {
             tempDir.deleteRecursively()
         }
     }
 
-
-
     fun extractNamedMediaToStorage(
         inputStream: InputStream,
-        imageStorage: CardImageStorage,
+        imageStorage: CardImageStorage?,
         cacheDir: File,
         noteAttachmentStorage: NoteAttachmentStorage? = null
     ): Int {
         val tempDir = File(cacheDir, "rush_apkg_media_${UUID.randomUUID()}").apply { mkdirs() }
         try {
             var mediaRawFile: File? = null
+            var notesMetaJson: String? = null
             val numberedMedia = mutableMapOf<String, File>()
+            val stagedNoteMedia = linkedMapOf<String, File>()
+            val stagedNoteDir = File(tempDir, "staged_notes_media").apply { mkdirs() }
             var restored = 0
             ZipInputStream(inputStream).use { zis ->
                 var entry = zis.nextEntry
@@ -830,35 +940,63 @@ class ApkgPackageManager(
                         val out = File(tempDir, "media_raw")
                         out.outputStream().use { zis.copyTo(it, bufferSize = 65_536) }
                         mediaRawFile = out
+                    } else if (name == "rush_notes_meta.json") {
+                        notesMetaJson = zis.readBytes().toString(Charsets.UTF_8)
                     } else if (name.isNotEmpty() && name.all { it.isDigit() }) {
                         val out = File(tempDir, "m_$name")
                         out.outputStream().use { zis.copyTo(it, bufferSize = 65_536) }
                         numberedMedia[name] = out
                     } else if (name.startsWith("rush_notes_media/") && noteAttachmentStorage != null) {
-                        val safeName = name.removePrefix("rush_notes_media/")
-                        if (safeName.isNotBlank() && !safeName.contains("/") && !safeName.contains("\\") && !safeName.contains("..")) {
-                            val dest = noteAttachmentStorage.getFile(safeName)
-                            if (!dest.exists() || dest.length() == 0L) {
-                                dest.outputStream().use { zis.copyTo(it, bufferSize = 65_536) }
-                                restored++
-                            }
+                        val safeName = sanitizePortableAttachmentName(name.removePrefix("rush_notes_media/"))
+                        if (safeName != null) {
+                            val staged = File(stagedNoteDir, safeName)
+                            staged.outputStream().use { zis.copyTo(it, bufferSize = 65_536) }
+                            stagedNoteMedia[safeName] = staged
                         }
                     }
                     zis.closeEntry()
                     entry = zis.nextEntry
                 }
             }
-            val map = mediaRawFile?.let { parseMediaMap(it, tempDir) } ?: emptyMap()
-            map.forEach { (idxKey, origName) ->
-                val rawSrc = numberedMedia[idxKey] ?: return@forEach
-                if (origName.isBlank() || origName.contains("..") || origName.contains("/") || origName.contains("\\")) {
-                    return@forEach
+            if (imageStorage != null) {
+                val map = mediaRawFile?.let { parseMediaMap(it, tempDir) } ?: emptyMap()
+                map.forEach { (idxKey, origName) ->
+                    val rawSrc = numberedMedia[idxKey] ?: return@forEach
+                    if (origName.isBlank() || origName.contains("..") || origName.contains("/") || origName.contains("\\")) {
+                        return@forEach
+                    }
+                    val dest = imageStorage.getFile(origName)
+                    if (!dest.exists() || dest.length() == 0L) {
+                        val actualSrc = decompressZstdIfNeeded(rawSrc, tempDir)
+                        actualSrc.copyTo(dest, overwrite = true)
+                        restored++
+                    }
                 }
-                val dest = imageStorage.getFile(origName)
-                if (!dest.exists() || dest.length() == 0L) {
-                    val actualSrc = decompressZstdIfNeeded(rawSrc, tempDir)
-                    actualSrc.copyTo(dest, overwrite = true)
-                    restored++
+            }
+            if (noteAttachmentStorage != null && stagedNoteMedia.isNotEmpty()) {
+                val envelope = parseNotesMetadataEnvelope(notesMetaJson)
+                val metaByName = envelope.attachments.associateBy {
+                    sanitizePortableAttachmentName(it.fileName) ?: it.fileName
+                }
+                stagedNoteMedia.forEach { (safeName, stagedFile) ->
+                    if (!stagedFile.exists() || stagedFile.length() == 0L) return@forEach
+                    val expectedSha = metaByName[safeName]?.sha256?.takeIf { it.isNotBlank() }
+                    val existingDest = noteAttachmentStorage.getFile(safeName)
+                    if (existingDest.exists() && existingDest.length() > 0L) {
+                        // Already present on disk; verify checksum if available
+                        val existingValid = expectedSha == null ||
+                            runCatching { sha256Hex(existingDest.readBytes()).equals(expectedSha, ignoreCase = true) }
+                                .getOrDefault(false)
+                        if (existingValid) return@forEach
+                    }
+                    val saved = runCatching {
+                        noteAttachmentStorage.saveValidatedAttachmentBytes(
+                            preferredFileName = safeName,
+                            bytes = stagedFile.readBytes(),
+                            expectedSha256 = expectedSha
+                        )
+                    }.getOrNull()
+                    if (saved != null) restored++
                 }
             }
             return restored
@@ -879,12 +1017,13 @@ class ApkgPackageManager(
             var embeddedMetaJson: String? = null
             var categoriesMetaJson: String? = null
             var notesMetaJson: String? = null
+            var packagedNoteMediaCount = 0
 
             ZipInputStream(inputStream).use { zis ->
                 var entry = zis.nextEntry
                 while (entry != null) {
-                    when (entry.name) {
-                        "collection.anki21b" -> {
+                    when {
+                        entry.name == "collection.anki21b" -> {
                             val compressed = File(tempDir, "collection.anki21b.zst")
                             compressed.outputStream().use { zis.copyTo(it, bufferSize = 65_536) }
                             val decompressed = File(tempDir, "collection.anki21b.sqlite")
@@ -892,24 +1031,29 @@ class ApkgPackageManager(
                             compressed.delete()
                             db21bFile = decompressed
                         }
-                        "collection.anki21" -> {
+                        entry.name == "collection.anki21" -> {
                             val out = File(tempDir, "collection.anki21")
                             out.outputStream().use { zis.copyTo(it, bufferSize = 65_536) }
                             db21File = out
                         }
-                        "collection.anki2" -> {
+                        entry.name == "collection.anki2" -> {
                             val out = File(tempDir, "collection.anki2")
                             out.outputStream().use { zis.copyTo(it, bufferSize = 65_536) }
                             db2File = out
                         }
-                        "rush_categories_meta.json" -> {
+                        entry.name == "rush_categories_meta.json" -> {
                             categoriesMetaJson = zis.readBytes().toString(Charsets.UTF_8)
                         }
-                        "rush_notes_meta.json" -> {
+                        entry.name == "rush_notes_meta.json" -> {
                             notesMetaJson = zis.readBytes().toString(Charsets.UTF_8)
                         }
-                        "rush_sync_meta.json" -> {
+                        entry.name == "rush_sync_meta.json" -> {
                             embeddedMetaJson = zis.readBytes().toString(Charsets.UTF_8)
+                        }
+                        entry.name.startsWith("rush_notes_media/") -> {
+                            if (sanitizePortableAttachmentName(entry.name.removePrefix("rush_notes_media/")) != null) {
+                                packagedNoteMediaCount++
+                            }
                         }
                     }
                     zis.closeEntry()
@@ -964,7 +1108,7 @@ class ApkgPackageManager(
             }
 
             val parsedCats = parseExtendedCategoryMetaJson(categoriesMetaJson)
-            val parsedNotes = parseNotesMetaJson(notesMetaJson)
+            val parsedEnvelope = parseNotesMetadataEnvelope(notesMetaJson)
             return ApkgArchiveInspection(
                 deckCount = deckCount,
                 cardCount = cardCount,
@@ -974,7 +1118,8 @@ class ApkgPackageManager(
                 hasCategorizationMetadata = parsedCats.hasCategorization,
                 categorizedDeckCount = parsedCats.deckCategories.size,
                 categorizedCardCount = parsedCats.cardCategories.size,
-                noteCount = parsedNotes.size
+                noteCount = parsedEnvelope.notes.size,
+                noteAttachmentCount = maxOf(packagedNoteMediaCount, parsedEnvelope.attachments.size)
             )
         } finally {
             tempDir.deleteRecursively()
@@ -1531,32 +1676,94 @@ class ApkgPackageManager(
 
     internal fun buildNotesMetaJson(
         notes: List<DeckNoteEntity>,
-        deckPathById: Map<String, String>
+        deckPathById: Map<String, String>,
+        attachments: List<ApkgNoteAttachmentMeta> = emptyList()
     ): String? {
         val records = notes.mapNotNull { note ->
             val path = deckPathById[note.deckId] ?: return@mapNotNull null
+            val portableNote = sanitizeNoteEntityForPortableExport(note)
             ImportedApkgDeckNote(
-                id = note.id,
+                id = portableNote.id,
                 deckPath = path,
-                title = note.title,
-                contentJson = note.contentJson,
-                contentHash = note.contentHash.ifBlank {
-                    NoteRichCodec.computeContentHash(note.title, NoteRichCodec.decode(note.contentJson))
+                title = portableNote.title,
+                contentJson = portableNote.contentJson,
+                contentHash = portableNote.contentHash.ifBlank {
+                    NoteRichCodec.computeContentHash(portableNote.title, NoteRichCodec.decode(portableNote.contentJson))
                 },
-                sortOrder = note.sortOrder,
-                createdAt = note.createdAt,
-                updatedAt = note.updatedAt
+                sortOrder = portableNote.sortOrder,
+                createdAt = portableNote.createdAt,
+                updatedAt = portableNote.updatedAt
             )
         }
         if (records.isEmpty()) return null
-        return json.encodeToString(records)
+        val envelope = ApkgNotesMetadataEnvelope(
+            formatVersion = ApkgNotesMetadataEnvelope.CURRENT_NOTES_META_VERSION,
+            notes = records,
+            attachments = attachments
+        )
+        return json.encodeToString(envelope)
+    }
+
+    internal fun parseNotesMetadataEnvelope(rawJson: String?): ApkgNotesMetadataEnvelope {
+        if (rawJson.isNullOrBlank()) return ApkgNotesMetadataEnvelope()
+        return runCatching {
+            val element = json.parseToJsonElement(rawJson)
+            when (element) {
+                is JsonObject -> json.decodeFromString<ApkgNotesMetadataEnvelope>(rawJson)
+                is JsonArray -> {
+                    // Backward compatibility with legacy v1 rush_notes_meta.json array format
+                    val legacyNotes = json.decodeFromString<List<ImportedApkgDeckNote>>(rawJson)
+                    ApkgNotesMetadataEnvelope(
+                        formatVersion = 1,
+                        notes = legacyNotes,
+                        attachments = emptyList()
+                    )
+                }
+                else -> ApkgNotesMetadataEnvelope()
+            }
+        }.getOrDefault(ApkgNotesMetadataEnvelope())
     }
 
     internal fun parseNotesMetaJson(rawJson: String?): List<ImportedApkgDeckNote> {
-        if (rawJson.isNullOrBlank()) return emptyList()
-        return runCatching {
-            json.decodeFromString<List<ImportedApkgDeckNote>>(rawJson)
-        }.getOrDefault(emptyList())
+        return parseNotesMetadataEnvelope(rawJson).notes
+    }
+
+    internal fun sanitizeNoteEntityForPortableExport(note: DeckNoteEntity): DeckNoteEntity {
+        val doc = NoteRichCodec.decode(note.contentJson)
+        val sanitizedDoc = remapImportedNoteDocument(doc, emptyMap())
+        val encoded = NoteRichCodec.encode(sanitizedDoc)
+        return note.copy(
+            contentJson = encoded,
+            contentHash = note.contentHash.ifBlank {
+                NoteRichCodec.computeContentHash(note.title, sanitizedDoc)
+            }
+        )
+    }
+
+    private fun remapImportedNoteDocument(
+        doc: NoteRichDocument,
+        remappedAttachments: Map<String, String>
+    ): NoteRichDocument {
+        val updatedBlocks = doc.blocks.map { block ->
+            val rawName = block.attachmentFileName?.trim()?.takeIf { it.isNotBlank() } ?: return@map block
+            val bareName = sanitizePortableAttachmentName(rawName) ?: return@map block.copy(attachmentFileName = null)
+            val resolvedName = remappedAttachments[bareName] ?: bareName
+            block.copy(attachmentFileName = resolvedName)
+        }
+        return doc.copy(blocks = updatedBlocks)
+    }
+
+    private fun sanitizePortableAttachmentName(raw: String): String? {
+        val normalized = raw.trim().replace('\\', '/')
+        if (normalized.isBlank()) return null
+        val bare = normalized.substringAfterLast('/').trim()
+        if (bare.isBlank() || bare == "." || bare == ".." || bare.contains("..")) return null
+        return bare
+    }
+
+    private fun sha256Hex(bytes: ByteArray): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+        return digest.joinToString("") { "%02x".format(it) }
     }
 }
 

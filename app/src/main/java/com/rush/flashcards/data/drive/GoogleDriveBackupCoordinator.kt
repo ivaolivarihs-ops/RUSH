@@ -510,10 +510,11 @@ class GoogleDriveBackupCoordinator(
                     }
                     repo.setSetting(KEY_LAST_SHA256, syncMeta.apkgSha256)
                     repo.setSetting(KEY_PENDING_CHANGES, "false")
+                    val notesPart = if (syncMeta.noteCount > 0) ", ${syncMeta.noteCount} note(s)" else ""
                     repo.logActivity(
                         type = ActivityType.BACKUP_SYNCED,
                         itemName = if (isAuto) ROLLING_SYNC_FILENAME else "Dated APKG Backup",
-                        details = "${syncMeta.deckCount} deck(s), ${syncMeta.cardCount} card(s), ${syncMeta.historyCount} review(s)"
+                        details = "${syncMeta.deckCount} deck(s), ${syncMeta.cardCount} card(s), ${syncMeta.historyCount} review(s)$notesPart"
                     )
                     _status.update { cur ->
                         val backupTime = if (!isAuto) now else cur.lastSuccessfulBackupAt
@@ -593,7 +594,7 @@ class GoogleDriveBackupCoordinator(
                             rushMetadata = meta,
                             replaceExisting = true
                         )
-                        null to Triple(backupDecks, backupCards, restoredSummary.historyEntriesRestored)
+                        null to listOf(backupDecks, backupCards, restoredSummary.historyEntriesRestored, restoredSummary.notesRestored)
                     } else {
                         RestoreConflictInfo(
                             driveFile = file,
@@ -608,7 +609,7 @@ class GoogleDriveBackupCoordinator(
                             backupReviewCount = backupReviews,
                             backupTimestampMs = backupTimestampMs,
                             isBackupOlderThanLocal = isOlder
-                        ) to Triple(backupDecks, backupCards, backupReviews)
+                        ) to listOf(backupDecks, backupCards, backupReviews, meta?.noteCount ?: validated.inspection.noteCount)
                     }
                 }
 
@@ -627,7 +628,8 @@ class GoogleDriveBackupCoordinator(
                         localMeta?.delete()
                         lastDownloadedRestoreFile = null
                         lastDownloadedMetaFile = null
-                        _events.value = "Restored ${counts.first} deck(s), ${counts.second} card(s), and ${counts.third} review(s)"
+                        val restoredNotesPart = if (counts.getOrElse(3) { 0 } > 0) ", ${counts[3]} note(s)" else ""
+                        _events.value = "Restored ${counts[0]} deck(s), ${counts[1]} card(s), ${counts[2]} review(s)$restoredNotesPart"
                         _status.update { cur ->
                             cur.copy(
                                 isRestoring = false,
@@ -682,7 +684,8 @@ class GoogleDriveBackupCoordinator(
                         rushMetadata = conflict.validatedSyncMeta,
                         replaceExisting = replaceExisting
                     )
-                    "Restored ${summary.decksAdded} deck(s), ${summary.cardsAdded} card(s), ${summary.historyEntriesRestored} review(s)"
+                    val notesSuffix = if (summary.notesRestored > 0) ", ${summary.notesRestored} note(s)" else ""
+                    "Restored ${summary.decksAdded} deck(s), ${summary.cardsAdded} card(s), ${summary.historyEntriesRestored} review(s)$notesSuffix"
                 }.onSuccess { msg ->
                     lastDownloadedRestoreFile?.delete()
                     lastDownloadedMetaFile?.delete()
@@ -812,6 +815,7 @@ class GoogleDriveBackupCoordinator(
                 var totalDecks = 0
                 var totalCards = 0
                 var totalReviews = 0
+                var totalNotes = 0
                 var filesImported = 0
                 val failedFiles = mutableListOf<String>()
 
@@ -839,6 +843,7 @@ class GoogleDriveBackupCoordinator(
                             totalDecks += summary.decksAdded
                             totalCards += summary.cardsAdded
                             totalReviews += summary.reviewsImported
+                            totalNotes += summary.notesImported
                             filesImported++
                         } catch (e: Exception) {
                             failedFiles.add("${file.name}: ${e.localizedMessage ?: "failed"}")
@@ -881,10 +886,11 @@ class GoogleDriveBackupCoordinator(
                     )
                 }
 
+                val notesSummary = if (totalNotes > 0) ", $totalNotes note(s)" else ""
                 _events.value = if (hasErrors) {
-                    "Imported $filesImported/${files.size} APKG(s) ($totalDecks decks, $totalCards cards). Failed: ${failedFiles.first()}"
+                    "Imported $filesImported/${files.size} APKG(s) ($totalDecks decks, $totalCards cards$notesSummary). Failed: ${failedFiles.first()}"
                 } else {
-                    "Mass import complete: $totalDecks deck(s), $totalCards card(s), $totalReviews review(s) from $filesImported APKG file(s)"
+                    "Mass import complete: $totalDecks deck(s), $totalCards card(s), $totalReviews review(s)$notesSummary from $filesImported APKG file(s)"
                 }
 
                 if (filesImported > 0 && _status.value.autoSyncEnabled && _status.value.isConnected && _status.value.isOnline) {

@@ -146,6 +146,105 @@ class NoteAttachmentStorage(private val context: Context) {
         }
     }
 
+    fun findExistingFileBySha256(sha256: String, preferredExtension: String? = null): File? {
+        val normalizedSha = sha256.trim().lowercase()
+        if (normalizedSha.length < 16) return null
+        val shortHash = normalizedSha.take(32)
+        val ext = preferredExtension?.trim()?.lowercase()?.filter { it.isLetterOrDigit() }.orEmpty()
+        if (ext.isNotBlank()) {
+            val fastCandidates = listOf(
+                getFile("doc_$shortHash.$ext"),
+                getFile("img_$shortHash.$ext")
+            )
+            for (candidate in fastCandidates) {
+                if (candidate.exists() && candidate.length() > 0L) {
+                    val actual = runCatching { sha256Hex(candidate.readBytes()) }.getOrNull()
+                    if (actual.equals(normalizedSha, ignoreCase = true)) {
+                        return candidate
+                    }
+                }
+            }
+        }
+        val matchingByName = attachmentDir.listFiles()?.firstOrNull { file ->
+            file.isFile && file.length() > 0L && file.name.contains(shortHash, ignoreCase = true)
+        }
+        if (matchingByName != null) {
+            val actual = runCatching { sha256Hex(matchingByName.readBytes()) }.getOrNull()
+            if (actual.equals(normalizedSha, ignoreCase = true)) {
+                return matchingByName
+            }
+        }
+        return null
+    }
+
+    /**
+     * Validates attachment integrity against [expectedSha256] (if provided) and deduplicates against
+     * existing content-addressed files on disk so repeated APKG imports or Drive syncs never create
+     * duplicate attachment copies. Returns `null` if bytes are empty or fail checksum validation.
+     */
+    fun saveValidatedAttachmentBytes(
+        bytes: ByteArray,
+        preferredFileName: String,
+        displayName: String,
+        mimeType: String,
+        expectedSha256: String? = null
+    ): StoredNoteAttachment? {
+        if (bytes.isEmpty()) return null
+        val actualSha = sha256Hex(bytes)
+        if (!expectedSha256.isNullOrBlank() && !actualSha.equals(expectedSha256.trim(), ignoreCase = true)) {
+            return null
+        }
+
+        val safePreferred = File(preferredFileName).name
+        val resolvedMime = mimeType.ifBlank { inferMimeTypeFromName(displayName.ifBlank { safePreferred }) }
+        val ext = safePreferred.substringAfterLast('.', inferExtension(displayName, resolvedMime))
+            .lowercase()
+            .filter { it.isLetterOrDigit() }
+            .ifBlank { inferExtension(displayName, resolvedMime) }
+
+        val existing = findExistingFileBySha256(actualSha, ext)
+        val resolvedName = if (existing != null) {
+            existing.name
+        } else {
+            val prefix = if (resolvedMime.startsWith("image/", ignoreCase = true)) "img" else "doc"
+            val candidateName = if (safePreferred.isNotBlank() && !safePreferred.contains("/")) {
+                safePreferred
+            } else {
+                "${prefix}_${actualSha.take(32)}.$ext"
+            }
+            val candidateFile = getFile(candidateName)
+            if (candidateFile.exists() && candidateFile.length() > 0L) {
+                val existingHash = runCatching { sha256Hex(candidateFile.readBytes()) }.getOrNull()
+                if (existingHash.equals(actualSha, ignoreCase = true)) {
+                    candidateName
+                } else {
+                    "${prefix}_${actualSha.take(32)}.$ext"
+                }
+            } else {
+                candidateName
+            }
+        }
+
+        val destFile = getFile(resolvedName)
+        if (!destFile.exists() || destFile.length() == 0L) {
+            destFile.writeBytes(bytes)
+        }
+        val (w, h) = if (resolvedMime.startsWith("image/", ignoreCase = true)) {
+            getImageDimensions(resolvedName)
+        } else {
+            0 to 0
+        }
+        return StoredNoteAttachment(
+            fileName = resolvedName,
+            displayName = displayName.ifBlank { resolvedName },
+            mimeType = resolvedMime,
+            sizeBytes = bytes.size.toLong(),
+            sha256 = actualSha,
+            imageWidth = w,
+            imageHeight = h
+        )
+    }
+
     fun saveRawBytes(
         bytes: ByteArray,
         preferredFileName: String,
@@ -234,6 +333,10 @@ class NoteAttachmentStorage(private val context: Context) {
                 "pdf" -> "application/pdf"
                 "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
                 "doc" -> "application/msword"
+                "txt" -> "text/plain"
+                "md", "markdown" -> "text/markdown"
+                "csv" -> "text/csv"
+                "rtf" -> "application/rtf"
                 "webp" -> "image/webp"
                 "png" -> "image/png"
                 "jpg", "jpeg" -> "image/jpeg"
@@ -247,7 +350,11 @@ class NoteAttachmentStorage(private val context: Context) {
             return when (mimeType.lowercase()) {
                 "application/pdf" -> "pdf"
                 "application/vnd.openxmlformats-officedocument.wordprocessingml.document" -> "docx"
-                "application/msword" -> "doc"
+                "application/msword", "application/vnd.ms-word" -> "doc"
+                "text/plain" -> "txt"
+                "text/markdown", "text/x-markdown" -> "md"
+                "text/csv", "text/comma-separated-values" -> "csv"
+                "application/rtf", "text/rtf" -> "rtf"
                 "image/webp" -> "webp"
                 "image/png" -> "png"
                 "image/jpeg" -> "jpg"

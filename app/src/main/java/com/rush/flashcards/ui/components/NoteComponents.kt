@@ -10,17 +10,26 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.horizontalDrag
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.DisableSelection
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.FormatAlignLeft
 import androidx.compose.material.icons.automirrored.rounded.FormatAlignRight
@@ -39,7 +48,9 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -47,17 +58,22 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.zIndex
+import com.rush.flashcards.data.importer.InAppDocumentPreviewContent
+import com.rush.flashcards.data.importer.NoteDocumentParser
 import com.rush.flashcards.data.local.entity.NoteBlock
 import com.rush.flashcards.data.local.entity.NoteBlockType
 import com.rush.flashcards.data.local.entity.NoteTextAlign
 import com.rush.flashcards.domain.NoteOutlineItem
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -160,6 +176,7 @@ fun RichNoteFormattingToolbar(
     onPickImage: () -> Unit,
     onImportDocument: () -> Unit,
     onPasteFromClipboard: () -> Unit,
+    onSelectAllDocument: (() -> Unit)? = null,
     canMoveActiveUp: Boolean = false,
     canMoveActiveDown: Boolean = false,
     canRemoveActive: Boolean = false,
@@ -244,6 +261,11 @@ fun RichNoteFormattingToolbar(
 
             VerticalDivider(modifier = Modifier.height(20.dp).padding(horizontal = 4.dp))
 
+            if (onSelectAllDocument != null) {
+                IconButton(onClick = onSelectAllDocument, modifier = Modifier.size(34.dp)) {
+                    Icon(Icons.Rounded.SelectAll, contentDescription = "Select all document", modifier = Modifier.size(18.dp))
+                }
+            }
             IconButton(onClick = onPasteFromClipboard, modifier = Modifier.size(34.dp)) {
                 Icon(Icons.Rounded.ContentPaste, contentDescription = "Paste", modifier = Modifier.size(18.dp))
             }
@@ -254,7 +276,7 @@ fun RichNoteFormattingToolbar(
                 Icon(Icons.Rounded.Image, contentDescription = "Insert image", modifier = Modifier.size(18.dp))
             }
             IconButton(onClick = onImportDocument, modifier = Modifier.size(34.dp)) {
-                Icon(Icons.Rounded.AttachFile, contentDescription = "Attach PDF or Word", modifier = Modifier.size(18.dp))
+                Icon(Icons.Rounded.AttachFile, contentDescription = "Attach PDF or document", modifier = Modifier.size(18.dp))
             }
 
             if (onMoveActiveUp != null || onMoveActiveDown != null || onRemoveActive != null) {
@@ -351,8 +373,9 @@ private const val MAX_TABLE_COL_WIDTH_DP = 360f
 
 /**
  * Docs-like inline table component embedded directly within the document flow (no outer card box).
- * Supports borderless inline cell editing, draggable column borders for live width adjustment,
- * structured table copy/paste preserving formatting, and a contextual action bar shown only when active.
+ * Supports borderless inline cell editing, visible mobile-friendly touch resize handles along column
+ * boundaries with scroll-isolated dragging, structured table copy/paste preserving formatting,
+ * and full-document Select All highlighting.
  */
 @Composable
 fun NoteTableBlockCard(
@@ -361,6 +384,7 @@ fun NoteTableBlockCard(
     onRemoveBlock: () -> Unit,
     isPreviewMode: Boolean = false,
     isActive: Boolean = false,
+    isDocumentSelected: Boolean = false,
     onSelectBlock: () -> Unit = {},
     onColumnWidthsChange: (List<Float>) -> Unit = {},
     onCopyTable: ((rows: List<List<String>>, columnWidthsDp: List<Float>) -> Unit)? = null,
@@ -392,8 +416,10 @@ fun NoteTableBlockCard(
     val currentWidths by rememberUpdatedState(liveWidths)
     val latestOnColumnWidthsChange by rememberUpdatedState(onColumnWidthsChange)
     var draggingColIndex by remember(block.id) { mutableIntStateOf(-1) }
+    var tableGridHeightPx by remember(block.id) { mutableIntStateOf(0) }
     var showCopiedBadge by remember(block.id) { mutableStateOf(false) }
     var showPreviewCopyBar by remember(block.id) { mutableStateOf(false) }
+    val tableScrollState = rememberScrollState()
 
     LaunchedEffect(showCopiedBadge) {
         if (showCopiedBadge) {
@@ -403,16 +429,37 @@ fun NoteTableBlockCard(
     }
 
     val density = LocalDensity.current
-    val gridBorderColor = if (isActive && !isPreviewMode) {
-        MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
+    val gridBorderColor = when {
+        isDocumentSelected -> MaterialTheme.colorScheme.primary
+        isActive && !isPreviewMode -> MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+        else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f)
+    }
+    val selectionFillColor = if (isDocumentSelected) {
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
     } else {
-        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f)
+        Color.Transparent
+    }
+
+    val columnBoundaryOffsetsDp = remember(liveWidths) {
+        val result = ArrayList<Float>(liveWidths.size)
+        var acc = 0f
+        liveWidths.forEachIndexed { idx, w ->
+            if (idx > 0) acc += 1f // 1.dp visual divider between columns
+            acc += w
+            result.add(acc)
+        }
+        result
+    }
+    val totalTableWidthDp = remember(columnBoundaryOffsetsDp) {
+        (columnBoundaryOffsetsDp.lastOrNull() ?: DEFAULT_TABLE_COL_WIDTH_DP) + 2f
     }
 
     Column(
         verticalArrangement = Arrangement.spacedBy(6.dp),
         modifier = modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(6.dp))
+            .background(selectionFillColor)
             .padding(vertical = 6.dp)
             .clickable(enabled = !isActive || isPreviewMode) {
                 if (isPreviewMode) {
@@ -424,232 +471,266 @@ fun NoteTableBlockCard(
     ) {
         // Minimal contextual action bar shown only when active in Edit mode, or toggled in Preview to copy
         if (!isPreviewMode && isActive) {
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
-                border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    modifier = Modifier
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 6.dp, vertical = 2.dp)
+            DisableSelection {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                    border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
                 ) {
-                    TextButton(
-                        onClick = { onRowsChange(rows + listOf(List(colCount) { "" })) },
-                        contentPadding = PaddingValues(horizontal = 7.dp, vertical = 2.dp)
-                    ) { Text("+Row", style = MaterialTheme.typography.labelSmall) }
-                    if (rows.size > 1) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
                         TextButton(
-                            onClick = { onRowsChange(rows.dropLast(1)) },
+                            onClick = { onRowsChange(rows + listOf(List(colCount) { "" })) },
                             contentPadding = PaddingValues(horizontal = 7.dp, vertical = 2.dp)
-                        ) { Text("-Row", style = MaterialTheme.typography.labelSmall) }
-                    }
-                    TextButton(
-                        onClick = {
-                            onRowsChange(rows.map { r -> r + "" })
-                            onColumnWidthsChange(liveWidths + DEFAULT_TABLE_COL_WIDTH_DP)
-                        },
-                        contentPadding = PaddingValues(horizontal = 7.dp, vertical = 2.dp)
-                    ) { Text("+Col", style = MaterialTheme.typography.labelSmall) }
-                    if (colCount > 1) {
+                        ) { Text("+Row", style = MaterialTheme.typography.labelSmall) }
+                        if (rows.size > 1) {
+                            TextButton(
+                                onClick = { onRowsChange(rows.dropLast(1)) },
+                                contentPadding = PaddingValues(horizontal = 7.dp, vertical = 2.dp)
+                            ) { Text("-Row", style = MaterialTheme.typography.labelSmall) }
+                        }
                         TextButton(
                             onClick = {
-                                onRowsChange(rows.map { r -> if (r.size > 1) r.dropLast(1) else r })
-                                onColumnWidthsChange(liveWidths.dropLast(1))
+                                onRowsChange(rows.map { r -> r + "" })
+                                onColumnWidthsChange(liveWidths + DEFAULT_TABLE_COL_WIDTH_DP)
                             },
                             contentPadding = PaddingValues(horizontal = 7.dp, vertical = 2.dp)
-                        ) { Text("-Col", style = MaterialTheme.typography.labelSmall) }
-                    }
-                    if (onCopyTable != null) {
+                        ) { Text("+Col", style = MaterialTheme.typography.labelSmall) }
+                        if (colCount > 1) {
+                            TextButton(
+                                onClick = {
+                                    onRowsChange(rows.map { r -> if (r.size > 1) r.dropLast(1) else r })
+                                    onColumnWidthsChange(liveWidths.dropLast(1))
+                                },
+                                contentPadding = PaddingValues(horizontal = 7.dp, vertical = 2.dp)
+                            ) { Text("-Col", style = MaterialTheme.typography.labelSmall) }
+                        }
+                        if (onCopyTable != null) {
+                            VerticalDivider(modifier = Modifier.height(16.dp).padding(horizontal = 3.dp))
+                            TextButton(
+                                onClick = {
+                                    onCopyTable(rows, liveWidths)
+                                    showCopiedBadge = true
+                                },
+                                contentPadding = PaddingValues(horizontal = 7.dp, vertical = 2.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (showCopiedBadge) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                                    contentDescription = "Copy table",
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text(if (showCopiedBadge) "Copied" else "Copy", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
                         VerticalDivider(modifier = Modifier.height(16.dp).padding(horizontal = 3.dp))
-                        TextButton(
-                            onClick = {
-                                onCopyTable(rows, liveWidths)
-                                showCopiedBadge = true
-                            },
-                            contentPadding = PaddingValues(horizontal = 7.dp, vertical = 2.dp)
-                        ) {
+                        if (onMoveUp != null) {
+                            IconButton(onClick = onMoveUp, enabled = canMoveUp, modifier = Modifier.size(26.dp)) {
+                                Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = "Move up", modifier = Modifier.size(15.dp))
+                            }
+                        }
+                        if (onMoveDown != null) {
+                            IconButton(onClick = onMoveDown, enabled = canMoveDown, modifier = Modifier.size(26.dp)) {
+                                Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Move down", modifier = Modifier.size(15.dp))
+                            }
+                        }
+                        IconButton(onClick = onRemoveBlock, modifier = Modifier.size(26.dp)) {
                             Icon(
-                                imageVector = if (showCopiedBadge) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
-                                contentDescription = "Copy table",
-                                modifier = Modifier.size(14.dp)
+                                Icons.Rounded.DeleteOutline,
+                                contentDescription = "Remove table",
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(15.dp)
                             )
-                            Spacer(Modifier.width(4.dp))
-                            Text(if (showCopiedBadge) "Copied" else "Copy", style = MaterialTheme.typography.labelSmall)
                         }
-                    }
-                    VerticalDivider(modifier = Modifier.height(16.dp).padding(horizontal = 3.dp))
-                    if (onMoveUp != null) {
-                        IconButton(onClick = onMoveUp, enabled = canMoveUp, modifier = Modifier.size(26.dp)) {
-                            Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = "Move up", modifier = Modifier.size(15.dp))
-                        }
-                    }
-                    if (onMoveDown != null) {
-                        IconButton(onClick = onMoveDown, enabled = canMoveDown, modifier = Modifier.size(26.dp)) {
-                            Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Move down", modifier = Modifier.size(15.dp))
-                        }
-                    }
-                    IconButton(onClick = onRemoveBlock, modifier = Modifier.size(26.dp)) {
-                        Icon(
-                            Icons.Rounded.DeleteOutline,
-                            contentDescription = "Remove table",
-                            tint = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.size(15.dp)
-                        )
                     }
                 }
             }
         } else if (isPreviewMode && showPreviewCopyBar && onCopyTable != null) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.End,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable {
-                            onCopyTable(rows, liveWidths)
-                            showCopiedBadge = true
-                        }
+            DisableSelection {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.End,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable {
+                                onCopyTable(rows, liveWidths)
+                                showCopiedBadge = true
+                            }
                     ) {
-                        Icon(
-                            imageVector = if (showCopiedBadge) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
-                            contentDescription = "Copy table",
-                            modifier = Modifier.size(14.dp),
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                        Text(
-                            text = if (showCopiedBadge) "Table copied" else "Copy table",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (showCopiedBadge) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                                contentDescription = "Copy table",
+                                modifier = Modifier.size(14.dp),
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = if (showCopiedBadge) "Table copied" else "Copy table",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
                     }
                 }
             }
         }
 
-        // Seamless Docs-like inline table grid with draggable column borders
+        // Seamless Docs-like inline table grid with scroll-isolated, touch-friendly column resize handles
+        val handleStripHeightDp = if (!isPreviewMode) 28.dp else 0.dp
+        val gridHeightDp = with(density) { tableGridHeightPx.toDp() }
+
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
+                .horizontalScroll(tableScrollState, enabled = draggingColIndex == -1)
         ) {
-            Column(
+            Box(
                 modifier = Modifier
-                    .border(1.dp, gridBorderColor, RoundedCornerShape(4.dp))
-                    .clip(RoundedCornerShape(4.dp))
+                    .width((totalTableWidthDp + if (!isPreviewMode) 24f else 0f).dp)
             ) {
-                rows.forEachIndexed { rIdx, row ->
-                    val normalizedRow = if (row.size < colCount) row + List(colCount - row.size) { "" } else row
-                    if (rIdx > 0) {
-                        HorizontalDivider(
-                            thickness = 0.75.dp,
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f)
-                        )
-                    }
-                    Row(
+                Column(modifier = Modifier.padding(top = handleStripHeightDp)) {
+                    Column(
                         modifier = Modifier
-                            .height(IntrinsicSize.Min)
-                            .background(
-                                if (rIdx == 0) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f)
-                                else Color.Transparent
+                            .onSizeChanged { tableGridHeightPx = it.height }
+                            .border(
+                                width = if (isDocumentSelected) 1.5.dp else 1.dp,
+                                color = gridBorderColor,
+                                shape = RoundedCornerShape(4.dp)
                             )
+                            .clip(RoundedCornerShape(4.dp))
                     ) {
-                        normalizedRow.forEachIndexed { cIdx, cellValue ->
-                            val colWidthDp = (liveWidths.getOrNull(cIdx) ?: DEFAULT_TABLE_COL_WIDTH_DP).dp
-                            val isHeaderRow = rIdx == 0
-                            val cellTextStyle = MaterialTheme.typography.bodySmall.copy(
-                                fontWeight = if (isHeaderRow) FontWeight.SemiBold else FontWeight.Normal,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-
-                            Box(
-                                contentAlignment = Alignment.TopStart,
+                        rows.forEachIndexed { rIdx, row ->
+                            val normalizedRow = if (row.size < colCount) row + List(colCount - row.size) { "" } else row
+                            if (rIdx > 0) {
+                                HorizontalDivider(
+                                    thickness = 0.75.dp,
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f)
+                                )
+                            }
+                            Row(
                                 modifier = Modifier
-                                    .width(colWidthDp)
-                                    .fillMaxHeight()
-                                    .padding(horizontal = 9.dp, vertical = 7.dp)
+                                    .height(IntrinsicSize.Min)
+                                    .background(
+                                        if (rIdx == 0) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f)
+                                        else Color.Transparent
+                                    )
                             ) {
-                                if (isPreviewMode) {
-                                    FormattedNoteText(
-                                        text = cellValue.ifBlank { " " },
-                                        style = cellTextStyle,
+                                normalizedRow.forEachIndexed { cIdx, cellValue ->
+                                    if (cIdx > 0) {
+                                        Box(
+                                            modifier = Modifier
+                                                .width(1.dp)
+                                                .fillMaxHeight()
+                                                .background(
+                                                    if (draggingColIndex == cIdx - 1) MaterialTheme.colorScheme.primary
+                                                    else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f)
+                                                )
+                                        )
+                                    }
+                                    val colWidthDp = (liveWidths.getOrNull(cIdx) ?: DEFAULT_TABLE_COL_WIDTH_DP).dp
+                                    val isHeaderRow = rIdx == 0
+                                    val cellTextStyle = MaterialTheme.typography.bodySmall.copy(
+                                        fontWeight = if (isHeaderRow) FontWeight.SemiBold else FontWeight.Normal,
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
-                                } else {
-                                    BasicTextField(
-                                        value = cellValue,
-                                        onValueChange = { updatedText ->
-                                            val updated = rows.mapIndexed { ri, r ->
-                                                val padded = if (r.size < colCount) r + List(colCount - r.size) { "" } else r
-                                                if (ri == rIdx) {
-                                                    padded.mapIndexed { ci, oldVal -> if (ci == cIdx) updatedText else oldVal }
-                                                } else {
-                                                    padded
-                                                }
-                                            }
-                                            onRowsChange(updated)
-                                        },
-                                        textStyle = cellTextStyle,
-                                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+
+                                    Box(
+                                        contentAlignment = Alignment.TopStart,
                                         modifier = Modifier
-                                            .fillMaxWidth()
-                                            .defaultMinSize(minHeight = 20.dp)
-                                            .onFocusChanged { focus ->
-                                                if (focus.isFocused) onSelectBlock()
-                                            },
-                                        decorationBox = { innerTextField ->
-                                            Box(modifier = Modifier.fillMaxWidth()) {
-                                                if (cellValue.isEmpty() && isHeaderRow) {
-                                                    Text(
-                                                        text = "Col ${cIdx + 1}",
-                                                        style = cellTextStyle,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
-                                                    )
+                                            .width(colWidthDp)
+                                            .fillMaxHeight()
+                                            .padding(horizontal = 9.dp, vertical = 7.dp)
+                                    ) {
+                                        if (isPreviewMode) {
+                                            FormattedNoteText(
+                                                text = cellValue.ifBlank { " " },
+                                                style = cellTextStyle,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                        } else {
+                                            BasicTextField(
+                                                value = cellValue,
+                                                onValueChange = { updatedText ->
+                                                    val updated = rows.mapIndexed { ri, r ->
+                                                        val padded = if (r.size < colCount) r + List(colCount - r.size) { "" } else r
+                                                        if (ri == rIdx) {
+                                                            padded.mapIndexed { ci, oldVal -> if (ci == cIdx) updatedText else oldVal }
+                                                        } else {
+                                                            padded
+                                                        }
+                                                    }
+                                                    onRowsChange(updated)
+                                                },
+                                                textStyle = cellTextStyle,
+                                                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .defaultMinSize(minHeight = 20.dp)
+                                                    .onFocusChanged { focus ->
+                                                        if (focus.isFocused) onSelectBlock()
+                                                    },
+                                                decorationBox = { innerTextField ->
+                                                    Box(modifier = Modifier.fillMaxWidth()) {
+                                                        if (cellValue.isEmpty() && isHeaderRow) {
+                                                            Text(
+                                                                text = "Col ${cIdx + 1}",
+                                                                style = cellTextStyle,
+                                                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                                                            )
+                                                        }
+                                                        innerTextField()
+                                                    }
                                                 }
-                                                innerTextField()
-                                            }
+                                            )
                                         }
-                                    )
+                                    }
                                 }
                             }
+                        }
+                    }
+                }
 
-                            // Column divider — draggable in Edit mode to resize column widths naturally
-                            val isLastColumn = cIdx == colCount - 1
-                            val isDraggingThisCol = draggingColIndex == cIdx
-                            if (!isPreviewMode) {
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier
-                                        .width(if (isLastColumn) 10.dp else 12.dp)
-                                        .fillMaxHeight()
-                                        .pointerInput(block.id, cIdx, colCount) {
-                                            detectHorizontalDragGestures(
-                                                onDragStart = {
-                                                    onSelectBlock()
-                                                    draggingColIndex = cIdx
-                                                },
-                                                onDragEnd = {
-                                                    draggingColIndex = -1
-                                                    latestOnColumnWidthsChange(currentWidths)
-                                                },
-                                                onDragCancel = {
-                                                    draggingColIndex = -1
-                                                    latestOnColumnWidthsChange(currentWidths)
-                                                },
-                                                onHorizontalDrag = { change, dragAmount ->
+                // Touch-friendly column resize handles (top pill grip + full-height column boundary hit zone)
+                if (!isPreviewMode) {
+                    val totalOverlayHeight = handleStripHeightDp + gridHeightDp
+                    columnBoundaryOffsetsDp.forEachIndexed { cIdx, boundaryXDp ->
+                        val isDraggingThisCol = draggingColIndex == cIdx
+                        val touchZoneWidthDp = 36f
+                        val startOffsetDp = (boundaryXDp + 1f - touchZoneWidthDp / 2f).coerceAtLeast(0f)
+
+                        Box(
+                            contentAlignment = Alignment.TopCenter,
+                            modifier = Modifier
+                                .offset(x = startOffsetDp.dp)
+                                .width(touchZoneWidthDp.dp)
+                                .height(totalOverlayHeight.coerceAtLeast(handleStripHeightDp))
+                                .zIndex(if (isDraggingThisCol) 4f else 2f)
+                                .pointerInput(block.id, cIdx, colCount) {
+                                    awaitEachGesture {
+                                        val down = awaitFirstDown(requireUnconsumed = false)
+                                        down.consume()
+                                        onSelectBlock()
+                                        draggingColIndex = cIdx
+                                        try {
+                                            horizontalDrag(down.id) { change ->
+                                                val deltaPx = change.positionChange().x
+                                                if (deltaPx != 0f) {
                                                     change.consume()
-                                                    val deltaDp = with(density) { dragAmount.toDp().value }
+                                                    val deltaDp = with(density) { deltaPx.toDp().value }
                                                     val updated = currentWidths.toMutableList()
                                                     if (cIdx in updated.indices) {
                                                         updated[cIdx] = (updated[cIdx] + deltaDp)
@@ -657,29 +738,94 @@ fun NoteTableBlockCard(
                                                         liveWidths = updated
                                                     }
                                                 }
-                                            )
+                                            }
+                                        } finally {
+                                            draggingColIndex = -1
+                                            latestOnColumnWidthsChange(currentWidths)
                                         }
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .width(if (isDraggingThisCol) 2.5.dp else 0.75.dp)
-                                            .fillMaxHeight()
-                                            .background(
-                                                when {
-                                                    isDraggingThisCol -> MaterialTheme.colorScheme.primary
-                                                    isLastColumn -> Color.Transparent
-                                                    else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.85f)
-                                                }
-                                            )
-                                    )
+                                    }
                                 }
-                            } else if (!isLastColumn) {
+                        ) {
+                            // Crisp full-height guide line while actively resizing this column
+                            if (isDraggingThisCol && gridHeightDp > 0.dp) {
                                 Box(
                                     modifier = Modifier
-                                        .width(0.75.dp)
-                                        .fillMaxHeight()
-                                        .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f))
+                                        .padding(top = handleStripHeightDp)
+                                        .width(2.5.dp)
+                                        .height(gridHeightDp)
+                                        .background(MaterialTheme.colorScheme.primary)
                                 )
+                            }
+
+                            // Clearly visible, compact Docs-style resize handle positioned directly over the column boundary
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(handleStripHeightDp)
+                            ) {
+                                if (isDraggingThisCol) {
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = MaterialTheme.colorScheme.primary,
+                                        shadowElevation = 2.dp
+                                    ) {
+                                        Text(
+                                            text = "${(liveWidths.getOrNull(cIdx) ?: DEFAULT_TABLE_COL_WIDTH_DP).roundToInt()}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onPrimary,
+                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                } else {
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = if (isActive) {
+                                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.88f)
+                                        } else {
+                                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f)
+                                        },
+                                        border = BorderStroke(
+                                            width = 0.75.dp,
+                                            color = if (isActive) {
+                                                MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+                                            } else {
+                                                MaterialTheme.colorScheme.outlineVariant
+                                            }
+                                        ),
+                                        modifier = Modifier
+                                            .width(16.dp)
+                                            .height(20.dp)
+                                    ) {
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterHorizontally),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.fillMaxSize()
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .width(1.5.dp)
+                                                    .height(10.dp)
+                                                    .clip(RoundedCornerShape(1.dp))
+                                                    .background(
+                                                        if (isActive) MaterialTheme.colorScheme.primary
+                                                        else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
+                                                    )
+                                            )
+                                            Box(
+                                                modifier = Modifier
+                                                    .width(1.5.dp)
+                                                    .height(10.dp)
+                                                    .clip(RoundedCornerShape(1.dp))
+                                                    .background(
+                                                        if (isActive) MaterialTheme.colorScheme.primary
+                                                        else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
+                                                    )
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -705,6 +851,7 @@ fun NoteImageBlockCard(
     onRemoveBlock: () -> Unit,
     isPreviewMode: Boolean = false,
     isSelected: Boolean = false,
+    isDocumentSelected: Boolean = false,
     onSelectBlock: () -> Unit = {},
     onWidthFractionChange: (Float) -> Unit = {},
     onAlignmentChange: (NoteTextAlign) -> Unit = {},
@@ -757,6 +904,11 @@ fun NoteImageBlockCard(
         verticalArrangement = Arrangement.spacedBy(6.dp),
         modifier = modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(
+                if (isDocumentSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                else Color.Transparent
+            )
             .padding(vertical = 8.dp)
     ) {
         // Floating minimal image toolbar shown only when selected in Edit mode
@@ -848,7 +1000,7 @@ fun NoteImageBlockCard(
                     modifier = Modifier
                         .width(targetWidth)
                         .then(
-                            if (!isPreviewMode && isSelected) {
+                            if ((!isPreviewMode && isSelected) || isDocumentSelected) {
                                 Modifier.border(
                                     width = 1.5.dp,
                                     color = MaterialTheme.colorScheme.primary,
@@ -1125,8 +1277,9 @@ private fun BoxScope.ImageEdgeResizeHandle(
 }
 
 /**
- * Lightweight inline document attachment strip embedded directly in the document flow
- * without heavy outer card wrappers, preserving inline lazy PDF rendering and external open.
+ * Lightweight inline document attachment strip embedded directly in the document flow.
+ * Opens PDFs and supported documents (DOCX, DOC, TXT, Markdown, CSV, RTF) directly inside RUSH
+ * without requiring an external app, while keeping external open available as a secondary option.
  */
 @Composable
 fun NoteDocumentAttachmentCard(
@@ -1135,6 +1288,7 @@ fun NoteDocumentAttachmentCard(
     onOpenExternally: () -> Unit,
     onRemoveBlock: () -> Unit,
     isPreviewMode: Boolean = false,
+    isDocumentSelected: Boolean = false,
     canMoveUp: Boolean = false,
     canMoveDown: Boolean = false,
     onMoveUp: (() -> Unit)? = null,
@@ -1142,21 +1296,44 @@ fun NoteDocumentAttachmentCard(
     modifier: Modifier = Modifier
 ) {
     val fileName = block.attachmentDisplayName?.takeIf { it.isNotBlank() } ?: block.attachmentFileName.orEmpty()
-    val isPdf = block.attachmentMimeType?.contains("pdf", ignoreCase = true) == true ||
+    val mimeType = block.attachmentMimeType.orEmpty()
+    val isPdf = mimeType.contains("pdf", ignoreCase = true) ||
         fileName.endsWith(".pdf", ignoreCase = true)
+    val fileExists = documentFile != null && documentFile.exists() && documentFile.length() > 0L
+
     var showInlinePdf by remember(block.id) { mutableStateOf(false) }
+    var showInAppViewer by remember(block.id) { mutableStateOf(false) }
 
     Column(
         verticalArrangement = Arrangement.spacedBy(8.dp),
         modifier = modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(
+                if (isDocumentSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                else Color.Transparent
+            )
             .padding(vertical = 6.dp)
     ) {
         Surface(
             shape = RoundedCornerShape(10.dp),
-            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-            border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
-            modifier = Modifier.fillMaxWidth()
+            color = if (isDocumentSelected) {
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+            } else {
+                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+            },
+            border = BorderStroke(
+                width = if (isDocumentSelected) 1.5.dp else 0.75.dp,
+                color = if (isDocumentSelected) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
+                }
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .clickable { showInAppViewer = true }
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -1168,7 +1345,7 @@ fun NoteDocumentAttachmentCard(
                 Icon(
                     imageVector = if (isPdf) Icons.Rounded.PictureAsPdf else Icons.Rounded.Description,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
+                    tint = if (fileExists) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
                     modifier = Modifier.size(22.dp)
                 )
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
@@ -1180,57 +1357,85 @@ fun NoteDocumentAttachmentCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    val sizeText = formatAttachmentSize(block.attachmentSizeBytes)
+                    val sizeText = if (fileExists) {
+                        formatAttachmentSize(block.attachmentSizeBytes.takeIf { it > 0L } ?: documentFile!!.length())
+                    } else {
+                        "Missing locally"
+                    }
                     val kindLabel = if (isPdf) "PDF" else fileName.substringAfterLast('.', "DOC").uppercase()
                     Text(
                         text = "$kindLabel • $sizeText",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = if (fileExists) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error
                     )
                 }
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                    if (isPdf && documentFile != null && documentFile.exists()) {
+                DisableSelection {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                         TextButton(
-                            onClick = { showInlinePdf = !showInlinePdf },
+                            onClick = { showInAppViewer = true },
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
                         ) {
-                            Text(if (showInlinePdf) "Hide" else "Preview", style = MaterialTheme.typography.labelMedium)
+                            Icon(Icons.Rounded.Visibility, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("View", style = MaterialTheme.typography.labelMedium)
                         }
-                    }
-                    IconButton(
-                        onClick = onOpenExternally,
-                        enabled = documentFile != null && documentFile.exists(),
-                        modifier = Modifier.size(30.dp)
-                    ) {
-                        Icon(Icons.Rounded.OpenInNew, contentDescription = "Open document", modifier = Modifier.size(17.dp))
-                    }
-                    if (!isPreviewMode) {
-                        if (onMoveUp != null) {
-                            IconButton(onClick = onMoveUp, enabled = canMoveUp, modifier = Modifier.size(26.dp)) {
-                                Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = "Move up", modifier = Modifier.size(16.dp))
+                        if (isPdf && fileExists) {
+                            TextButton(
+                                onClick = { showInlinePdf = !showInlinePdf },
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                            ) {
+                                Text(if (showInlinePdf) "Hide" else "Inline", style = MaterialTheme.typography.labelSmall)
                             }
                         }
-                        if (onMoveDown != null) {
-                            IconButton(onClick = onMoveDown, enabled = canMoveDown, modifier = Modifier.size(26.dp)) {
-                                Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Move down", modifier = Modifier.size(16.dp))
+                        if (!isPreviewMode) {
+                            if (onMoveUp != null) {
+                                IconButton(onClick = onMoveUp, enabled = canMoveUp, modifier = Modifier.size(26.dp)) {
+                                    Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = "Move up", modifier = Modifier.size(16.dp))
+                                }
                             }
-                        }
-                        IconButton(onClick = onRemoveBlock, modifier = Modifier.size(28.dp)) {
-                            Icon(
-                                Icons.Rounded.DeleteOutline,
-                                contentDescription = "Remove attachment",
-                                tint = MaterialTheme.colorScheme.error,
-                                modifier = Modifier.size(16.dp)
-                            )
+                            if (onMoveDown != null) {
+                                IconButton(onClick = onMoveDown, enabled = canMoveDown, modifier = Modifier.size(26.dp)) {
+                                    Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Move down", modifier = Modifier.size(16.dp))
+                                }
+                            }
+                            IconButton(onClick = onRemoveBlock, modifier = Modifier.size(28.dp)) {
+                                Icon(
+                                    Icons.Rounded.DeleteOutline,
+                                    contentDescription = "Remove attachment",
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
                         }
                     }
                 }
             }
         }
 
-        if (isPdf && showInlinePdf && documentFile != null && documentFile.exists()) {
+        if (isPdf && showInlinePdf && documentFile != null && fileExists) {
             LazyPdfDocumentViewer(
                 pdfFile = documentFile,
+                displayTitle = fileName,
+                onOpenFullViewer = { showInAppViewer = true },
+                onOpenExternally = onOpenExternally
+            )
+        }
+    }
+
+    if (showInAppViewer) {
+        if (isPdf) {
+            InAppPdfViewerDialog(
+                pdfFile = documentFile,
+                displayTitle = fileName.ifBlank { "PDF Document" },
+                onDismiss = { showInAppViewer = false },
+                onOpenExternally = onOpenExternally
+            )
+        } else {
+            InAppDocumentViewerDialog(
+                documentFile = documentFile,
+                displayTitle = fileName.ifBlank { "Document" },
+                mimeType = mimeType,
+                onDismiss = { showInAppViewer = false },
                 onOpenExternally = onOpenExternally
             )
         }
@@ -1238,16 +1443,17 @@ fun NoteDocumentAttachmentCard(
 }
 
 /**
- * Lazy page-by-page PDF renderer backed by Android's built-in PdfRenderer and a bounded LRU bitmap cache
- * so multi-page PDFs stay responsive offline without large memory spikes.
+ * Lazy inline page-by-page PDF preview backed by Android's built-in PdfRenderer and a bounded LRU bitmap cache.
  */
 @Composable
 fun LazyPdfDocumentViewer(
     pdfFile: File,
+    displayTitle: String = pdfFile.name,
+    onOpenFullViewer: (() -> Unit)? = null,
     onOpenExternally: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var showFullscreenPdf by remember { mutableStateOf(false) }
+    var showLocalFullViewer by remember { mutableStateOf(false) }
     val session = remember(pdfFile.absolutePath) {
         PdfRendererHolder.open(pdfFile)
     }
@@ -1264,7 +1470,7 @@ fun LazyPdfDocumentViewer(
             modifier = modifier.fillMaxWidth()
         ) {
             Text(
-                text = "Could not render PDF inline. Tap Open to view with your PDF reader.",
+                text = "Could not render this PDF inline. The file may be encrypted or damaged.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(12.dp)
@@ -1293,12 +1499,15 @@ fun LazyPdfDocumentViewer(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             TextButton(
-                onClick = { showFullscreenPdf = true },
+                onClick = {
+                    if (onOpenFullViewer != null) onOpenFullViewer()
+                    else showLocalFullViewer = true
+                },
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
             ) {
                 Icon(Icons.Rounded.Fullscreen, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
-                Text("Full Screen", style = MaterialTheme.typography.labelMedium)
+                Text("Open Reader", style = MaterialTheme.typography.labelMedium)
             }
         }
 
@@ -1306,56 +1515,538 @@ fun LazyPdfDocumentViewer(
             verticalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 240.dp, max = 430.dp)
+                .heightIn(min = 240.dp, max = 420.dp)
         ) {
             items(session.pageCount, key = { it }) { pageIndex ->
-                PdfRenderedPageCard(session = session, pageIndex = pageIndex)
+                PdfRenderedPageCard(session = session, pageIndex = pageIndex, zoomScale = 1f)
             }
         }
     }
 
-    if (showFullscreenPdf) {
-        Dialog(
-            onDismissRequest = { showFullscreenPdf = false },
-            properties = DialogProperties(usePlatformDefaultWidth = false)
+    if (showLocalFullViewer) {
+        InAppPdfViewerDialog(
+            pdfFile = pdfFile,
+            displayTitle = displayTitle,
+            onDismiss = { showLocalFullViewer = false },
+            onOpenExternally = onOpenExternally
+        )
+    }
+}
+
+/**
+ * Full in-app PDF reader inside RUSH with pinch/button zooming, double-tap zoom, pan when zoomed,
+ * smooth page scrolling, and Prev/Next/Jump-to-Page navigation — requiring zero external apps.
+ */
+@Composable
+fun InAppPdfViewerDialog(
+    pdfFile: File?,
+    displayTitle: String,
+    onDismiss: () -> Unit,
+    onOpenExternally: () -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    val session = remember(pdfFile?.absolutePath) {
+        pdfFile?.let { PdfRendererHolder.open(it) }
+    }
+    DisposableEffect(session) {
+        onDispose {
+            session?.close()
+        }
+    }
+
+    val listState = rememberLazyListState()
+    var zoomScale by remember(pdfFile?.absolutePath) { mutableFloatStateOf(1f) }
+    var panX by remember(pdfFile?.absolutePath) { mutableFloatStateOf(0f) }
+    var panY by remember(pdfFile?.absolutePath) { mutableFloatStateOf(0f) }
+    var showJumpDialog by remember { mutableStateOf(false) }
+
+    val currentPageIndex by remember(listState) {
+        derivedStateOf { listState.firstVisibleItemIndex }
+    }
+
+    fun updateZoom(next: Float) {
+        val clamped = next.coerceIn(1f, 4f)
+        zoomScale = clamped
+        if (clamped <= 1.02f) {
+            panX = 0f
+            panY = 0f
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            color = MaterialTheme.colorScheme.background,
+            modifier = Modifier.fillMaxSize()
         ) {
-            Surface(
-                color = MaterialTheme.colorScheme.background,
-                modifier = Modifier.fillMaxSize()
-            ) {
-                Column(modifier = Modifier.fillMaxSize()) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 8.dp)
-                    ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                // Header bar
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                ) {
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Close PDF viewer")
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "${pdfFile.name} (${session.pageCount} pages)",
+                            text = displayTitle,
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onBackground,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
+                            overflow = TextOverflow.Ellipsis
                         )
-                        Row {
-                            IconButton(onClick = onOpenExternally) {
-                                Icon(Icons.Rounded.OpenInNew, contentDescription = "Open externally")
-                            }
-                            IconButton(onClick = { showFullscreenPdf = false }) {
-                                Icon(Icons.Rounded.Close, contentDescription = "Close full screen PDF")
+                        Text(
+                            text = if (session != null && session.pageCount > 0) {
+                                "PDF Reader • Page ${(currentPageIndex + 1).coerceAtMost(session.pageCount)} of ${session.pageCount}"
+                            } else {
+                                "PDF Reader"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (pdfFile != null && pdfFile.exists()) {
+                        IconButton(onClick = onOpenExternally) {
+                            Icon(Icons.Rounded.OpenInNew, contentDescription = "Open in external app")
+                        }
+                    }
+                }
+
+                HorizontalDivider()
+
+                if (session == null || session.pageCount <= 0) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .padding(24.dp)
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.ErrorOutline,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(40.dp)
+                            )
+                            Text(
+                                text = if (pdfFile == null || !pdfFile.exists()) {
+                                    "PDF attachment is missing from local storage."
+                                } else {
+                                    "Unable to render this PDF inline. It may be password-protected or corrupted."
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center
+                            )
+                            if (pdfFile != null && pdfFile.exists()) {
+                                OutlinedButton(onClick = onOpenExternally) {
+                                    Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Try External App")
+                                }
                             }
                         }
                     }
-                    HorizontalDivider()
-                    LazyColumn(
-                        contentPadding = PaddingValues(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier.fillMaxSize()
+                } else {
+                    // Navigation + Zoom control strip
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        items(session.pageCount, key = { it }) { pageIndex ->
-                            PdfRenderedPageCard(session = session, pageIndex = pageIndex)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(
+                                    onClick = {
+                                        val prev = (currentPageIndex - 1).coerceAtLeast(0)
+                                        scope.launch { listState.animateScrollToItem(prev) }
+                                    },
+                                    enabled = currentPageIndex > 0,
+                                    modifier = Modifier.size(34.dp)
+                                ) {
+                                    Icon(Icons.Rounded.ChevronLeft, contentDescription = "Previous page")
+                                }
+                                TextButton(
+                                    onClick = { showJumpDialog = true },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                ) {
+                                    Text(
+                                        text = "${(currentPageIndex + 1).coerceAtMost(session.pageCount)} / ${session.pageCount}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        val next = (currentPageIndex + 1).coerceAtMost(session.pageCount - 1)
+                                        scope.launch { listState.animateScrollToItem(next) }
+                                    },
+                                    enabled = currentPageIndex < session.pageCount - 1,
+                                    modifier = Modifier.size(34.dp)
+                                ) {
+                                    Icon(Icons.Rounded.ChevronRight, contentDescription = "Next page")
+                                }
+                            }
+
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(
+                                    onClick = { updateZoom(zoomScale - 0.35f) },
+                                    enabled = zoomScale > 1.01f,
+                                    modifier = Modifier.size(34.dp)
+                                ) {
+                                    Icon(Icons.Rounded.ZoomOut, contentDescription = "Zoom out", modifier = Modifier.size(19.dp))
+                                }
+                                TextButton(
+                                    onClick = { updateZoom(1f) },
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                                ) {
+                                    Text(
+                                        text = "${(zoomScale * 100f).roundToInt()}%",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { updateZoom(zoomScale + 0.35f) },
+                                    enabled = zoomScale < 3.95f,
+                                    modifier = Modifier.size(34.dp)
+                                ) {
+                                    Icon(Icons.Rounded.ZoomIn, contentDescription = "Zoom in", modifier = Modifier.size(19.dp))
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+
+                    // Interactive zoomable + scrollable PDF page surface
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(0.dp))
+                            .pointerInput(Unit) {
+                                detectTapGestures(
+                                    onDoubleTap = {
+                                        if (zoomScale > 1.2f) updateZoom(1f) else updateZoom(2.1f)
+                                    }
+                                )
+                            }
+                            .pointerInput(Unit) {
+                                detectTransformGestures { _, pan, zoom, _ ->
+                                    val nextScale = (zoomScale * zoom).coerceIn(1f, 4f)
+                                    zoomScale = nextScale
+                                    if (nextScale > 1.02f) {
+                                        val maxPanX = size.width * (nextScale - 1f) * 0.55f
+                                        val maxPanY = size.height * (nextScale - 1f) * 0.55f
+                                        panX = (panX + pan.x).coerceIn(-maxPanX, maxPanX)
+                                        panY = (panY + pan.y).coerceIn(-maxPanY, maxPanY)
+                                    } else {
+                                        panX = 0f
+                                        panY = 0f
+                                    }
+                                }
+                            }
+                    ) {
+                        LazyColumn(
+                            state = listState,
+                            userScrollEnabled = zoomScale <= 1.02f,
+                            contentPadding = PaddingValues(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    scaleX = zoomScale
+                                    scaleY = zoomScale
+                                    translationX = panX
+                                    translationY = panY
+                                }
+                        ) {
+                            items(session.pageCount, key = { it }) { pageIndex ->
+                                PdfRenderedPageCard(
+                                    session = session,
+                                    pageIndex = pageIndex,
+                                    zoomScale = zoomScale
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showJumpDialog && session != null && session.pageCount > 1) {
+        var pageInput by remember(currentPageIndex) { mutableStateOf("${currentPageIndex + 1}") }
+        AlertDialog(
+            onDismissRequest = { showJumpDialog = false },
+            title = { Text("Jump to Page") },
+            text = {
+                OutlinedTextField(
+                    value = pageInput,
+                    onValueChange = { pageInput = it.filter { ch -> ch.isDigit() } },
+                    label = { Text("Page (1 - ${session.pageCount})") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val target = (pageInput.toIntOrNull() ?: 1).coerceIn(1, session.pageCount) - 1
+                        showJumpDialog = false
+                        updateZoom(1f)
+                        scope.launch { listState.scrollToItem(target) }
+                    }
+                ) { Text("Go") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showJumpDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+}
+
+/**
+ * Built-in in-app document reader for DOCX, DOC, Markdown, TXT, CSV, and RTF attachments.
+ * Supports smooth scrolling, zoom (text scale buttons + pinch), selectable text, formatted tables,
+ * and graceful error recovery for missing or corrupted files — with no external app required.
+ */
+@Composable
+fun InAppDocumentViewerDialog(
+    documentFile: File?,
+    displayTitle: String,
+    mimeType: String,
+    onDismiss: () -> Unit,
+    onOpenExternally: () -> Unit
+) {
+    val parsedState by produceState<InAppDocumentPreviewContent?>(
+        initialValue = null,
+        key1 = documentFile?.absolutePath,
+        key2 = displayTitle,
+        key3 = mimeType
+    ) {
+        value = withContext(Dispatchers.IO) {
+            NoteDocumentParser.parseDocumentForInAppViewing(
+                file = documentFile,
+                displayName = displayTitle,
+                mimeType = mimeType
+            )
+        }
+    }
+
+    var textScale by remember(documentFile?.absolutePath) { mutableFloatStateOf(1f) }
+    val scrollState = rememberScrollState()
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            color = MaterialTheme.colorScheme.background,
+            modifier = Modifier.fillMaxSize()
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                ) {
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Close document viewer")
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = displayTitle,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onBackground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        val subtitle = parsedState?.let { "${it.formatLabel} Viewer • ${it.blocks.size} section(s)" }
+                            ?: "Loading document..."
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    IconButton(
+                        onClick = { textScale = (textScale - 0.15f).coerceIn(0.75f, 2.25f) },
+                        enabled = textScale > 0.76f,
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Icon(Icons.Rounded.ZoomOut, contentDescription = "Decrease text size", modifier = Modifier.size(19.dp))
+                    }
+                    Text(
+                        text = "${(textScale * 100f).roundToInt()}%",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable { textScale = 1f }
+                            .padding(horizontal = 4.dp, vertical = 2.dp)
+                    )
+                    IconButton(
+                        onClick = { textScale = (textScale + 0.15f).coerceIn(0.75f, 2.25f) },
+                        enabled = textScale < 2.24f,
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Icon(Icons.Rounded.ZoomIn, contentDescription = "Increase text size", modifier = Modifier.size(19.dp))
+                    }
+                    if (documentFile != null && documentFile.exists()) {
+                        IconButton(onClick = onOpenExternally, modifier = Modifier.size(34.dp)) {
+                            Icon(Icons.Rounded.OpenInNew, contentDescription = "Open in external app", modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+
+                HorizontalDivider()
+
+                val content = parsedState
+                when {
+                    content == null -> {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.weight(1f).fillMaxWidth()
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 2.5.dp)
+                        }
+                    }
+                    content.errorMessage != null -> {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .padding(24.dp)
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    Icons.Rounded.ErrorOutline,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(40.dp)
+                                )
+                                Text(
+                                    text = content.errorMessage,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center
+                                )
+                                if (documentFile != null && documentFile.exists()) {
+                                    OutlinedButton(onClick = onOpenExternally) {
+                                        Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Try External App")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    else -> {
+                        SelectionContainer(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                        ) {
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .verticalScroll(scrollState)
+                                    .padding(horizontal = 16.dp, vertical = 14.dp)
+                            ) {
+                                var numberedOrdinal = 0
+                                content.blocks.forEach { block ->
+                                    if (block.type == NoteBlockType.NUMBERED_LIST) {
+                                        numberedOrdinal += 1
+                                    } else {
+                                        numberedOrdinal = 0
+                                    }
+                                    when (block.type) {
+                                        NoteBlockType.HEADING -> {
+                                            val baseStyle = when (block.headingLevel) {
+                                                1 -> MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold)
+                                                2 -> MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
+                                                else -> MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
+                                            }
+                                            FormattedNoteText(
+                                                text = block.text,
+                                                style = baseStyle.copy(fontSize = baseStyle.fontSize * textScale),
+                                                color = MaterialTheme.colorScheme.onBackground,
+                                                textAlign = block.align,
+                                                modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
+                                            )
+                                        }
+                                        NoteBlockType.PARAGRAPH -> {
+                                            val baseStyle = MaterialTheme.typography.bodyLarge
+                                            FormattedNoteText(
+                                                text = block.text,
+                                                style = baseStyle.copy(fontSize = baseStyle.fontSize * textScale),
+                                                color = MaterialTheme.colorScheme.onBackground,
+                                                textAlign = block.align,
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                        }
+                                        NoteBlockType.BULLET_LIST, NoteBlockType.NUMBERED_LIST -> {
+                                            val baseStyle = MaterialTheme.typography.bodyLarge
+                                            val scaled = baseStyle.copy(fontSize = baseStyle.fontSize * textScale)
+                                            Row(
+                                                verticalAlignment = Alignment.Top,
+                                                modifier = Modifier.fillMaxWidth().padding(start = 10.dp)
+                                            ) {
+                                                Text(
+                                                    text = if (block.type == NoteBlockType.BULLET_LIST) "• " else "$numberedOrdinal. ",
+                                                    style = scaled,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.primary
+                                                )
+                                                FormattedNoteText(
+                                                    text = block.text,
+                                                    style = scaled,
+                                                    color = MaterialTheme.colorScheme.onBackground,
+                                                    textAlign = block.align,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                            }
+                                        }
+                                        NoteBlockType.TABLE -> {
+                                            NoteTableBlockCard(
+                                                block = block,
+                                                onRowsChange = {},
+                                                onRemoveBlock = {},
+                                                isPreviewMode = true
+                                            )
+                                        }
+                                        else -> Unit
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -1367,13 +2058,21 @@ fun LazyPdfDocumentViewer(
 @Composable
 private fun PdfRenderedPageCard(
     session: PdfRendererHolder,
-    pageIndex: Int
+    pageIndex: Int,
+    zoomScale: Float = 1f
 ) {
     val density = LocalDensity.current
     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-        val targetWidthPx = remember(maxWidth, density) {
-            val rawPx = with(density) { maxWidth.toPx() }
-            rawPx.toInt().coerceIn(720, 1800)
+        val zoomBucket = remember(zoomScale) {
+            when {
+                zoomScale >= 2.2f -> 2.0f
+                zoomScale >= 1.4f -> 1.5f
+                else -> 1.0f
+            }
+        }
+        val targetWidthPx = remember(maxWidth, density, zoomBucket) {
+            val rawPx = with(density) { maxWidth.toPx() } * zoomBucket
+            rawPx.toInt().coerceIn(720, 2200)
         }
         val pageBitmap by produceState<Bitmap?>(initialValue = null, key1 = session, key2 = pageIndex, key3 = targetWidthPx) {
             value = session.renderPage(pageIndex, targetWidthPx)
@@ -1420,7 +2119,7 @@ private class PdfRendererHolder private constructor(
     private val renderer: PdfRenderer
 ) {
     private val mutex = Mutex()
-    private val pageCache = LruCache<Int, Bitmap>(6)
+    private val pageCache = LruCache<String, Bitmap>(6)
     @Volatile
     private var isClosed = false
 
@@ -1428,21 +2127,23 @@ private class PdfRendererHolder private constructor(
 
     suspend fun renderPage(pageIndex: Int, targetWidthPx: Int): Bitmap? = withContext(Dispatchers.IO) {
         if (isClosed) return@withContext null
-        pageCache.get(pageIndex)?.let { return@withContext it }
+        val clampedWidth = targetWidthPx.coerceIn(540, 2200)
+        val cacheKey = "${pageIndex}_$clampedWidth"
+        pageCache.get(cacheKey)?.let { return@withContext it }
         mutex.withLock {
             if (isClosed) return@withLock null
-            pageCache.get(pageIndex)?.let { return@withLock it }
+            pageCache.get(cacheKey)?.let { return@withLock it }
             runCatching {
                 val page = renderer.openPage(pageIndex)
                 try {
                     val safeWidth = page.width.coerceAtLeast(1)
                     val safeHeight = page.height.coerceAtLeast(1)
-                    val width = targetWidthPx.coerceIn(540, 1800)
-                    val height = ((safeHeight.toFloat() / safeWidth.toFloat()) * width).toInt().coerceIn(320, 2200)
+                    val width = clampedWidth
+                    val height = ((safeHeight.toFloat() / safeWidth.toFloat()) * width).toInt().coerceIn(320, 3000)
                     val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
                     bitmap.eraseColor(android.graphics.Color.WHITE)
                     page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                    pageCache.put(pageIndex, bitmap)
+                    pageCache.put(cacheKey, bitmap)
                     bitmap
                 } finally {
                     page.close()
@@ -1460,7 +2161,7 @@ private class PdfRendererHolder private constructor(
 
     companion object {
         fun open(file: File): PdfRendererHolder? {
-            if (!file.exists()) return null
+            if (!file.exists() || file.length() <= 0L) return null
             return runCatching {
                 val pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
                 val renderer = PdfRenderer(pfd)
