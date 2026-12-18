@@ -399,8 +399,8 @@ class DeckNotesAndApkgTest {
                     type = NoteBlockType.IMAGE,
                     attachmentFileName = "diagram.webp",
                     displayWidthFraction = Float.NaN,
-                    attachmentWidth = -10,
-                    attachmentHeight = -5
+                    imageWidth = -10,
+                    imageHeight = -5
                 ),
                 NoteBlock(
                     id = "same",
@@ -416,8 +416,8 @@ class DeckNotesAndApkgTest {
         assertEquals(2, roundTrip.blocks.map { it.id }.toSet().size)
         assertTrue(roundTrip.blocks[0].displayWidthFraction.isFinite())
         assertEquals(1.0f, roundTrip.blocks[0].displayWidthFraction, 0.001f)
-        assertEquals(0, roundTrip.blocks[0].attachmentWidth)
-        assertEquals(0, roundTrip.blocks[0].attachmentHeight)
+        assertEquals(0, roundTrip.blocks[0].imageWidth)
+        assertEquals(0, roundTrip.blocks[0].imageHeight)
         assertTrue(roundTrip.blocks[1].tableRows.isNotEmpty())
         assertTrue(roundTrip.blocks[1].tableColumnWidthsDp.all { it.isFinite() && it in 68f..360f })
     }
