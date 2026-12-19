@@ -61,6 +61,15 @@ class ApkgCategoryAndDuplicateTest {
         assertTrue(bundle.categories.any { it.name == "Clinical Rotations" && it.parentName == "Medicine" })
         assertFalse(bundle.categories.any { it.name == "Pharmacology" })
         assertNull(manager.buildCategoryMetaJson(listOf(blankDeck), emptyMap()))
+        assertNull(
+            manager.buildCategoryMetaJson(
+                decks = listOf(blankDeck),
+                cardsByDeck = emptyMap(),
+                categoryNamesByDeckId = emptyMap(),
+                cardsCategoryNamesByCardId = emptyMap(),
+                categoryDefinitions = listOf(parentCat, unrelatedCat)
+            )
+        )
         assertTrue(manager.parseCategoryMetaJson(null).isEmpty())
     }
 

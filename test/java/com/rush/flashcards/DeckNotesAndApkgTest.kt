@@ -24,6 +24,7 @@ class DeckNotesAndApkgTest {
     @Test
     fun `mcq back reveal includes distinct back answer details, rationale, and notes while deduplicating repeats`() {
         val mcq = McqMetadata(
+            question = "Most common cause of acute infective endocarditis in IVDU?",
             choices = listOf(
                 McqChoice("A", "Staphylococcus aureus"),
                 McqChoice("B", "Streptococcus pyogenes")
@@ -46,15 +47,34 @@ class DeckNotesAndApkgTest {
         val redundantBackCard = fullCard.copy(back = "A", notes = "")
         val minimalSections = buildMcqBackRevealSections(redundantBackCard, mcq, "A. Staphylococcus aureus")
         assertEquals(listOf("Rationale"), minimalSections.map { it.first })
+
+        val formattedBackWithRationale = "A. Staphylococcus aureus\n\n**Rationale:** Coagulase-positive cocci."
+        val inlineMcq = mcq.copy(correctAnswer = formattedBackWithRationale, rationale = "")
+        val inlineBackCard = fullCard.copy(back = formattedBackWithRationale, notes = "")
+        val inlineSections = buildMcqBackRevealSections(inlineBackCard, inlineMcq, "A. Staphylococcus aureus")
+        assertEquals(listOf("Answer Details"), inlineSections.map { it.first })
+        assertTrue(inlineSections.first().second.contains("**Rationale:**"))
     }
 
     @Test
-    fun `note rich codec round-trips blocks and computes stable canonical content hashes`() {
+    fun `note rich codec round-trips blocks, table column widths, image width fractions, and canonical content hashes`() {
         val docA = NoteRichDocument(
             blocks = listOf(
                 NoteBlock(id = "id_1", type = NoteBlockType.HEADING, text = "Renal Physiology", headingLevel = 1),
                 NoteBlock(id = "id_2", type = NoteBlockType.PARAGRAPH, text = "**GFR** equals Kf × net filtration pressure", align = NoteTextAlign.CENTER),
-                NoteBlock(id = "id_3", type = NoteBlockType.TABLE, tableRows = listOf(listOf("Segment", "Role"), listOf("PCT", "Reabsorption")))
+                NoteBlock(
+                    id = "id_3",
+                    type = NoteBlockType.TABLE,
+                    tableRows = listOf(listOf("Segment", "Role"), listOf("PCT", "Reabsorption")),
+                    tableColumnWidthsDp = listOf(110f, 220f)
+                ),
+                NoteBlock(
+                    id = "id_4",
+                    type = NoteBlockType.IMAGE,
+                    attachmentFileName = "nephron.webp",
+                    displayWidthFraction = 0.65f,
+                    align = NoteTextAlign.CENTER
+                )
             )
         )
         val docB = docA.copy(
@@ -62,9 +82,11 @@ class DeckNotesAndApkgTest {
         )
 
         val decoded = NoteRichCodec.decode(NoteRichCodec.encode(docA))
-        assertEquals(3, decoded.blocks.size)
+        assertEquals(4, decoded.blocks.size)
         assertEquals(NoteTextAlign.CENTER, decoded.blocks[1].align)
         assertEquals("Reabsorption", decoded.blocks[2].tableRows[1][1])
+        assertEquals(listOf(110f, 220f), decoded.blocks[2].tableColumnWidthsDp)
+        assertEquals(0.65f, decoded.blocks[3].displayWidthFraction, 0.001f)
 
         assertEquals(
             NoteRichCodec.computeContentHash("Lecture 1", docA),
@@ -158,5 +180,41 @@ class DeckNotesAndApkgTest {
         assertEquals("Medicine::Cardiology", parsed.first().deckPath)
         assertEquals("Cardio Pearls", parsed.first().title)
         assertNull(manager.buildNotesMetaJson(listOf(noteOtherDeck), mapOf("d1" to "Medicine::Cardiology")))
+    }
+
+    @Test
+    fun `docx numbering xml distinguishes numbered lists from bullet lists and preserves line breaks`() {
+        val numberingXml = """
+            <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+            <w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+              <w:abstractNum w:abstractNumId="10"><w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/></w:lvl></w:abstractNum>
+              <w:abstractNum w:abstractNumId="20"><w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/></w:lvl></w:abstractNum>
+              <w:num w:numId="1"><w:abstractNumId w:val="10"/></w:num>
+              <w:num w:numId="2"><w:abstractNumId w:val="20"/></w:num>
+            </w:numbering>
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+
+        val documentXml = """
+            <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+            <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+              <w:body>
+                <w:p>
+                  <w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr>
+                  <w:r><w:t>Bullet item</w:t></w:r>
+                </w:p>
+                <w:p>
+                  <w:pPr><w:numPr><w:numId w:val="2"/></w:numPr></w:pPr>
+                  <w:r><w:t>First numbered step</w:t><w:cr/><w:t>Line two</w:t></w:r>
+                </w:p>
+              </w:body>
+            </w:document>
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+
+        val numberedIds = NoteDocumentParser.parseNumberingXml(numberingXml)
+        val blocks = NoteDocumentParser.parseWordDocumentXml(documentXml, numberedNumIds = numberedIds)
+        assertEquals(2, blocks.size)
+        assertEquals(NoteBlockType.BULLET_LIST, blocks[0].type)
+        assertEquals(NoteBlockType.NUMBERED_LIST, blocks[1].type)
+        assertTrue(blocks[1].text.contains("\n"))
     }
 }
