@@ -52,7 +52,6 @@ import com.rush.flashcards.data.local.entity.NoteTextAlign
 import com.rush.flashcards.domain.NoteOutlineManager
 import com.rush.flashcards.ui.components.DeckNotesNavigationPane
 import com.rush.flashcards.ui.components.FormattedNoteText
-import com.rush.flashcards.ui.components.NoteDocumentAttachmentCard
 import com.rush.flashcards.ui.components.NoteImageBlockCard
 import com.rush.flashcards.ui.components.NoteTableBlockCard
 import com.rush.flashcards.ui.components.RichNoteFormattingToolbar
@@ -85,16 +84,12 @@ fun DeckNotesScreen(
     onRenameNote: (noteId: String, newTitle: String) -> Unit,
     onDeleteNote: (noteId: String) -> Unit,
     onAddImageFromUri: suspend (Uri) -> NoteBlock?,
-    onPasteBitmapImage: suspend (android.graphics.Bitmap) -> NoteBlock?,
-    onImportDocumentAsNewNote: (Uri, onImported: (DeckNoteEntity) -> Unit) -> Unit,
-    onExtractDocumentBlocksForUri: suspend (Uri) -> Pair<String, List<NoteBlock>>?,
-    onOpenDocumentExternally: (fileName: String, mimeType: String) -> Unit
+    onPasteBitmapImage: suspend (android.graphics.Bitmap) -> NoteBlock?
 ) {
     var selectedNoteId by remember { mutableStateOf<String?>(null) }
     var showCreateNoteDialog by remember { mutableStateOf(false) }
     var renamingNoteTarget by remember { mutableStateOf<DeckNoteEntity?>(null) }
     var deletingNoteTarget by remember { mutableStateOf<DeckNoteEntity?>(null) }
-    var isImportingDoc by remember { mutableStateOf(false) }
 
     val selectedNote = remember(notes, selectedNoteId) {
         notes.firstOrNull { it.id == selectedNoteId }
@@ -103,18 +98,6 @@ fun DeckNotesScreen(
     LaunchedEffect(notes, selectedNoteId) {
         if (selectedNoteId != null && selectedNote == null) {
             selectedNoteId = null
-        }
-    }
-
-    val listDocImportLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            isImportingDoc = true
-            onImportDocumentAsNewNote(uri) { created ->
-                isImportingDoc = false
-                selectedNoteId = created.id
-            }
         }
     }
 
@@ -129,9 +112,7 @@ fun DeckNotesScreen(
                 selectedNoteId = null
             },
             onAddImageFromUri = onAddImageFromUri,
-            onPasteBitmapImage = onPasteBitmapImage,
-            onExtractDocumentBlocksForUri = onExtractDocumentBlocksForUri,
-            onOpenDocumentExternally = onOpenDocumentExternally
+            onPasteBitmapImage = onPasteBitmapImage
         )
     } else {
         Column(
@@ -186,18 +167,6 @@ fun DeckNotesScreen(
                             Spacer(Modifier.width(6.dp))
                             Text("Add Note", maxLines = 1)
                         }
-                        OutlinedButton(
-                            onClick = {
-                                listDocImportLauncher.launch(NOTE_DOCUMENT_MIME_TYPES)
-                            },
-                            enabled = !isImportingDoc,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(if (isImportingDoc) "Uploading..." else "Upload PDF / DOC", maxLines = 1)
-                        }
                     }
                 }
             }
@@ -222,7 +191,7 @@ fun DeckNotesScreen(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "Create structured offline study notes with headings, lists, tables, pasted images, or import PDF and Word (.doc / .docx) files.",
+                            text = "Create offline study notes with headings, lists, tables, and images.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center
@@ -427,9 +396,7 @@ private fun NoteEditorView(
     onSaveNote: suspend (noteId: String, title: String, document: NoteRichDocument) -> DeckNoteEntity?,
     onDeleteNote: () -> Unit,
     onAddImageFromUri: suspend (Uri) -> NoteBlock?,
-    onPasteBitmapImage: suspend (android.graphics.Bitmap) -> NoteBlock?,
-    onExtractDocumentBlocksForUri: suspend (Uri) -> Pair<String, List<NoteBlock>>?,
-    onOpenDocumentExternally: (fileName: String, mimeType: String) -> Unit
+    onPasteBitmapImage: suspend (android.graphics.Bitmap) -> NoteBlock?
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -601,22 +568,6 @@ private fun NoteEditorView(
                 val block = onAddImageFromUri(uri)
                 if (block != null) {
                     insertBlocksAfterActive(listOf(block))
-                }
-            }
-        }
-    }
-
-    val docPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null && isEditing) {
-            scope.launch {
-                val extracted = onExtractDocumentBlocksForUri(uri)
-                if (extracted != null) {
-                    val (_, newBlocks) = extracted
-                    if (newBlocks.isNotEmpty()) {
-                        insertBlocksAfterActive(newBlocks)
-                    }
                 }
             }
         }
@@ -1041,7 +992,6 @@ private fun NoteEditorView(
                 },
                 onAddTable = { showTableSizeDialog = true },
                 onPickImage = { imagePicker.launch("image/*") },
-                onImportDocument = { docPicker.launch(NOTE_DOCUMENT_MIME_TYPES) },
                 onPasteFromClipboard = { handlePasteFromClipboard() },
                 canMoveActiveUp = activeBlockIndex > 0,
                 canMoveActiveDown = activeBlockIndex in 0 until docDraft.blocks.lastIndex,
@@ -1091,7 +1041,9 @@ private fun NoteEditorView(
                         NoteBlockType.HEADING,
                         NoteBlockType.PARAGRAPH,
                         NoteBlockType.BULLET_LIST,
-                        NoteBlockType.NUMBERED_LIST -> {
+                        NoteBlockType.NUMBERED_LIST,
+                        NoteBlockType.BLOCKQUOTE,
+                        NoteBlockType.CODE_BLOCK -> {
                             val textStyle = when (block.type) {
                                 NoteBlockType.HEADING -> when (block.headingLevel) {
                                     1 -> MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold)
@@ -1439,26 +1391,37 @@ private fun NoteEditorView(
                             )
                         }
 
-                        NoteBlockType.DOCUMENT -> {
-                            val file = block.attachmentFileName?.let(noteFileProvider)
-                            NoteDocumentAttachmentCard(
-                                block = block,
-                                documentFile = file,
-                                onOpenExternally = {
-                                    block.attachmentFileName?.let { storedName ->
-                                        onOpenDocumentExternally(
-                                            storedName,
-                                            block.attachmentMimeType.orEmpty()
-                                        )
-                                    }
-                                },
-                                onRemoveBlock = { removeBlock(block.id) },
-                                isPreviewMode = isPreviewMode,
-                                canMoveUp = index > 0,
-                                canMoveDown = index < docDraft.blocks.lastIndex,
-                                onMoveUp = if (isEditing) ({ moveBlock(block.id, -1) }) else null,
-                                onMoveDown = if (isEditing) ({ moveBlock(block.id, 1) }) else null
+                        NoteBlockType.DIVIDER -> {
+                            HorizontalDivider(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 10.dp),
+                                color = MaterialTheme.colorScheme.outlineVariant
                             )
+                        }
+
+                        NoteBlockType.DOCUMENT -> {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 8.dp)
+                            ) {
+                                Text(
+                                    text = block.attachmentDisplayName
+                                        ?: block.attachmentFileName
+                                        ?: "Attached document",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                if (block.text.isNotBlank()) {
+                                    Text(block.text, style = MaterialTheme.typography.bodyMedium)
+                                }
+                                if (isEditing) {
+                                    TextButton(onClick = { removeBlock(block.id) }) {
+                                        Text("Remove attachment")
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -1706,16 +1669,10 @@ private fun NoteEditorView(
     }
 }
 
-private val NOTE_DOCUMENT_MIME_TYPES = arrayOf(
-    "application/pdf",
-    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-    "application/msword",
-    "application/vnd.ms-word",
-    "application/octet-stream"
-)
-
 private fun isEditableTextBlock(type: NoteBlockType): Boolean =
     type == NoteBlockType.HEADING ||
         type == NoteBlockType.PARAGRAPH ||
         type == NoteBlockType.BULLET_LIST ||
-        type == NoteBlockType.NUMBERED_LIST
+        type == NoteBlockType.NUMBERED_LIST ||
+        type == NoteBlockType.BLOCKQUOTE ||
+        type == NoteBlockType.CODE_BLOCK

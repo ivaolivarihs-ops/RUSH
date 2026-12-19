@@ -2528,33 +2528,7 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
             .getOrNull()
     }
 
-    fun importDocumentAsNewNote(deckId: String, uri: Uri, onImported: (DeckNoteEntity) -> Unit = {}) {
-        viewModelScope.launch {
-            runCatching {
-                repo.importDocumentAsNote(deckId, uri)
-            }.onSuccess { note ->
-                _statusMessage.value = "Saved note '${note.title}'"
-                onImported(note)
-            }.onFailure { e ->
-                _statusMessage.value = "Could not import document: ${e.localizedMessage}"
-            }
-        }
-    }
-
-    suspend fun extractDocumentBlocksForUri(uri: Uri): Pair<String, List<NoteBlock>>? {
-        return runCatching { repo.extractDocumentBlocksForUri(uri) }
-            .onFailure { _statusMessage.value = "Could not read document: ${it.localizedMessage}" }
-            .getOrNull()
-    }
-
     fun getNoteAttachmentFile(fileName: String): File? = repo.getNoteAttachmentFile(fileName)
-
-    fun openNoteAttachment(fileName: String, mimeType: String) {
-        val opened = repo.openNoteAttachmentExternally(fileName, mimeType)
-        if (!opened) {
-            _statusMessage.value = "No installed viewer app can open this document"
-        }
-    }
 
     private fun queryDisplayName(uri: Uri): String? {
         return runCatching {
