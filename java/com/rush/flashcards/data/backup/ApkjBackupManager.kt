@@ -143,9 +143,21 @@ class ApkjBackupManager(
     fun filterPayloadForDecks(fullPayload: ApkjPayload, selectedDeckIds: Set<String>): ApkjPayload {
         val selectedDecks = fullPayload.decks.filter { it.id in selectedDeckIds }
         val deckIdSet = selectedDecks.map { it.id }.toSet()
-        val categoryIds = selectedDecks.mapNotNull { it.categoryId }.toSet()
         val scopedCards = fullPayload.cards.filter { it.deckId in deckIdSet }
         val scopedCardIds = scopedCards.map { it.id }.toSet()
+        val catById = fullPayload.categories.associateBy { it.id }
+        val categoryIds = (
+            selectedDecks.mapNotNull { it.categoryId } +
+                scopedCards.mapNotNull { it.categoryId }
+            ).toMutableSet()
+        val catQueue = ArrayDeque(categoryIds)
+        while (catQueue.isNotEmpty()) {
+            val cid = catQueue.removeFirst()
+            val parentId = catById[cid]?.parentCategoryId
+            if (parentId != null && categoryIds.add(parentId)) {
+                catQueue.add(parentId)
+            }
+        }
         return ApkjPayload(
             categories = fullPayload.categories.filter { it.id in categoryIds },
             decks = selectedDecks,
@@ -155,7 +167,12 @@ class ApkjBackupManager(
             settings = emptyList(),
             diagnosticAssessments = emptyList(),
             diagnosticQuestionResults = emptyList(),
-            deckNotes = fullPayload.deckNotes.filter { it.deckId in deckIdSet }
+            deckNotes = fullPayload.deckNotes.filter { it.deckId in deckIdSet },
+            cramSessions = fullPayload.cramSessions.filter { it.deckId in deckIdSet },
+            cramQuestionStates = run {
+                val sessionIds = fullPayload.cramSessions.filter { it.deckId in deckIdSet }.map { it.id }.toSet()
+                fullPayload.cramQuestionStates.filter { it.sessionId in sessionIds }
+            }
         )
     }
 

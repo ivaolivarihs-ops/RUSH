@@ -20,6 +20,7 @@ import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -51,6 +52,7 @@ import com.rush.flashcards.data.local.entity.CardEntity
 import com.rush.flashcards.data.local.entity.CramDifficulty
 import com.rush.flashcards.data.local.entity.StudyCardFilter
 import com.rush.flashcards.data.local.entity.StudyMode
+import com.rush.flashcards.domain.CramSessionEngine
 import com.rush.flashcards.ui.RushViewModel
 import com.rush.flashcards.ui.components.InteractiveMoveBottomBar
 import com.rush.flashcards.ui.components.InteractiveMoveTopBanner
@@ -703,6 +705,13 @@ fun RushAppShell(vm: RushViewModel) {
                             val filterArg = if (filters.isEmpty()) "ALL" else filters.joinToString(",") { it.name }
                             navController.navigate(RushRoutes.reviewCram(deckId, filterArg, cardFilter))
                         },
+                        onCheckUnfinishedMcqCram = { filters ->
+                            vm.getUnfinishedMcqCramSession(deckId, filters)
+                        },
+                        onStudyCramWithReset = { filters, cardFilter, reset ->
+                            val filterArg = if (filters.isEmpty()) "ALL" else filters.joinToString(",") { it.name }
+                            navController.navigate(RushRoutes.reviewCram(deckId, filterArg, cardFilter, reset = reset))
+                        },
                         onOpenSubdeck = { subId -> navController.navigate(RushRoutes.deckDetail(subId)) },
                         onStudySubdeck = { subId -> navController.navigate(RushRoutes.reviewMainDeck(subId)) },
                         onCreateSubdeck = { subTitle, subDesc ->
@@ -897,52 +906,109 @@ fun RushAppShell(vm: RushViewModel) {
                             type = NavType.StringType
                             nullable = true
                             defaultValue = null
+                        },
+                        navArgument("reset") {
+                            type = NavType.StringType
+                            nullable = true
+                            defaultValue = "false"
                         }
                     )
                 ) { entry ->
                     val deckId = entry.arguments?.getString("deckId") ?: return@composable
                     val filterStr = entry.arguments?.getString("filter") ?: "ALL"
                     val cardFilter = parseStudyCardFilter(entry.arguments?.getString("cardType"))
-                    val filterSet = if (filterStr == "ALL") {
-                        emptySet()
-                    } else {
-                        filterStr.split(",")
-                            .mapNotNull { token -> runCatching { CramDifficulty.valueOf(token.trim()) }.getOrNull() }
-                            .toSet()
-                    }
-                    val queue by produceState<List<CardEntity>?>(
-                        initialValue = null,
-                        key1 = deckId,
-                        key2 = filterStr,
-                        key3 = cardFilter
-                    ) {
-                        value = vm.loadCombinedCramQueue(deckId, filterSet, cardFilter)
-                    }
-                    if (queue == null) {
-                        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                            CircularProgressIndicator()
+                    val resetRequested = entry.arguments?.getString("reset")?.equals("true", ignoreCase = true) == true
+                    val filterSet = CramSessionEngine.parseDifficultyFilterArg(filterStr)
+
+                    if (cardFilter == StudyCardFilter.MCQ) {
+                        val cramState by vm.activeMcqCramSession.collectAsState()
+                        val expectedFilterKey = CramSessionEngine.canonicalDifficultyFilterKey(filterSet)
+                        var consumedInitialReset by rememberSaveable(deckId, filterStr, resetRequested) {
+                            mutableStateOf(false)
                         }
-                    } else {
-                        val imagesByCard by produceState<Map<String, List<com.rush.flashcards.data.local.entity.CardImageEntity>>>(
-                            initialValue = emptyMap(),
-                            key1 = queue
-                        ) {
-                            value = vm.loadImagesForCards(queue!!)
+                        LaunchedEffect(deckId, filterStr, resetRequested) {
+                            val shouldReset = resetRequested && !consumedInitialReset
+                            consumedInitialReset = true
+                            vm.loadMcqCramSession(deckId, filterSet, resetExisting = shouldReset)
                         }
-                        ReviewerScreen(
-                            cards = queue!!,
-                            mode = StudyMode.CRAM,
-                            imagesByCard = imagesByCard,
-                            imageFileProvider = vm::getImageFile,
-                            previewProvider = vm::previewIntervals,
-                            timerEnabled = timerEnabled,
-                            timerDurationSec = timerDurationSec,
-                            onToggleTimer = vm::setTimerEnabled,
-                            onSelectTimerDuration = vm::setTimerDurationSec,
-                            onRecordReview = vm::recordReview,
-                            onRecordCramPractice = { c -> vm.recordCramPractice(c.id) },
+                        val matchesCurrentRoute = cramState.deckId == deckId && cramState.difficultyFilterKey == expectedFilterKey
+                        if (!matchesCurrentRoute || cramState.isLoading || cramState.session == null) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                                CircularProgressIndicator()
+                            }
+                        } else {
+                            ReviewerScreen(
+                                cards = cramState.orderedCards,
+                                mode = StudyMode.CRAM,
+                                imagesByCard = cramState.imagesByCard,
+                                imageFileProvider = vm::getImageFile,
+                                previewProvider = vm::previewIntervals,
+                                timerEnabled = timerEnabled,
+                                timerDurationSec = timerDurationSec,
+                                onToggleTimer = vm::setTimerEnabled,
+                                onSelectTimerDuration = vm::setTimerDurationSec,
+                                onRecordReview = vm::recordReview,
+                                onRecordCramPractice = { c -> vm.recordCramPractice(c.id) },
+                                cramSessionState = cramState,
+                                onSelectCramChoice = { sId, cId, idx, choice ->
+                                    vm.selectMcqCramChoice(sId, cId, idx, choice)
+                                },
+                                onRevealCramRationale = { sId, cId, idx ->
+                                    vm.revealMcqCramRationale(sId, cId, idx)
+                                },
+                                onEvaluateCramQuestion = { sId, cId, idx, eval ->
+                                    vm.evaluateMcqCramQuestion(sId, cId, idx, eval)
+                                },
+                                onChangeCramIndex = { sId, nextIdx ->
+                                    vm.setMcqCramCurrentIndex(sId, nextIdx)
+                                },
+                                onShuffleCramQueue = { sId, fromIdx ->
+                                    vm.shuffleRemainingMcqCramQueue(sId, fromIdx)
+                                },
+                                onCompleteCramSession = { sId ->
+                                    vm.completeMcqCramSession(sId)
+                                },
+                                onRestartCramSession = {
+                                    vm.loadMcqCramSession(deckId, filterSet, resetExisting = true)
+                                },
                                 onFinish = { navController.popBackStack() }
-                        )
+                            )
+                        }
+                    } else {
+                        val queue by produceState<List<CardEntity>?>(
+                            initialValue = null,
+                            key1 = deckId,
+                            key2 = filterStr,
+                            key3 = cardFilter
+                        ) {
+                            value = vm.loadCombinedCramQueue(deckId, filterSet, cardFilter)
+                        }
+                        if (queue == null) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                                CircularProgressIndicator()
+                            }
+                        } else {
+                            val imagesByCard by produceState<Map<String, List<com.rush.flashcards.data.local.entity.CardImageEntity>>>(
+                                initialValue = emptyMap(),
+                                key1 = queue
+                            ) {
+                                value = vm.loadImagesForCards(queue!!)
+                            }
+                            ReviewerScreen(
+                                cards = queue!!,
+                                mode = StudyMode.CRAM,
+                                imagesByCard = imagesByCard,
+                                imageFileProvider = vm::getImageFile,
+                                previewProvider = vm::previewIntervals,
+                                timerEnabled = timerEnabled,
+                                timerDurationSec = timerDurationSec,
+                                onToggleTimer = vm::setTimerEnabled,
+                                onSelectTimerDuration = vm::setTimerDurationSec,
+                                onRecordReview = vm::recordReview,
+                                onRecordCramPractice = { c -> vm.recordCramPractice(c.id) },
+                                onFinish = { navController.popBackStack() }
+                            )
+                        }
                     }
                 }
                 composable(RushRoutes.DIAGNOSTIC_INTRO) {

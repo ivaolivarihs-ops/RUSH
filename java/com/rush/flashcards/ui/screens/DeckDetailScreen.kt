@@ -43,6 +43,7 @@ import com.rush.flashcards.data.local.entity.CardImageEntity
 import com.rush.flashcards.data.local.entity.CardSide
 import com.rush.flashcards.data.local.entity.CategoryEntity
 import com.rush.flashcards.data.local.entity.CramDifficulty
+import com.rush.flashcards.data.local.entity.CramSessionEntity
 import com.rush.flashcards.data.local.entity.DeckEntity
 import com.rush.flashcards.data.local.entity.CardType
 import com.rush.flashcards.data.local.entity.StudyCardFilter
@@ -82,6 +83,8 @@ fun DeckDetailScreen(
     onNavigateHome: () -> Unit,
     onStudyRecall: (StudyCardFilter?) -> Unit,
     onStudyCram: (Set<CramDifficulty>, StudyCardFilter?) -> Unit,
+    onCheckUnfinishedMcqCram: (suspend (Set<CramDifficulty>) -> CramSessionEntity?)? = null,
+    onStudyCramWithReset: (Set<CramDifficulty>, StudyCardFilter?, Boolean) -> Unit = { f, cf, _ -> onStudyCram(f, cf) },
     onOpenSubdeck: (String) -> Unit,
     onStudySubdeck: (String) -> Unit,
     onCreateSubdeck: (title: String, description: String) -> Unit,
@@ -160,6 +163,7 @@ fun DeckDetailScreen(
     var showBulkCardDeleteDialog by remember { mutableStateOf(false) }
     var pendingBulkSwapIds by remember { mutableStateOf<List<String>?>(null) }
     var showTreeSwapConfirm by remember { mutableStateOf(false) }
+    var pendingMcqCramRecovery by remember { mutableStateOf<Pair<Set<CramDifficulty>, CramSessionEntity>?>(null) }
     var localSubdecks by remember(subdecks) { mutableStateOf(subdecks) }
     var draggingSubdeckId by remember { mutableStateOf<String?>(null) }
     var subdeckDragY by remember { mutableFloatStateOf(0f) }
@@ -700,7 +704,21 @@ fun DeckDetailScreen(
                                         )
                                     }
                                     Button(
-                                        onClick = { onStudyCram(selectedCramDifficulties, effectiveCardFilter) },
+                                        onClick = {
+                                            if (effectiveCardFilter == StudyCardFilter.MCQ && onCheckUnfinishedMcqCram != null) {
+                                                val chosenFilters = selectedCramDifficulties
+                                                coroutineScope.launch {
+                                                    val unfinished = onCheckUnfinishedMcqCram(chosenFilters)
+                                                    if (unfinished != null) {
+                                                        pendingMcqCramRecovery = chosenFilters to unfinished
+                                                    } else {
+                                                        onStudyCramWithReset(chosenFilters, effectiveCardFilter, false)
+                                                    }
+                                                }
+                                            } else {
+                                                onStudyCramWithReset(selectedCramDifficulties, effectiveCardFilter, false)
+                                            }
+                                        },
                                         enabled = matchingCramCount > 0,
                                         shape = RoundedCornerShape(14.dp),
                                         modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp)
@@ -1713,6 +1731,44 @@ fun DeckDetailScreen(
             },
             dismissButton = {
                 TextButton(onClick = { pendingBulkSwapIds = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    pendingMcqCramRecovery?.let { (recoveryFilters, unfinishedSession) ->
+        AlertDialog(
+            onDismissRequest = { pendingMcqCramRecovery = null },
+            title = { Text("Unfinished Multiple Choice Cram") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "You have an in-progress Multiple Choice Cram session saved for this deck.",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Text(
+                        "Progress: Question ${(unfinishedSession.currentIndex + 1).coerceAtLeast(1)} of ${unfinishedSession.totalQuestions.coerceAtLeast(1)} • " +
+                            "Evaluated: ${unfinishedSession.evaluatedCount} • Score: ${unfinishedSession.scoreOutOf100}/100",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingMcqCramRecovery = null
+                        onStudyCramWithReset(recoveryFilters, StudyCardFilter.MCQ, false)
+                    }
+                ) { Text("CONTINUE") }
+            },
+            dismissButton = {
+                OutlinedButton(
+                    onClick = {
+                        pendingMcqCramRecovery = null
+                        onStudyCramWithReset(recoveryFilters, StudyCardFilter.MCQ, true)
+                    }
+                ) { Text("RESET") }
             }
         )
     }

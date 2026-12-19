@@ -6,8 +6,8 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.DragHandle
-import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.filled.DragHandle
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -69,7 +69,7 @@ fun SelectableDeckRow(
                 )
             } else {
                 Icon(
-                    imageVector = Icons.Rounded.Folder,
+                    imageVector = Icons.Default.Folder,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary
                 )
@@ -95,7 +95,7 @@ fun SelectableDeckRow(
 
             if (!isMoveModeActive) {
                 Icon(
-                    imageVector = Icons.Rounded.DragHandle,
+                    imageVector = Icons.Default.DragHandle,
                     contentDescription = "Reorder visually",
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = dragHandleModifier.size(24.dp)

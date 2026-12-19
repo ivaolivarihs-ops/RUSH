@@ -21,9 +21,11 @@ import com.rush.flashcards.data.local.entity.*
         ActivityLogEntity::class,
         DiagnosticAssessmentEntity::class,
         DiagnosticQuestionResultEntity::class,
-        DeckNoteEntity::class
+        DeckNoteEntity::class,
+        CramSessionEntity::class,
+        CramQuestionStateEntity::class
     ],
-    version = 11,
+    version = 12,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
@@ -37,6 +39,7 @@ abstract class RushDatabase : RoomDatabase() {
     abstract fun activityLogDao(): ActivityLogDao
     abstract fun diagnosticDao(): DiagnosticDao
     abstract fun noteDao(): NoteDao
+    abstract fun cramSessionDao(): CramSessionDao
 
     companion object {
         @Volatile
@@ -219,6 +222,64 @@ abstract class RushDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_11_12 = object : Migration(11, 12) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS cram_sessions (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        deckId TEXT NOT NULL,
+                        difficultyFilterKey TEXT NOT NULL DEFAULT 'ALL',
+                        cardFilterKey TEXT NOT NULL DEFAULT 'MCQ',
+                        status TEXT NOT NULL,
+                        currentIndex INTEGER NOT NULL DEFAULT 0,
+                        totalQuestions INTEGER NOT NULL DEFAULT 0,
+                        evaluatedCount INTEGER NOT NULL DEFAULT 0,
+                        correctCount INTEGER NOT NULL DEFAULT 0,
+                        wrongCount INTEGER NOT NULL DEFAULT 0,
+                        scoreOutOf100 INTEGER NOT NULL DEFAULT 0,
+                        accuracyPercent INTEGER NOT NULL DEFAULT 0,
+                        cardIdsOrderJson TEXT NOT NULL DEFAULT '[]',
+                        startedAt INTEGER NOT NULL,
+                        completedAt INTEGER,
+                        updatedAt INTEGER NOT NULL,
+                        FOREIGN KEY(deckId) REFERENCES decks(id) ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_cram_sessions_deckId ON cram_sessions(deckId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_cram_sessions_status ON cram_sessions(status)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_cram_sessions_completedAt ON cram_sessions(completedAt)")
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_cram_sessions_deckId_difficultyFilterKey_cardFilterKey_status " +
+                        "ON cram_sessions(deckId, difficultyFilterKey, cardFilterKey, status)"
+                )
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS cram_question_states (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        sessionId TEXT NOT NULL,
+                        cardId TEXT NOT NULL,
+                        orderIndex INTEGER NOT NULL DEFAULT 0,
+                        selectedChoiceLabel TEXT,
+                        isRationaleRevealed INTEGER NOT NULL DEFAULT 0,
+                        evaluation TEXT,
+                        evaluatedAt INTEGER,
+                        updatedAt INTEGER NOT NULL,
+                        FOREIGN KEY(sessionId) REFERENCES cram_sessions(id) ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_cram_question_states_sessionId ON cram_question_states(sessionId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_cram_question_states_cardId ON cram_question_states(cardId)")
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS index_cram_question_states_sessionId_cardId " +
+                        "ON cram_question_states(sessionId, cardId)"
+                )
+            }
+        }
+
         fun getInstance(context: Context): RushDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -235,7 +296,8 @@ abstract class RushDatabase : RoomDatabase() {
                         MIGRATION_7_8,
                         MIGRATION_8_9,
                         MIGRATION_9_10,
-                        MIGRATION_10_11
+                        MIGRATION_10_11,
+                        MIGRATION_11_12
                     )
                     .fallbackToDestructiveMigration()
                     .build()

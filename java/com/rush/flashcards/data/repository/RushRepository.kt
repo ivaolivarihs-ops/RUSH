@@ -107,6 +107,7 @@ class RushRepository(
     private val activityLogDao = db.activityLogDao()
     private val diagnosticDao = db.diagnosticDao()
     private val noteDao = db.noteDao()
+    private val cramSessionDao = db.cramSessionDao()
 
     @Volatile
     var onDataMutated: (() -> Unit)? = null
@@ -728,7 +729,7 @@ class RushRepository(
             val categoryDefByLowerName = packageResult.categoryMetadata.categories
                 .associateBy { it.name.trim().lowercase() }
 
-            fun resolveOrCreateCategoryId(rawName: String?): String? {
+            suspend fun resolveOrCreateCategoryId(rawName: String?): String? {
                 if (!includeCategorization) return null
                 val cleanName = rawName
                     ?.trim()
@@ -763,10 +764,11 @@ class RushRepository(
                 }
             }
 
+            val createdByPathLower = mutableMapOf<String, DeckEntity>()
             val cardCategoryByKey = packageResult.categoryMetadata.cardCategories
                 .associate { entry ->
                     Triple(
-                        entry.deckPath.trim(),
+                        entry.deckPath.trim().lowercase(),
                         entry.front.trim().lowercase(),
                         entry.back.trim().lowercase()
                     ) to entry.categoryName
@@ -801,6 +803,7 @@ class RushRepository(
                                 matchingExisting
                             }
                             createdByPath[pathKey] = updatedLeaf
+                            createdByPathLower[pathKey.lowercase()] = updatedLeaf
                             currentParentId = updatedLeaf.id
                             if (isLeaf) leafDeck = updatedLeaf
                         } else {
@@ -818,6 +821,7 @@ class RushRepository(
                             deckDao.upsert(created)
                             existingDecks.add(created)
                             createdByPath[pathKey] = created
+                            createdByPathLower[pathKey.lowercase()] = created
                             totalDecks++
                             currentParentId = created.id
                             if (isLeaf) leafDeck = created
@@ -847,7 +851,7 @@ class RushRepository(
                     }
                     val key = c.front.trim().lowercase() to c.back.trim().lowercase()
                     val cardCatId = if (includeCategorization) {
-                        val cardCatName = cardCategoryByKey[Triple(impDeck.fullPathName.trim(), key.first, key.second)]
+                        val cardCatName = cardCategoryByKey[Triple(impDeck.fullPathName.trim().lowercase(), key.first, key.second)]
                         resolveOrCreateCategoryId(cardCatName)
                     } else null
                     val existingCard = existingCardsByKey[key]
@@ -1058,9 +1062,18 @@ class RushRepository(
                 val existingCountByDeck = mutableMapOf<String, Int>()
                 val notesToInsert = mutableListOf<DeckNoteEntity>()
 
+                val existingPathLookup = existingDecks.associateBy { existingDeck ->
+                    DeckOrganizer.buildBreadcrumbs(existingDeck.id, existingDecks)
+                        .joinToString("::") { it.title.trim() }
+                        .lowercase()
+                }
                 packageResult.notes.forEach { impNote ->
+                    val normalizedNotePath = impNote.deckPath.trim().lowercase()
+                    val leafTitle = impNote.deckPath.substringAfterLast("::").trim()
                     val targetDeck = createdByPath[impNote.deckPath]
-                        ?: existingDecks.firstOrNull { it.title.equals(impNote.deckPath.substringAfterLast("::").trim(), ignoreCase = true) }
+                        ?: createdByPathLower[normalizedNotePath]
+                        ?: existingPathLookup[normalizedNotePath]
+                        ?: existingDecks.firstOrNull { it.title.equals(leafTitle, ignoreCase = true) }
                         ?: return@forEach
 
                     val hashSet = existingHashesByDeck.getOrPut(targetDeck.id) {
@@ -1994,7 +2007,9 @@ class RushRepository(
             settings = settingsDao.getAllOnce(),
             diagnosticAssessments = diagnosticDao.getAllAssessmentsOnce(),
             diagnosticQuestionResults = diagnosticDao.getAllQuestionResultsOnce(),
-            deckNotes = noteDao.getAllOnce()
+            deckNotes = noteDao.getAllOnce(),
+            cramSessions = cramSessionDao.getAllSessionsOnce(),
+            cramQuestionStates = cramSessionDao.getAllQuestionStatesOnce()
         )
         return backupManager.writeArchive(payload, ExportScope.FULL, outputStream, imageStorage, noteAttachmentStorage)
     }
@@ -2002,9 +2017,22 @@ class RushRepository(
     suspend fun exportDecksToApkj(deckIds: Set<String>, outputStream: OutputStream): ApkjManifest {
         val idList = deckIds.toList()
         val decks = deckDao.getByIds(idList)
-        val catIds = decks.mapNotNull { it.categoryId }.toSet()
-        val categories = categoryDao.getAllOnce().filter { it.id in catIds }
         val cards = cardDao.getByDeckIdsOnce(idList)
+        val allCats = categoryDao.getAllOnce()
+        val catsById = allCats.associateBy { it.id }
+        val catIds = (
+            decks.mapNotNull { it.categoryId } +
+                cards.mapNotNull { it.categoryId }
+            ).toMutableSet()
+        val catQueue = ArrayDeque(catIds)
+        while (catQueue.isNotEmpty()) {
+            val cid = catQueue.removeFirst()
+            val parentId = catsById[cid]?.parentCategoryId
+            if (parentId != null && catIds.add(parentId)) {
+                catQueue.add(parentId)
+            }
+        }
+        val categories = allCats.filter { it.id in catIds }
         val cardIds = cards.map { it.id }.toSet()
         val payload = ApkjPayload(
             categories = categories,
@@ -2066,6 +2094,9 @@ class RushRepository(
                     incomingSettings = scoped.settings
                 )
             }
+            if (scoped.cramSessions.isNotEmpty()) {
+                mergeCramSessionsInTransaction(scoped.cramSessions, scoped.cramQuestionStates)
+            }
 
             ApkjRestoreSummary(
                 decksAdded = newDecks.size,
@@ -2119,6 +2150,8 @@ class RushRepository(
         val diagnosticAssessments = diagnosticDao.getAllAssessmentsOnce()
         val diagnosticQuestionResults = diagnosticDao.getAllQuestionResultsOnce()
         val deckNotes = noteDao.getAllOnce()
+        val cramSessions = cramSessionDao.getAllSessionsOnce()
+        val cramQuestionStates = cramSessionDao.getAllQuestionStatesOnce()
 
         val payload = RushSyncPayload(
             categories = categories,
@@ -2130,7 +2163,9 @@ class RushRepository(
             activityLogs = activityLogs,
             diagnosticAssessments = diagnosticAssessments,
             diagnosticQuestionResults = diagnosticQuestionResults,
-            deckNotes = deckNotes
+            deckNotes = deckNotes,
+            cramSessions = cramSessions,
+            cramQuestionStates = cramQuestionStates
         )
         val payloadSha = RushSyncMetadata.computePayloadSha256(payload)
         val embeddedMeta = RushSyncMetadata(
@@ -2288,6 +2323,14 @@ class RushRepository(
                     payload.diagnosticQuestionResults.chunked(500).forEach { diagnosticDao.upsertQuestionResults(it) }
                 }
                 reconcileDiagnosticLastCompletedAtSetting(userSettings)
+                cramSessionDao.deleteAllQuestionStates()
+                cramSessionDao.deleteAllSessions()
+                if (payload.cramSessions.isNotEmpty()) {
+                    payload.cramSessions.chunked(500).forEach { cramSessionDao.upsertSessions(it) }
+                }
+                if (payload.cramQuestionStates.isNotEmpty()) {
+                    payload.cramQuestionStates.chunked(500).forEach { cramSessionDao.upsertQuestionStates(it) }
+                }
 
                 ApkjRestoreSummary(
                     decksAdded = payload.decks.size,
@@ -2340,6 +2383,7 @@ class RushRepository(
                     incomingResults = payload.diagnosticQuestionResults,
                     incomingSettings = userSettings
                 )
+                mergeCramSessionsInTransaction(payload.cramSessions, payload.cramQuestionStates)
 
                 ApkjRestoreSummary(
                     decksAdded = decksToInsert.size,
@@ -2367,7 +2411,9 @@ class RushRepository(
             settings = settingsDao.getAllOnce().filterNot { it.key.startsWith("gdrive_") },
             diagnosticAssessments = diagnosticDao.getAllAssessmentsOnce(),
             diagnosticQuestionResults = diagnosticDao.getAllQuestionResultsOnce(),
-            deckNotes = noteDao.getAllOnce()
+            deckNotes = noteDao.getAllOnce(),
+            cramSessions = cramSessionDao.getAllSessionsOnce(),
+            cramQuestionStates = cramSessionDao.getAllQuestionStatesOnce()
         )
         val manifest = FileOutputStream(tempFile).use { fos ->
             backupManager.writeArchive(payload, ExportScope.FULL, fos, imageStorage, noteAttachmentStorage)
@@ -2476,6 +2522,14 @@ class RushRepository(
                     payload.diagnosticQuestionResults.chunked(500).forEach { diagnosticDao.upsertQuestionResults(it) }
                 }
                 reconcileDiagnosticLastCompletedAtSetting(userSettings)
+                cramSessionDao.deleteAllQuestionStates()
+                cramSessionDao.deleteAllSessions()
+                if (payload.cramSessions.isNotEmpty()) {
+                    payload.cramSessions.chunked(500).forEach { cramSessionDao.upsertSessions(it) }
+                }
+                if (payload.cramQuestionStates.isNotEmpty()) {
+                    payload.cramQuestionStates.chunked(500).forEach { cramSessionDao.upsertQuestionStates(it) }
+                }
 
                 ApkjRestoreSummary(
                     decksAdded = payload.decks.size,
@@ -2525,6 +2579,7 @@ class RushRepository(
                     incomingResults = payload.diagnosticQuestionResults,
                     incomingSettings = userSettings
                 )
+                mergeCramSessionsInTransaction(payload.cramSessions, payload.cramQuestionStates)
 
                 ApkjRestoreSummary(
                     decksAdded = decksToInsert.size,
@@ -2895,6 +2950,307 @@ class RushRepository(
         }
     }
 
+    // --- Persistent Multiple Choice Cram Sessions ---
+
+    suspend fun getUnfinishedMcqCramSession(
+        deckId: String,
+        filterDifficulties: Set<CramDifficulty>
+    ): CramSessionEntity? = withContext(Dispatchers.IO) {
+        val difficultyKey = CramSessionEngine.canonicalDifficultyFilterKey(filterDifficulties)
+        val existing = cramSessionDao.getLatestInProgressSessionOnce(
+            deckId = deckId,
+            difficultyFilterKey = difficultyKey,
+            cardFilterKey = StudyCardFilter.MCQ.name
+        ) ?: return@withContext null
+
+        val availableCards = DeckOrganizer.buildCramQueue(
+            cards = getAllCardsInScope(deckId),
+            filterDifficulties = filterDifficulties,
+            cardFilter = StudyCardFilter.MCQ
+        )
+        val orderedIds = CramSessionEngine.decodeCardIdsOrder(existing.cardIdsOrderJson)
+        val resolvedCards = CramSessionEngine.resolveOrderedQueueCards(orderedIds, availableCards)
+        if (resolvedCards.isEmpty()) {
+            cramSessionDao.abandonSessionById(existing.id, System.currentTimeMillis())
+            return@withContext null
+        }
+        existing
+    }
+
+    suspend fun abandonUnfinishedMcqCramSessions(
+        deckId: String,
+        filterDifficulties: Set<CramDifficulty>
+    ) = withContext(Dispatchers.IO) {
+        val difficultyKey = CramSessionEngine.canonicalDifficultyFilterKey(filterDifficulties)
+        cramSessionDao.abandonInProgressSessionsForScope(
+            deckId = deckId,
+            difficultyFilterKey = difficultyKey,
+            cardFilterKey = StudyCardFilter.MCQ.name,
+            updatedAt = System.currentTimeMillis()
+        )
+    }
+
+    suspend fun startOrResumeMcqCramSession(
+        deckId: String,
+        filterDifficulties: Set<CramDifficulty>,
+        resetExisting: Boolean
+    ): LoadedMcqCramSession = withContext(Dispatchers.IO) {
+        val difficultyKey = CramSessionEngine.canonicalDifficultyFilterKey(filterDifficulties)
+        val availableMcqCards = DeckOrganizer.buildCramQueue(
+            cards = getAllCardsInScope(deckId),
+            filterDifficulties = filterDifficulties,
+            cardFilter = StudyCardFilter.MCQ
+        )
+
+        if (!resetExisting) {
+            val existing = cramSessionDao.getLatestInProgressSessionOnce(
+                deckId = deckId,
+                difficultyFilterKey = difficultyKey,
+                cardFilterKey = StudyCardFilter.MCQ.name
+            )
+            if (existing != null) {
+                val orderedIds = CramSessionEngine.decodeCardIdsOrder(existing.cardIdsOrderJson)
+                val resolvedCards = CramSessionEngine.resolveOrderedQueueCards(orderedIds, availableMcqCards)
+                if (resolvedCards.isNotEmpty()) {
+                    val states = cramSessionDao.getQuestionStatesForSessionOnce(existing.id)
+                    val summary = CramSessionEngine.computeScoreSummary(resolvedCards.size, states)
+                    val clampedIndex = existing.currentIndex.coerceIn(0, resolvedCards.lastIndex)
+                    val syncedSession = existing.copy(
+                        currentIndex = clampedIndex,
+                        totalQuestions = resolvedCards.size,
+                        evaluatedCount = summary.evaluatedCount,
+                        correctCount = summary.correctCount,
+                        wrongCount = summary.wrongCount,
+                        scoreOutOf100 = summary.scoreOutOf100,
+                        accuracyPercent = summary.accuracyPercent
+                    )
+                    if (syncedSession != existing) {
+                        cramSessionDao.upsertSession(syncedSession)
+                    }
+                    val images = getImagesForCardIds(resolvedCards.map { it.id })
+                    return@withContext LoadedMcqCramSession(
+                        session = syncedSession,
+                        orderedCards = resolvedCards,
+                        questionStatesByCardId = states.associateBy { it.cardId },
+                        imagesByCard = images
+                    )
+                } else {
+                    cramSessionDao.abandonSessionById(existing.id, System.currentTimeMillis())
+                }
+            }
+        } else {
+            cramSessionDao.abandonInProgressSessionsForScope(
+                deckId = deckId,
+                difficultyFilterKey = difficultyKey,
+                cardFilterKey = StudyCardFilter.MCQ.name,
+                updatedAt = System.currentTimeMillis()
+            )
+        }
+
+        val now = System.currentTimeMillis()
+        val orderedIds = availableMcqCards.map { it.id }
+        val freshSession = CramSessionEntity(
+            id = UUID.randomUUID().toString(),
+            deckId = deckId,
+            difficultyFilterKey = difficultyKey,
+            cardFilterKey = StudyCardFilter.MCQ.name,
+            status = CramSessionStatus.IN_PROGRESS,
+            currentIndex = 0,
+            totalQuestions = availableMcqCards.size,
+            evaluatedCount = 0,
+            correctCount = 0,
+            wrongCount = 0,
+            scoreOutOf100 = 0,
+            accuracyPercent = 0,
+            cardIdsOrderJson = CramSessionEngine.encodeCardIdsOrder(orderedIds),
+            startedAt = now,
+            completedAt = null,
+            updatedAt = now
+        )
+        if (availableMcqCards.isNotEmpty()) {
+            cramSessionDao.upsertSession(freshSession)
+        }
+        val images = getImagesForCardIds(orderedIds)
+        LoadedMcqCramSession(
+            session = freshSession,
+            orderedCards = availableMcqCards,
+            questionStatesByCardId = emptyMap(),
+            imagesByCard = images
+        )
+    }
+
+    suspend fun saveCramSelectedChoice(
+        sessionId: String,
+        cardId: String,
+        orderIndex: Int,
+        selectedChoiceLabel: String?
+    ): CramQuestionStateEntity? = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        db.withTransaction {
+            val session = cramSessionDao.getSessionById(sessionId) ?: return@withTransaction null
+            val existing = cramSessionDao.getQuestionState(sessionId, cardId)
+            val updated = if (existing != null) {
+                existing.copy(
+                    orderIndex = orderIndex.coerceAtLeast(0),
+                    selectedChoiceLabel = selectedChoiceLabel,
+                    updatedAt = now
+                )
+            } else {
+                CramQuestionStateEntity(
+                    id = UUID.randomUUID().toString(),
+                    sessionId = sessionId,
+                    cardId = cardId,
+                    orderIndex = orderIndex.coerceAtLeast(0),
+                    selectedChoiceLabel = selectedChoiceLabel,
+                    isRationaleRevealed = false,
+                    evaluation = null,
+                    evaluatedAt = null,
+                    updatedAt = now
+                )
+            }
+            cramSessionDao.upsertQuestionState(updated)
+            cramSessionDao.upsertSession(session.copy(updatedAt = now))
+            updated
+        }
+    }
+
+    suspend fun saveCramRationaleRevealed(
+        sessionId: String,
+        cardId: String,
+        orderIndex: Int
+    ): CramQuestionStateEntity? = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        db.withTransaction {
+            val session = cramSessionDao.getSessionById(sessionId) ?: return@withTransaction null
+            val existing = cramSessionDao.getQuestionState(sessionId, cardId)
+            val updated = if (existing != null) {
+                existing.copy(
+                    orderIndex = orderIndex.coerceAtLeast(0),
+                    isRationaleRevealed = true,
+                    updatedAt = now
+                )
+            } else {
+                CramQuestionStateEntity(
+                    id = UUID.randomUUID().toString(),
+                    sessionId = sessionId,
+                    cardId = cardId,
+                    orderIndex = orderIndex.coerceAtLeast(0),
+                    selectedChoiceLabel = null,
+                    isRationaleRevealed = true,
+                    evaluation = null,
+                    evaluatedAt = null,
+                    updatedAt = now
+                )
+            }
+            cramSessionDao.upsertQuestionState(updated)
+            cramSessionDao.upsertSession(session.copy(updatedAt = now))
+            updated
+        }
+    }
+
+    suspend fun saveCramManualEvaluation(
+        sessionId: String,
+        cardId: String,
+        orderIndex: Int,
+        evaluation: CramEvaluation
+    ): Pair<CramSessionEntity, List<CramQuestionStateEntity>>? = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val result = db.withTransaction {
+            val session = cramSessionDao.getSessionById(sessionId) ?: return@withTransaction null
+            val states = cramSessionDao.getQuestionStatesForSessionOnce(sessionId)
+            val (updatedSession, updatedStates) = CramSessionEngine.applyManualEvaluation(
+                session = session,
+                existingStates = states,
+                cardId = cardId,
+                orderIndex = orderIndex,
+                evaluation = evaluation,
+                nowMs = now
+            ) { UUID.randomUUID().toString() }
+            val targetState = updatedStates.first { it.cardId == cardId }
+            cramSessionDao.upsertQuestionState(targetState)
+            cramSessionDao.upsertSession(updatedSession)
+            updatedSession to updatedStates
+        }
+        if (result != null && result.first.status == CramSessionStatus.COMPLETED) {
+            notifyMutated()
+        }
+        result
+    }
+
+    suspend fun updateCramSessionProgress(
+        sessionId: String,
+        currentIndex: Int,
+        orderedCardIds: List<String>? = null
+    ) = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        db.withTransaction {
+            val session = cramSessionDao.getSessionById(sessionId) ?: return@withTransaction
+            val nextOrderJson = if (orderedCardIds != null) {
+                CramSessionEngine.encodeCardIdsOrder(orderedCardIds)
+            } else {
+                session.cardIdsOrderJson
+            }
+            cramSessionDao.upsertSession(
+                session.copy(
+                    currentIndex = currentIndex.coerceAtLeast(0),
+                    cardIdsOrderJson = nextOrderJson,
+                    updatedAt = now
+                )
+            )
+        }
+    }
+
+    suspend fun completeMcqCramSession(
+        sessionId: String
+    ): Pair<CramSessionEntity, List<CramQuestionStateEntity>>? = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val result = db.withTransaction {
+            val session = cramSessionDao.getSessionById(sessionId) ?: return@withTransaction null
+            val states = cramSessionDao.getQuestionStatesForSessionOnce(sessionId)
+            val finalized = CramSessionEngine.finalizeSession(session, states, now)
+            cramSessionDao.upsertSession(finalized)
+            finalized to states
+        }
+        if (result != null) {
+            notifyMutated()
+        }
+        result
+    }
+
+    suspend fun getCompletedCramSessions(limit: Int = 50): List<CramSessionEntity> = withContext(Dispatchers.IO) {
+        cramSessionDao.getCompletedSessionsOnce(limit)
+    }
+
+    private suspend fun mergeCramSessionsInTransaction(
+        incomingSessions: List<CramSessionEntity>,
+        incomingStates: List<CramQuestionStateEntity>
+    ) {
+        if (incomingSessions.isEmpty()) return
+        val validDeckIds = deckDao.getAllOnce().map { it.id }.toSet()
+        val scopedSessions = incomingSessions.filter { it.deckId in validDeckIds }
+        if (scopedSessions.isEmpty()) return
+
+        val existingSessions = cramSessionDao.getAllSessionsOnce().associateBy { it.id }
+        val toInsert = scopedSessions.filter { it.id !in existingSessions }
+        val toUpdate = scopedSessions.filter { incoming ->
+            val cur = existingSessions[incoming.id]
+            cur != null && incoming.updatedAt > cur.updatedAt
+        }
+        if (toInsert.isNotEmpty()) toInsert.chunked(500).forEach { cramSessionDao.insertIgnoreSessions(it) }
+        if (toUpdate.isNotEmpty()) toUpdate.chunked(500).forEach { cramSessionDao.upsertSessions(it) }
+
+        val validSessionIds = cramSessionDao.getAllSessionsOnce().map { it.id }.toSet()
+        val existingStatesByKey = cramSessionDao.getAllQuestionStatesOnce().associateBy { it.sessionId to it.cardId }
+        val scopedStates = incomingStates.filter { it.sessionId in validSessionIds }
+        val statesToUpsert = scopedStates.filter { incoming ->
+            val cur = existingStatesByKey[incoming.sessionId to incoming.cardId]
+            cur == null || incoming.updatedAt > cur.updatedAt
+        }
+        if (statesToUpsert.isNotEmpty()) {
+            statesToUpsert.chunked(500).forEach { cramSessionDao.upsertQuestionStates(it) }
+        }
+    }
+
     // --- Offline Deck Notes ---
 
     fun observeDeckNoteCount(deckId: String): Flow<Int> = noteDao.observeCountByDeck(deckId)
@@ -3111,6 +3467,13 @@ data class GlobalSearchResults(
     val decks: List<DeckWithStats> = emptyList(),
     val cards: List<CardSearchHit> = emptyList(),
     val categories: List<CategoryEntity> = emptyList()
+)
+
+data class LoadedMcqCramSession(
+    val session: CramSessionEntity,
+    val orderedCards: List<CardEntity>,
+    val questionStatesByCardId: Map<String, CramQuestionStateEntity>,
+    val imagesByCard: Map<String, List<CardImageEntity>>
 )
 
 data class ValidatedApkgBackup(

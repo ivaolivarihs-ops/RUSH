@@ -31,6 +31,17 @@ enum class DiagnosticClassification(val label: String) {
     NEVER_TAKEN("Never Taken")
 }
 
+enum class CramSessionStatus {
+    IN_PROGRESS,
+    COMPLETED,
+    ABANDONED
+}
+
+enum class CramEvaluation(val label: String) {
+    RIGHT("Right"),
+    WRONG("Wrong")
+}
+
 class Converters {
     @TypeConverter fun fromDeckSourceType(v: DeckSourceType): String = v.name
     @TypeConverter fun toDeckSourceType(v: String): DeckSourceType =
@@ -72,4 +83,18 @@ class Converters {
     @TypeConverter
     fun toDiagnosticClassification(v: String): DiagnosticClassification =
         runCatching { DiagnosticClassification.valueOf(v) }.getOrDefault(DiagnosticClassification.MODERATE)
+
+    @TypeConverter
+    fun fromCramSessionStatus(v: CramSessionStatus): String = v.name
+
+    @TypeConverter
+    fun toCramSessionStatus(v: String): CramSessionStatus =
+        runCatching { CramSessionStatus.valueOf(v) }.getOrDefault(CramSessionStatus.IN_PROGRESS)
+
+    @TypeConverter
+    fun fromCramEvaluation(v: CramEvaluation?): String? = v?.name
+
+    @TypeConverter
+    fun toCramEvaluation(v: String?): CramEvaluation? =
+        v?.let { raw -> runCatching { CramEvaluation.valueOf(raw) }.getOrNull() }
 }

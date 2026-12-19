@@ -27,6 +27,7 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -76,8 +77,8 @@ fun RushBrandIcon(
 }
 
 /**
- * Renders the dedicated RUSH APKG backup/export icon asset (`rush_apkg_icon.webp`)
- * crisp and rounded in APKG export/import UI.
+ * Renders the dedicated dark glossy glass RUSH APKG file icon (`rush_apkg_icon.webp`)
+ * with a crisp specular rim highlight across Google Drive sync, export, import, and activity listings.
  */
 @Composable
 fun RushApkgIconBadge(
@@ -96,11 +97,22 @@ fun RushApkgIconBadge(
     if (imageBitmap != null) {
         Image(
             bitmap = imageBitmap,
-            contentDescription = "RUSH APKG icon",
+            contentDescription = "RUSH APKG file icon",
             contentScale = ContentScale.Crop,
+            filterQuality = FilterQuality.High,
             modifier = modifier
                 .size(size)
                 .clip(shape)
+                .border(
+                    width = 0.75.dp,
+                    brush = Brush.verticalGradient(
+                        colors = listOf(
+                            Color.White.copy(alpha = 0.34f),
+                            Color.White.copy(alpha = 0.08f)
+                        )
+                    ),
+                    shape = shape
+                )
         )
     } else {
         RushBrandIcon(size = size, modifier = modifier)

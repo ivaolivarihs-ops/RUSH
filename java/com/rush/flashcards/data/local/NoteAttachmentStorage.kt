@@ -101,7 +101,14 @@ class NoteAttachmentStorage(private val context: Context) {
         mimeTypeHint: String? = null
     ): StoredNoteAttachment {
         val displayName = (queryDisplayName(uri) ?: fallbackDisplayName).trim().ifBlank { fallbackDisplayName }
-        val resolvedMime = (context.contentResolver.getType(uri) ?: mimeTypeHint ?: inferMimeTypeFromName(displayName))
+        val rawMime = context.contentResolver.getType(uri)
+        val nameInferredMime = inferMimeTypeFromName(displayName)
+        val resolvedMime = when {
+            !rawMime.isNullOrBlank() && !rawMime.equals("application/octet-stream", ignoreCase = true) -> rawMime
+            nameInferredMime != "application/octet-stream" -> nameInferredMime
+            !mimeTypeHint.isNullOrBlank() -> mimeTypeHint
+            else -> nameInferredMime
+        }
         val ext = inferExtension(displayName, resolvedMime)
 
         val tempFile = File.createTempFile("note_doc_", ".tmp", context.cacheDir)

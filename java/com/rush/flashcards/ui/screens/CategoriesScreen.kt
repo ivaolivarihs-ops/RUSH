@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
@@ -135,7 +136,13 @@ fun CategoriesScreen(
                     val activeCat = categories.firstOrNull { it.id == selectedCategoryId }
                     item {
                         OutlinedButton(onClick = { onSelectCategory(null) }) {
-                            Text("← All Major Categories")
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("All Major Categories")
                         }
                         Spacer(Modifier.height(8.dp))
                         Row(

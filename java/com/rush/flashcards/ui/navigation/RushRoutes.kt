@@ -19,7 +19,7 @@ object RushRoutes {
     const val DECK_NOTES = "deck/{deckId}/notes"
     const val REVIEWER = "review/{deckId}?cardType={cardType}"
     const val REVIEW_MAIN_DECK = "review_main/{deckId}?cardType={cardType}"
-    const val REVIEW_CRAM = "review_cram/{deckId}/{filter}?cardType={cardType}"
+    const val REVIEW_CRAM = "review_cram/{deckId}/{filter}?cardType={cardType}&reset={reset}"
     const val DIAGNOSTIC_INTRO = "diagnostic_intro"
     const val DIAGNOSTIC_SESSION = "diagnostic_session/{assessmentId}"
     const val DIAGNOSTIC_RESULTS = "diagnostic_results?assessmentId={assessmentId}"
@@ -43,8 +43,17 @@ object RushRoutes {
     fun reviewCram(
         deckId: String,
         filter: String = "ALL",
-        cardFilter: StudyCardFilter? = null
-    ): String =
-        if (cardFilter != null) "review_cram/$deckId/$filter?cardType=${cardFilter.name}"
-        else "review_cram/$deckId/$filter"
+        cardFilter: StudyCardFilter? = null,
+        reset: Boolean = false
+    ): String {
+        val params = buildList {
+            if (cardFilter != null) add("cardType=${cardFilter.name}")
+            if (reset) add("reset=true")
+        }
+        return if (params.isEmpty()) {
+            "review_cram/$deckId/$filter"
+        } else {
+            "review_cram/$deckId/$filter?${params.joinToString("&")}"
+        }
+    }
 }

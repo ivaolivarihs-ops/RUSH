@@ -36,6 +36,8 @@ data class NoteBlock(
     val headingLevel: Int = 1,
     val align: NoteTextAlign = NoteTextAlign.LEFT,
     val tableRows: List<List<String>> = emptyList(),
+    val tableColumnWidthsDp: List<Float> = emptyList(),
+    val displayWidthFraction: Float = 1.0f,
     val attachmentFileName: String? = null,
     val attachmentDisplayName: String? = null,
     val attachmentMimeType: String? = null,

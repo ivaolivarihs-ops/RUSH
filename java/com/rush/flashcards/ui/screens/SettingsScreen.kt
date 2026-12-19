@@ -23,6 +23,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import com.rush.flashcards.ui.components.RushApkgIconBadge
 import com.rush.flashcards.ui.components.RushBrandIcon
 import com.rush.flashcards.ui.components.RushGlassSubSurface
 import com.rush.flashcards.ui.components.RushModernCard
@@ -387,6 +388,7 @@ fun SettingsScreen(
                             }
                         )
                     }
+                    RushApkgIconBadge(size = 30.dp)
                 }
 
                 Text(
@@ -656,6 +658,8 @@ fun SettingsScreen(
                                             },
                                             enabled = !driveStatus.isRestoring && !driveStatus.isSyncing
                                         )
+                                        RushApkgIconBadge(size = 34.dp)
+                                        Spacer(Modifier.width(8.dp))
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
                                                 file.name,
@@ -710,9 +714,15 @@ fun SettingsScreen(
                 )
             },
             title = {
-                Text(
-                    if (conflict.isBackupOlderThanLocal) "Older Backup Warning" else "Confirm Restore Backup"
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    RushApkgIconBadge(size = 28.dp)
+                    Text(
+                        if (conflict.isBackupOlderThanLocal) "Older Backup Warning" else "Confirm Restore Backup"
+                    )
+                }
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

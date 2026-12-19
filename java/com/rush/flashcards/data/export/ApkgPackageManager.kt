@@ -1459,9 +1459,19 @@ class ApkgPackageManager(
                 queue.add(parentId)
             }
         }
+        val referencedCatNamesLower = (
+            deckEntries.map { it.second.trim().lowercase() } +
+                cardEntries.map { it.categoryName.trim().lowercase() }
+            ).toSet()
         val exportedDefs = categoryDefinitions
             .filter { it.deletedAt == null && it.name.isNotBlank() }
-            .filter { referencedCatIds.isEmpty() || it.id in referencedCatIds }
+            .filter { cat ->
+                when {
+                    referencedCatIds.isNotEmpty() -> cat.id in referencedCatIds || cat.name.trim().lowercase() in referencedCatNamesLower
+                    referencedCatNamesLower.isNotEmpty() -> cat.name.trim().lowercase() in referencedCatNamesLower
+                    else -> false
+                }
+            }
             .map { cat ->
                 ApkgCategoryDefinition(
                     name = cat.name.trim(),

@@ -14,6 +14,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -47,13 +48,34 @@ fun FormattedCardText(
     )
 }
 
+private fun normalizeCardFormatting(raw: String): String {
+    if (!raw.contains('<') && !raw.contains('&')) return raw
+    return raw
+        .replace(Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE), "\n")
+        .replace(Regex("""</?(?:p|div|li)[^>]*>""", RegexOption.IGNORE_CASE), "\n")
+        .replace(Regex("""<(b|strong)>(.*?)</\1>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)), "**$2**")
+        .replace(Regex("""<(i|em)>(.*?)</\1>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)), "*$2*")
+        .replace(Regex("""<u>(.*?)</u>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)), "__$1__")
+        .replace(Regex("""<code>(.*?)</code>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)), "`$1`")
+        .replace(Regex("<[^>]+>"), "")
+        .replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace(Regex("\n{3,}"), "\n\n")
+        .trim()
+}
+
 fun parseFormattedCardText(input: String): AnnotatedString {
+    val normalized = normalizeCardFormatting(input)
     val tokenRegex = Regex("""(\*\*(.+?)\*\*|__(.+?)__|\*(.+?)\*|`(.+?)`)""")
     return buildAnnotatedString {
         var cursor = 0
-        for (match in tokenRegex.findAll(input)) {
+        for (match in tokenRegex.findAll(normalized)) {
             if (match.range.first > cursor) {
-                append(input.substring(cursor, match.range.first))
+                append(normalized.substring(cursor, match.range.first))
             }
             val bold = match.groups[2]?.value
             val underline = match.groups[3]?.value
@@ -91,8 +113,8 @@ fun parseFormattedCardText(input: String): AnnotatedString {
             }
             cursor = match.range.last + 1
         }
-        if (cursor < input.length) {
-            append(input.substring(cursor))
+        if (cursor < normalized.length) {
+            append(normalized.substring(cursor))
         }
     }
 }
@@ -173,6 +195,7 @@ fun LocalBitmapImage(
             bitmap = bitmap!!,
             contentDescription = contentDescription,
             contentScale = contentScale,
+            filterQuality = FilterQuality.High,
             modifier = modifier
         )
     } else {
