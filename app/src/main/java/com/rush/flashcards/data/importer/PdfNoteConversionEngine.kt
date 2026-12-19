@@ -128,7 +128,7 @@ object PdfNoteConversionEngine {
         if (Build.VERSION.SDK_INT < 35) return false
         return runCatching {
             val images = page.javaClass.getMethod("getImageContents").invoke(page) as? List<*>
-            !images.isNullOrEmpty()
+            images?.isNotEmpty() == true
         }.getOrDefault(false)
     }
 
