@@ -27,6 +27,10 @@ data class StoredNoteAttachment(
  * Content-addressed filenames eliminate duplicate image copies on repeated imports or re-attachments.
  */
 class NoteAttachmentStorage(private val context: Context) {
+    companion object {
+        const val MAX_DOCUMENT_BYTES = 100L * 1024L * 1024L
+        private val SUPPORTED_DOCUMENT_EXTENSIONS = setOf("pdf", "doc", "docx")
+    }
     private val attachmentDir: File by lazy {
         File(context.filesDir, "note_attachments").apply { mkdirs() }
     }
@@ -44,6 +48,44 @@ class NoteAttachmentStorage(private val context: Context) {
             ?: throw IllegalArgumentException("Unable to read selected image")
         val resolvedName = displayNameHint ?: queryDisplayName(uri) ?: "note_image.webp"
         return saveImageBytes(rawBytes, resolvedName)
+    }
+
+    fun saveDocumentFromUri(uri: Uri): StoredNoteAttachment {
+        val displayName = queryDisplayName(uri) ?: uri.lastPathSegment?.substringAfterLast('/') ?: "document"
+        val extension = displayName.substringAfterLast('.', "").lowercase()
+        require(extension in SUPPORTED_DOCUMENT_EXTENSIONS) { "Choose a PDF, DOC, or DOCX file." }
+        val bytes = context.contentResolver.openInputStream(uri)?.use { input ->
+            val output = ByteArrayOutputStream()
+            val buffer = ByteArray(16 * 1024)
+            var total = 0L
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                total += count
+                require(total <= MAX_DOCUMENT_BYTES) { "Documents must be 100 MB or smaller." }
+                output.write(buffer, 0, count)
+            }
+            output.toByteArray()
+        } ?: throw IllegalArgumentException("Unable to read selected document")
+        require(bytes.isNotEmpty()) { "The selected document is empty." }
+        val valid = when (extension) {
+            "pdf" -> bytes.size >= 5 && String(bytes, 0, 5, Charsets.US_ASCII) == "%PDF-"
+            "doc" -> bytes.size >= 8 && bytes.take(8).map { it.toInt() and 0xff } ==
+                listOf(0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1)
+            "docx" -> bytes.size >= 4 && bytes[0] == 'P'.code.toByte() && bytes[1] == 'K'.code.toByte()
+            else -> false
+        }
+        require(valid) { "The selected file is not a valid $extension document." }
+        val mime = when (extension) {
+            "pdf" -> "application/pdf"
+            "doc" -> "application/msword"
+            else -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        }
+        val sha = sha256Hex(bytes)
+        val fileName = "doc_${sha.take(32)}.$extension"
+        val file = getFile(fileName)
+        if (!file.exists() || file.length() != bytes.size.toLong()) file.writeBytes(bytes)
+        return StoredNoteAttachment(fileName, displayName, mime, bytes.size.toLong(), sha)
     }
 
     fun saveBitmap(bitmap: Bitmap, displayNameHint: String = "pasted_image.webp"): StoredNoteAttachment {

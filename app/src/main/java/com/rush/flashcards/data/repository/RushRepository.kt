@@ -3461,6 +3461,19 @@ class RushRepository(
         )
     }
 
+    suspend fun saveNoteDocumentFromUri(uri: Uri): NoteBlock = withContext(Dispatchers.IO) {
+        val storage = noteAttachmentStorage ?: error("Note attachment storage unavailable")
+        val stored = storage.saveDocumentFromUri(uri)
+        NoteBlock(
+            type = NoteBlockType.DOCUMENT,
+            attachmentFileName = stored.fileName,
+            attachmentDisplayName = stored.displayName,
+            attachmentMimeType = stored.mimeType,
+            attachmentSizeBytes = stored.sizeBytes,
+            attachmentSha256 = stored.sha256
+        )
+    }
+
     suspend fun saveNoteBitmap(
         bitmap: android.graphics.Bitmap,
         displayName: String = "pasted_image.webp"

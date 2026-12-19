@@ -402,7 +402,7 @@ class ApkgPackageManager(
                 activeNotes.forEach { note ->
                     val doc = NoteRichCodec.decode(note.contentJson)
                     doc.blocks.forEach { block ->
-                        if (block.type != NoteBlockType.IMAGE) return@forEach
+                        if (block.type != NoteBlockType.IMAGE && block.type != NoteBlockType.DOCUMENT) return@forEach
                         val rawName = block.attachmentFileName?.trim()?.takeIf { it.isNotBlank() } ?: return@forEach
                         val safeName = sanitizePortableAttachmentName(rawName) ?: return@forEach
                         val resolvedMime = block.attachmentMimeType
@@ -876,7 +876,7 @@ class ApkgPackageManager(
                 val normalizedDoc = remapImportedNoteDocument(rawDoc, remappedAttachments)
                 if (noteAttachmentStorage != null) {
                     normalizedDoc.blocks
-                        .filter { it.type == NoteBlockType.IMAGE }
+                        .filter { it.type == NoteBlockType.IMAGE || it.type == NoteBlockType.DOCUMENT }
                         .mapNotNull { it.attachmentFileName?.trim()?.takeIf { n -> n.isNotBlank() } }
                         .toSet()
                         .forEach { fileName ->
@@ -1768,9 +1768,7 @@ class ApkgPackageManager(
         doc: NoteRichDocument,
         remappedAttachments: Map<String, String>
     ): NoteRichDocument {
-        val updatedBlocks = doc.blocks
-            .filter { it.type != NoteBlockType.DOCUMENT }
-            .map { block ->
+        val updatedBlocks = doc.blocks.map { block ->
                 val rawName = block.attachmentFileName?.trim()?.takeIf { it.isNotBlank() } ?: return@map block
                 val bareName = sanitizePortableAttachmentName(rawName) ?: return@map block.copy(attachmentFileName = null)
                 val resolvedName = remappedAttachments[bareName] ?: bareName
@@ -1782,7 +1780,12 @@ class ApkgPackageManager(
     private fun isSupportedImageAttachment(fileName: String, mimeType: String): Boolean {
         if (mimeType.startsWith("image/", ignoreCase = true)) return true
         val ext = fileName.substringAfterLast('.', "").lowercase()
-        return ext in setOf("webp", "png", "jpg", "jpeg", "gif", "bmp")
+        if (ext in setOf("webp", "png", "jpg", "jpeg", "gif", "bmp")) return true
+        return ext in setOf("pdf", "doc", "docx") && mimeType.lowercase() in setOf(
+            "application/pdf",
+            "application/msword",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        )
     }
 
     private fun sanitizePortableAttachmentName(raw: String): String? {

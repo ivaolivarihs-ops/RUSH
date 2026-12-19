@@ -5,6 +5,7 @@ import android.graphics.BitmapFactory
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
 import android.util.LruCache
+import android.text.Html
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -64,6 +65,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.zip.ZipFile
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -1270,7 +1272,38 @@ fun NoteDocumentAttachmentCard(
     val fileName = block.attachmentDisplayName?.takeIf { it.isNotBlank() } ?: block.attachmentFileName.orEmpty()
     val isPdf = block.attachmentMimeType?.contains("pdf", ignoreCase = true) == true ||
         fileName.endsWith(".pdf", ignoreCase = true)
-    var showInlinePdf by remember(block.id) { mutableStateOf(false) }
+    var showViewer by remember(block.id) { mutableStateOf(false) }
+    var documentText by remember(block.id, documentFile) { mutableStateOf<String?>(null) }
+    LaunchedEffect(showViewer, documentFile, isPdf) {
+        if (showViewer && !isPdf && documentFile != null && documentFile.exists()) {
+            documentText = withContext(Dispatchers.IO) {
+                runCatching {
+                    if (fileName.endsWith(".docx", true)) {
+                        ZipFile(documentFile).use { zip ->
+                            val entry = zip.getEntry("word/document.xml")
+                                ?: error("This DOCX file has no document content.")
+                            val xml = zip.getInputStream(entry).bufferedReader().use { it.readText() }
+                            Regex("<w:p\\b[^>]*>(.*?)</w:p>", RegexOption.DOT_MATCHES_ALL)
+                                .findAll(xml)
+                                .map { paragraph ->
+                                    Regex("<w:t\\b[^>]*>(.*?)</w:t>", RegexOption.DOT_MATCHES_ALL)
+                                        .findAll(paragraph.groupValues[1])
+                                        .joinToString("") { text ->
+                                            Html.fromHtml(text.groupValues[1], Html.FROM_HTML_MODE_LEGACY).toString()
+                                        }
+                                }
+                                .joinToString("\n")
+                        }
+                    } else if (fileName.endsWith(".doc", true)) {
+                        val bytes = documentFile.readBytes()
+                        Regex("[\\p{Print}\\p{Space}]{4,}").findAll(String(bytes, Charsets.ISO_8859_1))
+                            .joinToString("\n") { it.value.trim() }
+                            .ifBlank { "This legacy DOC file contains text that RUSH cannot render." }
+                    } else "Unsupported document format."
+                }.getOrElse { "Could not read this document. It may be damaged or password protected." }
+            }
+        }
+    }
 
     Column(
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -1315,20 +1348,12 @@ fun NoteDocumentAttachmentCard(
                     )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                    if (isPdf && documentFile != null && documentFile.exists()) {
-                        TextButton(
-                            onClick = { showInlinePdf = !showInlinePdf },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                        ) {
-                            Text(if (showInlinePdf) "Hide" else "Preview", style = MaterialTheme.typography.labelMedium)
-                        }
-                    }
                     IconButton(
-                        onClick = onOpenExternally,
+                        onClick = { showViewer = true },
                         enabled = documentFile != null && documentFile.exists(),
                         modifier = Modifier.size(30.dp)
                     ) {
-                        Icon(Icons.Rounded.OpenInNew, contentDescription = "Open document", modifier = Modifier.size(17.dp))
+                        Icon(Icons.Rounded.Visibility, contentDescription = "View document in RUSH", modifier = Modifier.size(17.dp))
                     }
                     if (!isPreviewMode) {
                         if (onMoveUp != null) {
@@ -1354,10 +1379,23 @@ fun NoteDocumentAttachmentCard(
             }
         }
 
-        if (isPdf && showInlinePdf && documentFile != null && documentFile.exists()) {
-            LazyPdfDocumentViewer(
-                pdfFile = documentFile,
-                onOpenExternally = onOpenExternally
+        if (showViewer && documentFile != null && documentFile.exists()) {
+            AlertDialog(
+                onDismissRequest = { showViewer = false },
+                title = { Text(fileName.ifBlank { "Document" }, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                text = {
+                    if (isPdf) {
+                        LazyPdfDocumentViewer(pdfFile = documentFile, onOpenExternally = { })
+                    } else {
+                        Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState())) {
+                            Text(
+                                documentText.orEmpty().ifBlank { "This document has no readable text." },
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        }
+                    }
+                },
+                confirmButton = { TextButton(onClick = { showViewer = false }) { Text("Close") } }
             )
         }
     }
@@ -1390,7 +1428,7 @@ fun LazyPdfDocumentViewer(
             modifier = modifier.fillMaxWidth()
         ) {
             Text(
-                text = "Could not render PDF inline. Tap Open to view with your PDF reader.",
+                text = "RUSH could not render this PDF. It may be corrupted or password protected.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(12.dp)

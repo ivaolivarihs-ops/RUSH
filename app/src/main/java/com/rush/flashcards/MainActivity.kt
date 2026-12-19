@@ -787,6 +787,7 @@ fun RushAppShell(vm: RushViewModel) {
                         onRenameNote = vm::renameNote,
                         onDeleteNote = vm::deleteNote,
                         onAddImageFromUri = vm::createImageBlockFromUri,
+                        onAddDocumentFromUri = vm::createDocumentBlockFromUri,
                         onPasteBitmapImage = vm::createImageBlockFromBitmap
                     )
                 }

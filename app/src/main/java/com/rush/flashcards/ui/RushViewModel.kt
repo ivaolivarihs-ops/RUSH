@@ -2522,6 +2522,12 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
             .getOrNull()
     }
 
+    suspend fun createDocumentBlockFromUri(uri: Uri): NoteBlock? {
+        return runCatching { repo.saveNoteDocumentFromUri(uri) }
+            .onFailure { _statusMessage.value = "Failed to add document: ${it.localizedMessage}" }
+            .getOrNull()
+    }
+
     suspend fun createImageBlockFromBitmap(bitmap: android.graphics.Bitmap): NoteBlock? {
         return runCatching { repo.saveNoteBitmap(bitmap) }
             .onFailure { _statusMessage.value = "Failed to paste image: ${it.localizedMessage}" }

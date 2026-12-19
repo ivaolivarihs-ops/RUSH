@@ -162,6 +162,13 @@ class DeckNotesAndApkgTest {
                 mimeType = "image/webp",
                 sizeBytes = 2048L,
                 sha256 = "abc123"
+            ),
+            com.rush.flashcards.data.export.ApkgNoteAttachmentMeta(
+                fileName = "handout_1.pdf",
+                displayName = "Handout.pdf",
+                mimeType = "application/pdf",
+                sizeBytes = 4096L,
+                sha256 = "def456"
             )
         )
 
@@ -173,13 +180,16 @@ class DeckNotesAndApkgTest {
         val envelope = manager.parseNotesMetadataEnvelope(v2Json)
         assertEquals(2, envelope.formatVersion)
         assertEquals(1, envelope.notes.size)
-        assertEquals(1, envelope.attachments.size)
-        assertEquals("abc123", envelope.attachments.first().sha256)
+        assertEquals(2, envelope.attachments.size)
+        assertEquals("abc123", envelope.attachments.first { it.fileName == "chart_1.webp" }.sha256)
+        assertEquals("def456", envelope.attachments.first { it.fileName == "handout_1.pdf" }.sha256)
 
         val decodedDoc = NoteRichCodec.decode(envelope.notes.first().contentJson)
-        assertEquals(2, decodedDoc.blocks.size)
+        assertEquals(3, decodedDoc.blocks.size)
         assertEquals(NoteBlockType.IMAGE, decodedDoc.blocks[1].type)
         assertEquals("chart_1.webp", decodedDoc.blocks[1].attachmentFileName)
+        assertEquals(NoteBlockType.DOCUMENT, decodedDoc.blocks[2].type)
+        assertEquals("handout_1.pdf", decodedDoc.blocks[2].attachmentFileName)
 
         // Legacy v1 array JSON format must still decode cleanly
         val legacyV1Json = """[{"id":"old_1","deckPath":"LegacyDeck","title":"Old Note","contentJson":"{\"version\":1,\"blocks\":[]}","contentHash":"h1","sortOrder":0,"createdAt":100,"updatedAt":200}]"""

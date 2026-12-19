@@ -54,6 +54,7 @@ import com.rush.flashcards.ui.components.DeckNotesNavigationPane
 import com.rush.flashcards.ui.components.FormattedNoteText
 import com.rush.flashcards.ui.components.MarkdownInlineVisualTransformation
 import com.rush.flashcards.ui.components.NoteImageBlockCard
+import com.rush.flashcards.ui.components.NoteDocumentAttachmentCard
 import com.rush.flashcards.ui.components.NoteTableBlockCard
 import com.rush.flashcards.ui.components.RichNoteFormattingToolbar
 import com.rush.flashcards.ui.components.RushGlassSubSurface
@@ -85,12 +86,30 @@ fun DeckNotesScreen(
     onRenameNote: (noteId: String, newTitle: String) -> Unit,
     onDeleteNote: (noteId: String) -> Unit,
     onAddImageFromUri: suspend (Uri) -> NoteBlock?,
+    onAddDocumentFromUri: suspend (Uri) -> NoteBlock?,
     onPasteBitmapImage: suspend (android.graphics.Bitmap) -> NoteBlock?
 ) {
+    val scope = rememberCoroutineScope()
     var selectedNoteId by remember { mutableStateOf<String?>(null) }
     var showCreateNoteDialog by remember { mutableStateOf(false) }
     var renamingNoteTarget by remember { mutableStateOf<DeckNoteEntity?>(null) }
     var deletingNoteTarget by remember { mutableStateOf<DeckNoteEntity?>(null) }
+    val documentPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val block = runCatching { onAddDocumentFromUri(uri) }.getOrNull()
+                if (block != null) {
+                    val title = block.attachmentDisplayName?.substringBeforeLast('.')?.ifBlank { "Attached document" }
+                        ?: "Attached document"
+                    onCreateBlankNote(title) { note ->
+                        scope.launch {
+                            onSaveNote(note.id, note.title, NoteRichDocument(blocks = listOf(block)))
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     val selectedNote = remember(notes, selectedNoteId) {
         notes.firstOrNull { it.id == selectedNoteId }
@@ -167,6 +186,23 @@ fun DeckNotesScreen(
                             Icon(Icons.Rounded.NoteAdd, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
                             Text("Add Note", maxLines = 1)
+                        }
+                        Button(
+                            onClick = {
+                                documentPicker.launch(
+                                    arrayOf(
+                                        "application/pdf",
+                                        "application/msword",
+                                        "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                                    )
+                                )
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Rounded.AttachFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Upload File", maxLines = 1)
                         }
                     }
                 }
@@ -1437,27 +1473,17 @@ private fun NoteEditorView(
                         }
 
                         NoteBlockType.DOCUMENT -> {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 8.dp)
-                            ) {
-                                Text(
-                                    text = block.attachmentDisplayName
-                                        ?: block.attachmentFileName
-                                        ?: "Attached document",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                if (block.text.isNotBlank()) {
-                                    Text(block.text, style = MaterialTheme.typography.bodyMedium)
-                                }
-                                if (isEditing) {
-                                    TextButton(onClick = { removeBlock(block.id) }) {
-                                        Text("Remove attachment")
-                                    }
-                                }
-                            }
+                            NoteDocumentAttachmentCard(
+                                block = block,
+                                documentFile = block.attachmentFileName?.let(noteFileProvider),
+                                onOpenExternally = { },
+                                onRemoveBlock = { removeBlock(block.id) },
+                                isPreviewMode = isPreviewMode,
+                                canMoveUp = index > 0,
+                                canMoveDown = index < docDraft.blocks.lastIndex,
+                                onMoveUp = if (isEditing) ({ moveBlock(block.id, -1) }) else null,
+                                onMoveDown = if (isEditing) ({ moveBlock(block.id, 1) }) else null
+                            )
                         }
                     }
                 }
