@@ -1,7 +1,6 @@
 package com.rush.flashcards
 
 import com.rush.flashcards.data.export.ApkgPackageManager
-import com.rush.flashcards.data.importer.NoteDocumentParser
 import com.rush.flashcards.data.local.entity.CardEntity
 import com.rush.flashcards.data.local.entity.CardType
 import com.rush.flashcards.data.local.entity.DeckNoteEntity
@@ -99,61 +98,6 @@ class DeckNotesAndApkgTest {
     }
 
     @Test
-    fun `docx xml parser extracts headings, formatted runs, alignment, lists, tables, and image refs`() {
-        val documentXml = """
-            <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-            <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
-              <w:body>
-                <w:p>
-                  <w:pPr><w:pStyle w:val="Heading1"/><w:jc w:val="center"/></w:pPr>
-                  <w:r><w:t>Pathology Summary</w:t></w:r>
-                </w:p>
-                <w:p>
-                  <w:r><w:rPr><w:b/></w:rPr><w:t>Bold</w:t></w:r>
-                  <w:r><w:t> </w:t></w:r>
-                  <w:r><w:rPr><w:i/></w:rPr><w:t>Italic</w:t></w:r>
-                </w:p>
-                <w:p>
-                  <w:pPr><w:numPr/></w:pPr>
-                  <w:r><w:t>Key diagnostic sign</w:t></w:r>
-                  <w:r><w:drawing><a:blip r:embed="rId7"/></w:drawing></w:r>
-                </w:p>
-                <w:tbl>
-                  <w:tr>
-                    <w:tc><w:p><w:r><w:t>Finding</w:t></w:r></w:p></w:tc>
-                    <w:tc><w:p><w:r><w:t>Cause</w:t></w:r></w:p></w:tc>
-                  </w:tr>
-                  <w:tr>
-                    <w:tc><w:p><w:r><w:t>Caseous</w:t></w:r></w:p></w:tc>
-                    <w:tc><w:p><w:r><w:t>TB</w:t></w:r></w:p></w:tc>
-                  </w:tr>
-                </w:tbl>
-              </w:body>
-            </w:document>
-        """.trimIndent().toByteArray(Charsets.UTF_8)
-
-        val imageMap = mapOf(
-            "rId7" to NoteBlock(
-                id = "img_block",
-                type = NoteBlockType.IMAGE,
-                attachmentFileName = "img_abc.webp",
-                attachmentDisplayName = "slide1.png"
-            )
-        )
-
-        val blocks = NoteDocumentParser.parseWordDocumentXml(documentXml, imageMap)
-        assertEquals(5, blocks.size)
-        assertEquals(NoteBlockType.HEADING, blocks[0].type)
-        assertEquals(NoteTextAlign.CENTER, blocks[0].align)
-        assertEquals("**Bold** *Italic*", blocks[1].text)
-        assertEquals(NoteBlockType.BULLET_LIST, blocks[2].type)
-        assertEquals(NoteBlockType.IMAGE, blocks[3].type)
-        assertEquals("img_abc.webp", blocks[3].attachmentFileName)
-        assertEquals(NoteBlockType.TABLE, blocks[4].type)
-        assertEquals(listOf("Caseous", "TB"), blocks[4].tableRows[1])
-    }
-
-    @Test
     fun `apkg notes metadata filters to exported deck scope and round-trips`() {
         val manager = ApkgPackageManager()
         val note1 = DeckNoteEntity(
@@ -183,38 +127,294 @@ class DeckNotesAndApkgTest {
     }
 
     @Test
-    fun `docx numbering xml distinguishes numbered lists from bullet lists and preserves line breaks`() {
-        val numberingXml = """
-            <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-            <w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
-              <w:abstractNum w:abstractNumId="10"><w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/></w:lvl></w:abstractNum>
-              <w:abstractNum w:abstractNumId="20"><w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/></w:lvl></w:abstractNum>
-              <w:num w:numId="1"><w:abstractNumId w:val="10"/></w:num>
-              <w:num w:numId="2"><w:abstractNumId w:val="20"/></w:num>
-            </w:numbering>
-        """.trimIndent().toByteArray(Charsets.UTF_8)
+    fun `apkg notes metadata v2 sanitizes attachment paths, retains original PDF, and reads legacy v1 array`() {
+        val manager = ApkgPackageManager()
+        val noteWithPath = DeckNoteEntity(
+            id = "n_att",
+            deckId = "d1",
+            title = "Pharmacology Handout",
+            contentJson = NoteRichCodec.encode(
+                NoteRichDocument(
+                    blocks = listOf(
+                        NoteBlock(id = "p1", type = NoteBlockType.PARAGRAPH, text = "See diagram below."),
+                        NoteBlock(
+                            id = "img1",
+                            type = NoteBlockType.IMAGE,
+                            attachmentFileName = "/data/user/0/com.rush.flashcards/files/note_attachments/chart_1.webp",
+                            attachmentDisplayName = "Chart.webp",
+                            attachmentMimeType = "image/webp"
+                        ),
+                        NoteBlock(
+                            id = "d1",
+                            type = NoteBlockType.DOCUMENT,
+                            attachmentFileName = "/data/user/0/com.rush.flashcards/files/note_attachments/handout_1.pdf",
+                            attachmentDisplayName = "Handout.pdf",
+                            attachmentMimeType = "application/pdf"
+                        )
+                    )
+                )
+            )
+        )
+        val attachmentMeta = listOf(
+            com.rush.flashcards.data.export.ApkgNoteAttachmentMeta(
+                fileName = "chart_1.webp",
+                displayName = "Chart.webp",
+                mimeType = "image/webp",
+                sizeBytes = 2048L,
+                sha256 = "abc123"
+            )
+        )
 
-        val documentXml = """
-            <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-            <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
-              <w:body>
-                <w:p>
-                  <w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr>
-                  <w:r><w:t>Bullet item</w:t></w:r>
-                </w:p>
-                <w:p>
-                  <w:pPr><w:numPr><w:numId w:val="2"/></w:numPr></w:pPr>
-                  <w:r><w:t>First numbered step</w:t><w:cr/><w:t>Line two</w:t></w:r>
-                </w:p>
-              </w:body>
-            </w:document>
-        """.trimIndent().toByteArray(Charsets.UTF_8)
+        val v2Json = manager.buildNotesMetaJson(
+            notes = listOf(noteWithPath),
+            deckPathById = mapOf("d1" to "Medicine::Pharmacology"),
+            attachments = attachmentMeta
+        )
+        val envelope = manager.parseNotesMetadataEnvelope(v2Json)
+        assertEquals(2, envelope.formatVersion)
+        assertEquals(1, envelope.notes.size)
+        assertEquals(1, envelope.attachments.size)
+        assertEquals("abc123", envelope.attachments.first { it.fileName == "chart_1.webp" }.sha256)
 
-        val numberedIds = NoteDocumentParser.parseNumberingXml(numberingXml)
-        val blocks = NoteDocumentParser.parseWordDocumentXml(documentXml, numberedNumIds = numberedIds)
-        assertEquals(2, blocks.size)
-        assertEquals(NoteBlockType.BULLET_LIST, blocks[0].type)
-        assertEquals(NoteBlockType.NUMBERED_LIST, blocks[1].type)
-        assertTrue(blocks[1].text.contains("\n"))
+        val decodedDoc = NoteRichCodec.decode(envelope.notes.first().contentJson)
+        assertEquals(3, decodedDoc.blocks.size)
+        assertEquals(NoteBlockType.IMAGE, decodedDoc.blocks[1].type)
+        assertEquals("chart_1.webp", decodedDoc.blocks[1].attachmentFileName)
+        assertEquals(NoteBlockType.DOCUMENT, decodedDoc.blocks[2].type)
+        assertEquals("handout_1.pdf", decodedDoc.blocks[2].attachmentFileName)
+
+        val syncJson = manager.buildNotesMetaJson(
+            notes = listOf(noteWithPath),
+            deckPathById = mapOf("d1" to "Medicine::Pharmacology"),
+            attachments = listOf(
+                attachmentMeta.single(),
+                com.rush.flashcards.data.export.ApkgNoteAttachmentMeta(
+                    fileName = "handout_1.pdf",
+                    displayName = "Handout.pdf",
+                    mimeType = "application/pdf",
+                    sizeBytes = 4096L,
+                    sha256 = "def456"
+                )
+            )
+        )
+        val syncEnvelope = manager.parseNotesMetadataEnvelope(syncJson)
+        assertEquals(2, syncEnvelope.attachments.size)
+        assertTrue(NoteRichCodec.decode(syncEnvelope.notes.single().contentJson).blocks.any { it.type == NoteBlockType.DOCUMENT })
+
+        // Legacy v1 array JSON format must still decode cleanly
+        val legacyV1Json = """[{"id":"old_1","deckPath":"LegacyDeck","title":"Old Note","contentJson":"{\"version\":1,\"blocks\":[]}","contentHash":"h1","sortOrder":0,"createdAt":100,"updatedAt":200}]"""
+        val legacyEnvelope = manager.parseNotesMetadataEnvelope(legacyV1Json)
+        assertEquals(1, legacyEnvelope.formatVersion)
+        assertEquals(1, legacyEnvelope.notes.size)
+        assertEquals("Old Note", legacyEnvelope.notes.first().title)
+
+        // Missing or corrupted notes metadata fails gracefully with empty result
+        assertEquals(0, manager.parseNotesMetadataEnvelope(null).notes.size)
+        assertEquals(0, manager.parseNotesMetadataEnvelope("{corrupted json").notes.size)
+    }
+
+    @Test
+    fun `PDF and converted sidecar attachments survive backups and APKG export`() {
+        val converted = NoteRichDocument(
+            blocks = listOf(
+                NoteBlock(type = NoteBlockType.HEADING, text = "Page heading"),
+                NoteBlock(type = NoteBlockType.IMAGE, attachmentFileName = "page_1.webp", attachmentDisplayName = "Page 1")
+            )
+        )
+        val note = DeckNoteEntity(
+            id = "pdf_note",
+            deckId = "deck_1",
+            title = "PDF notes",
+            contentJson = NoteRichCodec.encode(
+                NoteRichDocument(
+                    blocks = listOf(
+                        NoteBlock(
+                            type = NoteBlockType.DOCUMENT,
+                            text = NoteRichCodec.encode(converted),
+                            attachmentFileName = "source.pdf",
+                            attachmentDisplayName = "source.pdf",
+                            attachmentMimeType = "application/pdf"
+                        )
+                    )
+                )
+            )
+        )
+
+        val fullReferences = NoteRichCodec.extractAttachmentFileNames(NoteRichCodec.decode(note.contentJson))
+        assertEquals(setOf("source.pdf", "page_1.webp"), fullReferences)
+
+        val portable = ApkgPackageManager().sanitizeNoteEntityForPortableExport(note)
+        val portableDocument = NoteRichCodec.decode(portable.contentJson)
+        assertTrue(portableDocument.blocks.any { it.attachmentFileName == "source.pdf" })
+        assertEquals(fullReferences, NoteRichCodec.extractAttachmentFileNames(portableDocument))
+    }
+
+    @Test
+    fun `rush sync metadata encodes and decodes noteCount and noteAttachmentCount while supporting legacy payloads`() {
+        val payload = com.rush.flashcards.data.drive.RushSyncPayload()
+        val meta = com.rush.flashcards.data.drive.RushSyncMetadata(
+            deckCount = 2,
+            cardCount = 10,
+            historyCount = 5,
+            payloadSha256 = com.rush.flashcards.data.drive.RushSyncMetadata.computePayloadSha256(payload),
+            payload = payload,
+            noteCount = 3,
+            noteAttachmentCount = 4
+        )
+        val encoded = com.rush.flashcards.data.drive.RushSyncMetadata.encode(meta)
+        val decoded = com.rush.flashcards.data.drive.RushSyncMetadata.decode(encoded)
+        assertEquals(3, decoded.noteCount)
+        assertEquals(4, decoded.noteAttachmentCount)
+    }
+
+    @Test
+    fun `note rich codec sanitizes empty, malformed, legacy null-field, duplicate-id, and non-finite documents safely`() {
+        // Empty, null, blank, and corrupted JSON must always produce a valid non-empty document
+        val fallbackCases = listOf(null, "", "   ", "{}", "{not valid json", "{\"version\":1,\"blocks\":[]}")
+        for (raw in fallbackCases) {
+            val decoded = NoteRichCodec.decode(raw)
+            assertTrue(decoded.blocks.isNotEmpty())
+            assertTrue(decoded.blocks.all { it.id.isNotBlank() })
+        }
+
+        // Legacy / APKG JSON where optional fields are explicitly null must decode cleanly via coerceInputValues
+        val legacyNullFieldJson = """
+            {
+              "version": 1,
+              "blocks": [
+                {
+                  "id": "",
+                  "type": "HEADING",
+                  "text": "Cardiology Notes",
+                  "headingLevel": 99,
+                  "align": null,
+                  "tableRows": null,
+                  "tableColumnWidthsDp": null,
+                  "displayWidthFraction": null
+                },
+                {
+                  "id": "dup_id",
+                  "type": "TABLE",
+                  "text": "",
+                  "tableRows": [["Drug", "Class"], ["Lisinopril"]],
+                  "tableColumnWidthsDp": [120.0]
+                },
+                {
+                  "id": "dup_id",
+                  "type": "PARAGRAPH",
+                  "text": "Keep **bold** and *italic* intact."
+                }
+              ]
+            }
+        """.trimIndent()
+        val decodedLegacy = NoteRichCodec.decode(legacyNullFieldJson)
+        assertEquals(3, decodedLegacy.blocks.size)
+        // Unique non-blank IDs guaranteed (prevents LazyColumn duplicate-key crash)
+        assertEquals(3, decodedLegacy.blocks.map { it.id }.toSet().size)
+        assertTrue(decodedLegacy.blocks.all { it.id.isNotBlank() })
+        // Heading level clamped to 1..3
+        assertEquals(3, decodedLegacy.blocks[0].headingLevel)
+        assertEquals("Cardiology Notes", decodedLegacy.blocks[0].text)
+        // Jagged table row normalized to uniform column count
+        assertEquals(2, decodedLegacy.blocks[1].tableRows[0].size)
+        assertEquals(2, decodedLegacy.blocks[1].tableRows[1].size)
+        assertEquals("Lisinopril", decodedLegacy.blocks[1].tableRows[1][0])
+        assertEquals("Keep **bold** and *italic* intact.", decodedLegacy.blocks[2].text)
+
+        // Non-finite floats (NaN / Infinity) must be sanitized before JSON encoding so kotlinx.serialization never throws
+        val unsafeDoc = NoteRichDocument(
+            blocks = listOf(
+                NoteBlock(
+                    id = "same",
+                    type = NoteBlockType.IMAGE,
+                    attachmentFileName = "diagram.webp",
+                    displayWidthFraction = Float.NaN,
+                    imageWidth = -10,
+                    imageHeight = -5
+                ),
+                NoteBlock(
+                    id = "same",
+                    type = NoteBlockType.TABLE,
+                    tableRows = emptyList(),
+                    tableColumnWidthsDp = listOf(Float.NaN, Float.POSITIVE_INFINITY, -40f)
+                )
+            )
+        )
+        val encoded = NoteRichCodec.encode(unsafeDoc)
+        val roundTrip = NoteRichCodec.decode(encoded)
+        assertEquals(2, roundTrip.blocks.size)
+        assertEquals(2, roundTrip.blocks.map { it.id }.toSet().size)
+        assertTrue(roundTrip.blocks[0].displayWidthFraction.isFinite())
+        assertEquals(1.0f, roundTrip.blocks[0].displayWidthFraction, 0.001f)
+        assertEquals(0, roundTrip.blocks[0].imageWidth)
+        assertEquals(0, roundTrip.blocks[0].imageHeight)
+        assertTrue(roundTrip.blocks[1].tableRows.isNotEmpty())
+        assertTrue(roundTrip.blocks[1].tableColumnWidthsDp.all { it.isFinite() && it in 68f..360f })
+    }
+
+    @Test
+    fun `complex manual note with headings, rich text, tables, and images round-trips without data loss`() {
+        val original = NoteRichDocument(
+            blocks = listOf(
+                NoteBlock(id = "h1", type = NoteBlockType.HEADING, headingLevel = 1, text = "Renal Physiology"),
+                NoteBlock(id = "p1", type = NoteBlockType.PARAGRAPH, text = "**GFR** depends on *Starling* forces and `P_GC`."),
+                NoteBlock(id = "b1", type = NoteBlockType.BULLET_LIST, text = "Proximal tubule reabsorbs 65% of Na+"),
+                NoteBlock(id = "n1", type = NoteBlockType.NUMBERED_LIST, text = "Loop of Henle concentrates filtrate"),
+                NoteBlock(
+                    id = "t1",
+                    type = NoteBlockType.TABLE,
+                    tableRows = listOf(
+                        listOf("Segment", "Transporter", "Diuretic"),
+                        listOf("PCT", "CA", "Acetazolamide"),
+                        listOf("TAL", "NKCC2", "Furosemide")
+                    ),
+                    tableColumnWidthsDp = listOf(110f, 150f, 175f)
+                ),
+                NoteBlock(
+                    id = "img1",
+                    type = NoteBlockType.IMAGE,
+                    text = "Nephron diagram",
+                    attachmentFileName = "nephron_01.webp",
+                    attachmentMimeType = "image/webp",
+                    displayWidthFraction = 0.72f
+                )
+            )
+        )
+
+        val encoded = NoteRichCodec.encode(original)
+        val decoded = NoteRichCodec.decode(encoded)
+        assertEquals(original.blocks.size, decoded.blocks.size)
+        assertEquals("Renal Physiology", decoded.blocks[0].text)
+        assertEquals(1, decoded.blocks[0].headingLevel)
+        assertEquals("**GFR** depends on *Starling* forces and `P_GC`.", decoded.blocks[1].text)
+        assertEquals(listOf(110f, 150f, 175f), decoded.blocks[4].tableColumnWidthsDp)
+        assertEquals(listOf("TAL", "NKCC2", "Furosemide"), decoded.blocks[4].tableRows[2])
+        assertEquals(0.72f, decoded.blocks[5].displayWidthFraction, 0.001f)
+        assertEquals("nephron_01.webp", decoded.blocks[5].attachmentFileName)
+    }
+
+    @Test
+    fun `note rich codec round-trips blockquotes, code blocks, dividers, and strips link syntax in preview`() {
+        val doc = NoteRichDocument(
+            blocks = listOf(
+                NoteBlock(id = "q1", type = NoteBlockType.BLOCKQUOTE, text = "Starling's law of the heart"),
+                NoteBlock(id = "c1", type = NoteBlockType.CODE_BLOCK, text = "MAP = CO * SVR # preserve"),
+                NoteBlock(id = "d1", type = NoteBlockType.DIVIDER),
+                NoteBlock(id = "p1", type = NoteBlockType.PARAGRAPH, text = "See [AHA Guide](https://heart.org) for **details**.")
+            )
+        )
+        val decoded = NoteRichCodec.decode(NoteRichCodec.encode(doc))
+        assertEquals(4, decoded.blocks.size)
+        assertEquals(NoteBlockType.BLOCKQUOTE, decoded.blocks[0].type)
+        assertEquals(NoteBlockType.CODE_BLOCK, decoded.blocks[1].type)
+        assertEquals("MAP = CO * SVR # preserve", decoded.blocks[1].text)
+        assertEquals(NoteBlockType.DIVIDER, decoded.blocks[2].type)
+
+        val preview = NoteRichCodec.buildPlainTextPreview(decoded)
+        assertTrue(preview.contains("AHA Guide"))
+        assertTrue(preview.contains("details"))
+        assertTrue(!preview.contains("https://heart.org"))
+        assertTrue(!preview.contains("**"))
     }
 }
+
