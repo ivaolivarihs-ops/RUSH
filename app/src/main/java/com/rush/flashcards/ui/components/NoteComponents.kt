@@ -44,9 +44,11 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.OffsetMapping
+import androidx.compose.ui.text.input.TransformedText
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
@@ -77,7 +79,9 @@ fun FormattedNoteText(
     textAlign: NoteTextAlign = NoteTextAlign.LEFT,
     modifier: Modifier = Modifier
 ) {
-    val annotated = remember(text) { parseNoteInlineFormatting(text) }
+    val annotated = remember(text) {
+        MarkdownInlineVisualTransformation.filter(AnnotatedString(text)).text
+    }
     val resolvedAlign = when (textAlign) {
         NoteTextAlign.LEFT -> TextAlign.Start
         NoteTextAlign.CENTER -> TextAlign.Center
@@ -92,55 +96,174 @@ fun FormattedNoteText(
     )
 }
 
-internal fun parseNoteInlineFormatting(input: String): AnnotatedString {
-    if (input.isEmpty()) return AnnotatedString("")
-    return buildAnnotatedString {
-        var i = 0
-        while (i < input.length) {
-            when {
-                input.startsWith("**", i) -> {
-                    val close = input.indexOf("**", i + 2)
-                    if (close > i + 2) {
-                        pushStyle(SpanStyle(fontWeight = FontWeight.Bold))
-                        append(parseNoteInlineFormatting(input.substring(i + 2, close)))
-                        pop()
-                        i = close + 2
-                    } else {
-                        append("**")
-                        i += 2
-                    }
-                }
-                input.startsWith("__", i) -> {
-                    val close = input.indexOf("__", i + 2)
-                    if (close > i + 2) {
-                        pushStyle(SpanStyle(textDecoration = TextDecoration.Underline))
-                        append(parseNoteInlineFormatting(input.substring(i + 2, close)))
-                        pop()
-                        i = close + 2
-                    } else {
-                        append("__")
-                        i += 2
-                    }
-                }
-                input[i] == '*' -> {
-                    val close = input.indexOf('*', i + 1)
-                    if (close > i + 1) {
-                        pushStyle(SpanStyle(fontStyle = FontStyle.Italic))
-                        append(parseNoteInlineFormatting(input.substring(i + 1, close)))
-                        pop()
-                        i = close + 1
-                    } else {
-                        append('*')
-                        i += 1
-                    }
-                }
-                else -> {
-                    append(input[i])
-                    i += 1
-                }
+/** Hides recognized emphasis markers in editable note fields while keeping cursor offsets mapped. */
+object MarkdownInlineVisualTransformation : VisualTransformation {
+    private data class EmphasisSpan(
+        val start: Int,
+        val contentStart: Int,
+        val contentEnd: Int,
+        val end: Int,
+        val bold: Boolean,
+        val italic: Boolean,
+        val underline: Boolean = false
+    )
+
+    override fun filter(text: AnnotatedString): TransformedText {
+        val source = text.text
+        val spans = findEmphasisSpans(source)
+        if (spans.isEmpty()) return TransformedText(text, OffsetMapping.Identity)
+
+        val hidden = BooleanArray(source.length)
+        spans.forEach { span ->
+            for (index in span.start until span.contentStart) hidden[index] = true
+            for (index in span.contentEnd until span.end) hidden[index] = true
+        }
+
+        val originalToTransformed = IntArray(source.length + 1)
+        val transformedToOriginal = mutableListOf(0)
+        val builder = AnnotatedString.Builder()
+        var transformedIndex = 0
+        for (index in source.indices) {
+            originalToTransformed[index] = transformedIndex
+            if (hidden[index]) {
+                transformedToOriginal[transformedIndex] = index + 1
+            } else {
+                if (transformedIndex == 0) transformedToOriginal[0] = index
+                builder.append(source[index])
+                transformedIndex++
+                transformedToOriginal.add(index + 1)
             }
         }
+        originalToTransformed[source.length] = transformedIndex
+
+        spans.forEach { span ->
+            val start = originalToTransformed[span.contentStart]
+            val end = originalToTransformed[span.contentEnd]
+            if (start < end) {
+                builder.addStyle(
+                    SpanStyle(
+                        fontWeight = if (span.bold) FontWeight.Bold else null,
+                        fontStyle = if (span.italic) FontStyle.Italic else null,
+                        textDecoration = if (span.underline) TextDecoration.Underline else null
+                    ),
+                    start,
+                    end
+                )
+            }
+        }
+
+        val transformed = builder.toAnnotatedString()
+        val offsetMapping = object : OffsetMapping {
+            override fun originalToTransformed(offset: Int): Int =
+                originalToTransformed[offset.coerceIn(0, source.length)]
+
+            override fun transformedToOriginal(offset: Int): Int =
+                transformedToOriginal[offset.coerceIn(0, transformedToOriginal.lastIndex)]
+        }
+        return TransformedText(transformed, offsetMapping)
     }
+
+    private fun findEmphasisSpans(text: String): List<EmphasisSpan> {
+        val spans = mutableListOf<EmphasisSpan>()
+        var index = 0
+        while (index < text.length) {
+            if (text[index] == '_' && text.startsWith("__", index) && !isEscaped(text, index)) {
+                val contentStart = index + 2
+                val close = findClosingMarker(text, contentStart, "__")
+                if (close != null) {
+                    val content = text.substring(contentStart, close)
+                    val before = text.getOrNull(index - 1)
+                    val after = text.getOrNull(close + 2)
+                    val safeBoundaries = !before.isWordCharacter() && !after.isWordCharacter()
+                    if (content.isNotBlank() && !content.first().isWhitespace() && !content.last().isWhitespace() &&
+                        safeBoundaries
+                    ) {
+                        spans += EmphasisSpan(
+                            start = index,
+                            contentStart = contentStart,
+                            contentEnd = close,
+                            end = close + 2,
+                            bold = false,
+                            italic = false,
+                            underline = true
+                        )
+                        index = close + 2
+                        continue
+                    }
+                }
+                index += 2
+                continue
+            }
+            if (text[index] != '*' || isEscaped(text, index)) {
+                index++
+                continue
+            }
+
+            val marker = when {
+                text.startsWith("***", index) -> "***"
+                text.startsWith("**", index) -> "**"
+                else -> "*"
+            }
+            val contentStart = index + marker.length
+            val close = findClosingMarker(text, contentStart, marker)
+            if (close == null) {
+                index += marker.length
+                continue
+            }
+
+            val content = text.substring(contentStart, close)
+            val before = text.getOrNull(index - 1)
+            val after = text.getOrNull(close + marker.length)
+            val safeItalicBoundaries = marker != "*" ||
+                (!before.isWordCharacter() && !after.isWordCharacter())
+            if (content.isBlank() || content.first().isWhitespace() || content.last().isWhitespace() ||
+                !safeItalicBoundaries
+            ) {
+                index = close + marker.length
+                continue
+            }
+
+            spans += EmphasisSpan(
+                start = index,
+                contentStart = contentStart,
+                contentEnd = close,
+                end = close + marker.length,
+                bold = marker.length >= 2,
+                italic = marker.length == 1 || marker.length == 3
+            )
+            index = close + marker.length
+        }
+        return spans
+    }
+
+    private fun findClosingMarker(text: String, from: Int, marker: String): Int? {
+        var cursor = from
+        while (cursor < text.length) {
+            val found = text.indexOf(marker, cursor)
+            if (found < 0) return null
+            if (!isEscaped(text, found) &&
+                (marker != "*" || !text.startsWith("**", found)) &&
+                text.substring(from, found).isNotBlank() &&
+                !text[found - 1].isWhitespace()
+            ) {
+                return found
+            }
+            cursor = found + marker.length
+        }
+        return null
+    }
+
+    private fun isEscaped(text: String, index: Int): Boolean {
+        var slashCount = 0
+        var cursor = index - 1
+        while (cursor >= 0 && text[cursor] == '\\') {
+            slashCount++
+            cursor--
+        }
+        return slashCount % 2 == 1
+    }
+
+    private fun Char?.isWordCharacter(): Boolean = this?.let { it.isLetterOrDigit() || it == '_' } == true
 }
 
 /**
@@ -603,6 +726,7 @@ fun NoteTableBlockCard(
                                             onRowsChange(updated)
                                         },
                                         textStyle = cellTextStyle,
+                                        visualTransformation = MarkdownInlineVisualTransformation,
                                         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                                         modifier = Modifier
                                             .fillMaxWidth()

@@ -2,6 +2,8 @@ package com.rush.flashcards
 
 import com.rush.flashcards.data.local.entity.NoteBlock
 import com.rush.flashcards.data.local.entity.NoteBlockType
+import com.rush.flashcards.data.local.entity.NoteRichCodec
+import com.rush.flashcards.data.local.entity.NoteRichDocument
 import com.rush.flashcards.domain.NoteOutlineManager
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
@@ -318,6 +320,63 @@ class NoteOutlineManagerTest {
 
         assertEquals(NoteBlockType.PARAGRAPH, blocks[8].type)
         assertEquals("See [KDIGO Guidelines](https://kdigo.org) for 2 * 3 = 6 and snake_case_ref.", blocks[8].text)
+    }
+
+    @Test
+    fun `single item markdown paste converts while literal multiplication and wildcard asterisks remain plain text`() {
+        val bullet = NoteOutlineManager.parsePastedTextIntoBlocks("- one item")
+        assertEquals(1, bullet.size)
+        assertEquals(NoteBlockType.BULLET_LIST, bullet.single().type)
+        assertEquals("one item", bullet.single().text)
+
+        val numbered = NoteOutlineManager.parsePastedTextIntoBlocks("1. first item")
+        assertEquals(NoteBlockType.NUMBERED_LIST, numbered.single().type)
+        assertEquals("first item", numbered.single().text)
+
+        val inline = NoteOutlineManager.parsePastedTextIntoBlocks("**Bold** and *italic*")
+        assertEquals(1, inline.size)
+        assertEquals(NoteBlockType.PARAGRAPH, inline.single().type)
+        assertEquals("**Bold** and *italic*", inline.single().text)
+
+        val mixed = NoteOutlineManager.parsePastedTextIntoBlocks("  Keep this line\n**Bold**\nKeep two spaces  ")
+        assertEquals("  Keep this line\n**Bold**\nKeep two spaces  ", mixed.single().text)
+
+        val literal = "Dosage is 2 * 3; formula x*y*z; wildcard a*"
+        org.junit.Assert.assertFalse(NoteOutlineManager.containsMarkdownSyntax(literal))
+        assertEquals(literal, NoteOutlineManager.parsePastedTextIntoBlocks(literal).single().text)
+    }
+
+    @Test
+    fun `extractInsertedText finds pasted text when it replaces an existing selection`() {
+        assertEquals(
+            "**new** and *styled*",
+            NoteOutlineManager.extractInsertedText("Keep this phrase", "Keep **new** and *styled*")
+        )
+        assertEquals("# Title\n- item", NoteOutlineManager.extractInsertedText("", "# Title\n- item"))
+        assertNull(NoteOutlineManager.extractInsertedText("same text", "same text"))
+
+        org.junit.Assert.assertTrue(
+            NoteOutlineManager.matchesClipboardPaste(
+                previousText = "# Old",
+                currentText = "# New",
+                selectionStart = 0,
+                selectionEnd = 5,
+                clipboardText = "# New"
+            )
+        )
+    }
+
+    @Test
+    fun `markdown paste blocks retain editable formatting through note serialization`() {
+        val pasted = "# Topic\n\n**Bold** and *italic*\n\n- bullet\n1. numbered"
+        val document = NoteRichDocument(blocks = NoteOutlineManager.parsePastedTextIntoBlocks(pasted))
+
+        val restored = NoteRichCodec.decode(NoteRichCodec.encode(document))
+        assertEquals(document, restored)
+        assertEquals(NoteBlockType.HEADING, restored.blocks[0].type)
+        assertEquals("**Bold** and *italic*", restored.blocks[1].text)
+        assertEquals(NoteBlockType.BULLET_LIST, restored.blocks[2].type)
+        assertEquals(NoteBlockType.NUMBERED_LIST, restored.blocks[3].type)
     }
 
     @Test

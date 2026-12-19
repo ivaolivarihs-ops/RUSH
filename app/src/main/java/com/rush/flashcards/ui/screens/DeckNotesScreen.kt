@@ -52,6 +52,7 @@ import com.rush.flashcards.data.local.entity.NoteTextAlign
 import com.rush.flashcards.domain.NoteOutlineManager
 import com.rush.flashcards.ui.components.DeckNotesNavigationPane
 import com.rush.flashcards.ui.components.FormattedNoteText
+import com.rush.flashcards.ui.components.MarkdownInlineVisualTransformation
 import com.rush.flashcards.ui.components.NoteImageBlockCard
 import com.rush.flashcards.ui.components.NoteTableBlockCard
 import com.rush.flashcards.ui.components.RichNoteFormattingToolbar
@@ -622,6 +623,85 @@ private fun NoteEditorView(
         )
     }
 
+    fun insertPastedText(
+        pastedText: String,
+        targetBlockId: String? = activeBlockId,
+        selection: TextRange? = targetBlockId?.let { textSelections[it] }
+    ) {
+        if (pastedText.isEmpty()) return
+        val targetBlock = docDraft.blocks.firstOrNull {
+            it.id == targetBlockId && isEditableTextBlock(it.type)
+        }
+        val align = targetBlock?.align ?: NoteTextAlign.LEFT
+        val tableRows = NoteOutlineManager.parseTableFromClipboard(pastedText)
+        val markdownDetected = NoteOutlineManager.containsMarkdownSyntax(pastedText)
+        val normalizedClipboard = normalizeClipboardLineEndings(pastedText).trim('\n')
+        val cachedColumnWidths = if (tableRows != null && NoteTableClipboardCache.lastTsv == normalizedClipboard) {
+            NoteTableClipboardCache.lastColumnWidthsDp
+        } else {
+            emptyList()
+        }
+        val parsedBlocks = when {
+            tableRows != null -> listOf(
+                NoteBlock(
+                    type = NoteBlockType.TABLE,
+                    tableRows = tableRows,
+                    tableColumnWidthsDp = cachedColumnWidths
+                )
+            )
+            markdownDetected -> NoteOutlineManager.parsePastedTextIntoBlocks(pastedText, align)
+            else -> emptyList()
+        }
+        val isStructuredPaste = tableRows != null || parsedBlocks.any { it.type != NoteBlockType.PARAGRAPH } ||
+            parsedBlocks.size > 1
+
+        if (targetBlock == null) {
+            val blocksToInsert = parsedBlocks.ifEmpty {
+                listOf(NoteBlock(type = NoteBlockType.PARAGRAPH, text = pastedText, align = align))
+            }
+            insertBlocksAfterActive(blocksToInsert)
+            return
+        }
+
+        val safeSelection = selection ?: TextRange(targetBlock.text.length)
+        val start = safeSelection.min.coerceIn(0, targetBlock.text.length)
+        val end = safeSelection.max.coerceIn(start, targetBlock.text.length)
+
+        if (isStructuredPaste && parsedBlocks.isNotEmpty()) {
+            val prefix = targetBlock.text.substring(0, start)
+            val suffix = targetBlock.text.substring(end)
+            val replacement = buildList {
+                if (prefix.isNotEmpty()) add(targetBlock.copy(text = prefix))
+                addAll(parsedBlocks)
+                if (suffix.isNotEmpty()) add(targetBlock.copy(text = suffix))
+            }
+            val blockIndex = docDraft.blocks.indexOfFirst { it.id == targetBlock.id }
+            if (blockIndex >= 0) {
+                val updated = docDraft.blocks.toMutableList().apply {
+                    removeAt(blockIndex)
+                    addAll(blockIndex, replacement)
+                }
+                docDraft = docDraft.copy(blocks = updated)
+                val focusBlock = replacement.getOrNull(if (prefix.isNotEmpty()) 1 else 0)
+                activeBlockId = focusBlock?.id ?: replacement.lastOrNull()?.id
+                focusBlock?.let { textSelections = textSelections + (it.id to TextRange(it.text.length)) }
+            }
+            return
+        }
+
+        val insertedText = if (markdownDetected) {
+            NoteOutlineManager.normalizeInlineMarkdown(pastedText)
+        } else {
+            pastedText
+        }
+        val nextText = targetBlock.text.substring(0, start) + insertedText + targetBlock.text.substring(end)
+        docDraft = docDraft.copy(
+            blocks = docDraft.blocks.map { if (it.id == targetBlock.id) it.copy(text = nextText) else it }
+        )
+        activeBlockId = targetBlock.id
+        textSelections = textSelections + (targetBlock.id to TextRange(start + insertedText.length))
+    }
+
     fun handlePasteFromClipboard() {
         if (!isEditing) return
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
@@ -658,96 +738,9 @@ private fun NoteEditorView(
         }
         val pastedText = item.coerceToText(context)?.toString().orEmpty()
         if (pastedText.isEmpty()) return
-
-        // Preserve structured tables (TSV from RUSH / Google Docs / Sheets or Markdown pipe tables)
-        val parsedTableRows = NoteOutlineManager.parseTableFromClipboard(pastedText)
-        if (parsedTableRows != null) {
-            val normalizedInput = pastedText.replace("\r\n", "\n").replace('\r', '\n').trim('\n')
-            val cachedWidths = if (NoteTableClipboardCache.lastTsv == normalizedInput) {
-                NoteTableClipboardCache.lastColumnWidthsDp
-            } else {
-                emptyList()
-            }
-            val pastedTableBlock = NoteBlock(
-                type = NoteBlockType.TABLE,
-                tableRows = parsedTableRows,
-                tableColumnWidthsDp = cachedWidths
-            )
-            insertBlocksAfterActive(listOf(pastedTableBlock))
-            return
-        }
-
-        val targetId = activeBlockId
-        val targetBlock = docDraft.blocks.firstOrNull { it.id == targetId && isEditableTextBlock(it.type) }
-        val align = targetBlock?.align ?: NoteTextAlign.LEFT
-        val parsedBlocks = NoteOutlineManager.parsePastedTextIntoBlocks(pastedText, align)
-        val containsStructuredBlocks = parsedBlocks.any { it.type == NoteBlockType.HEADING } || parsedBlocks.size > 1
-
-        if (targetBlock != null && containsStructuredBlocks && parsedBlocks.isNotEmpty()) {
-            val sel = textSelections[targetBlock.id] ?: TextRange(targetBlock.text.length)
-            val start = sel.min.coerceIn(0, targetBlock.text.length)
-            val end = sel.max.coerceIn(start, targetBlock.text.length)
-            val beforeText = targetBlock.text.substring(0, start).trimEnd()
-            val afterText = targetBlock.text.substring(end).trimStart()
-
-            val replacement = buildList {
-                if (beforeText.isNotBlank()) {
-                    add(targetBlock.copy(text = beforeText))
-                }
-                addAll(parsedBlocks)
-                if (afterText.isNotBlank()) {
-                    add(NoteBlock(type = NoteBlockType.PARAGRAPH, text = afterText, align = align))
-                }
-            }
-            val idx = docDraft.blocks.indexOfFirst { it.id == targetBlock.id }
-            if (idx >= 0) {
-                val mutable = docDraft.blocks.toMutableList()
-                mutable.removeAt(idx)
-                mutable.addAll(idx, replacement)
-                docDraft = docDraft.copy(blocks = mutable)
-                activeBlockId = replacement.last().id
-            }
-        } else if (targetBlock != null) {
-            val sel = textSelections[targetBlock.id] ?: TextRange(targetBlock.text.length)
-            val start = sel.min.coerceIn(0, targetBlock.text.length)
-            val end = sel.max.coerceIn(start, targetBlock.text.length)
-            val nextText = buildString {
-                append(targetBlock.text.substring(0, start))
-                append(pastedText)
-                append(targetBlock.text.substring(end))
-            }
-            val inlineHeading = if (targetBlock.type == NoteBlockType.PARAGRAPH) {
-                NoteOutlineManager.parseMarkdownHeadingPrefix(nextText)
-            } else {
-                null
-            }
-            if (inlineHeading != null) {
-                docDraft = docDraft.copy(
-                    blocks = docDraft.blocks.map {
-                        if (it.id == targetBlock.id) {
-                            it.copy(
-                                type = NoteBlockType.HEADING,
-                                headingLevel = inlineHeading.level,
-                                text = inlineHeading.strippedText.trim()
-                            )
-                        } else {
-                            it
-                        }
-                    }
-                )
-                textSelections = textSelections + (targetBlock.id to TextRange(inlineHeading.strippedText.trim().length))
-            } else {
-                docDraft = docDraft.copy(
-                    blocks = docDraft.blocks.map { if (it.id == targetBlock.id) it.copy(text = nextText) else it }
-                )
-                textSelections = textSelections + (targetBlock.id to TextRange(start + pastedText.length))
-            }
-        } else {
-            val toInsert = parsedBlocks.ifEmpty {
-                listOf(NoteBlock(type = NoteBlockType.PARAGRAPH, text = pastedText))
-            }
-            insertBlocksAfterActive(toInsert)
-        }
+        val targetBlock = docDraft.blocks.firstOrNull { it.id == activeBlockId && isEditableTextBlock(it.type) }
+        val selection = targetBlock?.let { textSelections[it.id] ?: TextRange(it.text.length) }
+        insertPastedText(pastedText, targetBlock?.id, selection)
     }
 
     Column(
@@ -1166,6 +1159,48 @@ private fun NoteEditorView(
                                     BasicTextField(
                                         value = fieldValue,
                                         onValueChange = { nextVal ->
+                                            val selectionReplaced = fieldValue.selection.start != fieldValue.selection.end
+                                            val textDelta = nextVal.text.length - fieldValue.text.length
+                                            val likelyPaste = selectionReplaced || kotlin.math.abs(textDelta) >= 3
+                                            val clipboardText = if (likelyPaste && nextVal.text != fieldValue.text) {
+                                                readClipboardText(context)
+                                            } else null
+                                            if (clipboardText != null &&
+                                                NoteOutlineManager.containsMarkdownSyntax(clipboardText) &&
+                                                NoteOutlineManager.matchesClipboardPaste(
+                                                    previousText = fieldValue.text,
+                                                    currentText = nextVal.text,
+                                                    selectionStart = fieldValue.selection.start,
+                                                    selectionEnd = fieldValue.selection.end,
+                                                    clipboardText = clipboardText
+                                                )
+                                            ) {
+                                                insertPastedText(clipboardText, block.id, fieldValue.selection)
+                                                return@BasicTextField
+                                            }
+
+                                            if (nextVal.text.length < fieldValue.text.length) {
+                                                val markerSafeEdit = NoteOutlineManager.sanitizeMarkerBoundaryBackspace(
+                                                    oldText = fieldValue.text,
+                                                    newText = nextVal.text,
+                                                    newCursorOffset = nextVal.selection.start
+                                                )
+                                                if (markerSafeEdit != null) {
+                                                    val safeValue = TextFieldValue(
+                                                        text = markerSafeEdit.text,
+                                                        selection = TextRange(markerSafeEdit.cursorOffset)
+                                                    )
+                                                    fieldValue = safeValue
+                                                    textSelections = textSelections + (block.id to safeValue.selection)
+                                                    docDraft = docDraft.copy(
+                                                        blocks = docDraft.blocks.map {
+                                                            if (it.id == block.id) it.copy(text = safeValue.text) else it
+                                                        }
+                                                    )
+                                                    return@BasicTextField
+                                                }
+                                            }
+
                                             // Detect pasted table directly into an active text field
                                             if (nextVal.text.length - block.text.length >= 3) {
                                                 val parsedTable = NoteOutlineManager.parseTableFromClipboard(nextVal.text)
@@ -1272,6 +1307,7 @@ private fun NoteEditorView(
                                             textAlign = resolvedAlign,
                                             color = MaterialTheme.colorScheme.onBackground
                                         ),
+                                        visualTransformation = MarkdownInlineVisualTransformation,
                                         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                                         modifier = Modifier
                                             .weight(1f)
@@ -1668,6 +1704,16 @@ private fun NoteEditorView(
         )
     }
 }
+
+private fun readClipboardText(context: Context): String? {
+    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return null
+    val clip = clipboard.primaryClip ?: return null
+    if (clip.itemCount == 0) return null
+    return runCatching { clip.getItemAt(0).coerceToText(context)?.toString() }.getOrNull()
+}
+
+private fun normalizeClipboardLineEndings(text: String): String =
+    text.replace("\r\n", "\n").replace('\r', '\n')
 
 private fun isEditableTextBlock(type: NoteBlockType): Boolean =
     type == NoteBlockType.HEADING ||

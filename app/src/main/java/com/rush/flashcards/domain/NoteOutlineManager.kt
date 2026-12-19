@@ -67,7 +67,7 @@ object NoteOutlineManager {
     private val singleUnderscoreItalicRegex = Regex("""(?<![A-Za-z0-9_])_([^\s_](?:[^_\n]*?[^\s_])?)_(?![A-Za-z0-9_])""")
     private val inlineBoldRegex = Regex("""\*\*([^\s*](?:[^\n]*?[^\s*])?)\*\*""")
     private val inlineBoldItalicRegex = Regex("""\*\*\*([^\s*](?:[^\n]*?[^\s*])?)\*\*\*""")
-    private val inlineItalicRegex = Regex("""(?<!\*)\*([^\s*](?:[^*\n]*?[^\s*])?)\*(?!\*)""")
+    private val inlineItalicRegex = Regex("""(?<![\w*])\*([^\s*](?:[^*\n]*?[^\s*])?)\*(?![\w*])""")
     private val inlineStrikeRegex = Regex("""~~([^\s~](?:[^\n]*?[^\s~])?)~~""")
     private val inlineCodeRegex = Regex("""`([^`\n]+)`""")
     private val escapedMarkdownSymbolRegex = Regex("""\\([#\[\]\(\)>+])""")
@@ -222,6 +222,44 @@ object NoteOutlineManager {
             inlineCodeRegex.containsMatchIn(normalized) ||
             markdownLinkRegex.containsMatchIn(normalized) ||
             markdownImageRegex.containsMatchIn(normalized)
+    }
+
+    /** Returns the text inserted by a single edit, including replacement of a selection. */
+    fun extractInsertedText(previousText: String, currentText: String): String? {
+        if (previousText == currentText) return null
+        var prefixLength = 0
+        val sharedLimit = minOf(previousText.length, currentText.length)
+        while (prefixLength < sharedLimit && previousText[prefixLength] == currentText[prefixLength]) {
+            prefixLength++
+        }
+
+        var previousEnd = previousText.length
+        var currentEnd = currentText.length
+        while (previousEnd > prefixLength && currentEnd > prefixLength &&
+            previousText[previousEnd - 1] == currentText[currentEnd - 1]
+        ) {
+            previousEnd--
+            currentEnd--
+        }
+        return currentText.substring(prefixLength, currentEnd)
+    }
+
+    /** Confirms a keyboard paste using the previous selection, with a diff fallback for IME normalization. */
+    fun matchesClipboardPaste(
+        previousText: String,
+        currentText: String,
+        selectionStart: Int,
+        selectionEnd: Int,
+        clipboardText: String
+    ): Boolean {
+        val start = minOf(selectionStart, selectionEnd).coerceIn(0, previousText.length)
+        val end = maxOf(selectionStart, selectionEnd).coerceIn(start, previousText.length)
+        val expected = previousText.substring(0, start) + clipboardText + previousText.substring(end)
+        fun normalizeLines(value: String) = value.replace("\r\n", "\n").replace('\r', '\n')
+        if (normalizeLines(expected) == normalizeLines(currentText)) return true
+        return extractInsertedText(previousText, currentText)?.let {
+            normalizeLines(it) == normalizeLines(clipboardText)
+        } == true
     }
 
     /**
@@ -672,8 +710,8 @@ object NoteOutlineManager {
 
         fun flushParagraph() {
             if (paragraphBuffer.isEmpty()) return
-            val joined = paragraphBuffer.joinToString("\n").trim()
-            if (joined.isNotEmpty()) {
+            val joined = paragraphBuffer.joinToString("\n")
+            if (joined.isNotBlank()) {
                 result.add(
                     NoteBlock(
                         type = NoteBlockType.PARAGRAPH,
