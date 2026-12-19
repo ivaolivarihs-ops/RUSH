@@ -127,7 +127,7 @@ class DeckNotesAndApkgTest {
     }
 
     @Test
-    fun `apkg notes metadata v2 sanitizes image paths, omits original PDF for portable export, and reads legacy v1 array`() {
+    fun `apkg notes metadata v2 sanitizes attachment paths, retains original PDF, and reads legacy v1 array`() {
         val manager = ApkgPackageManager()
         val noteWithPath = DeckNoteEntity(
             id = "n_att",
@@ -177,9 +177,11 @@ class DeckNotesAndApkgTest {
         assertEquals("abc123", envelope.attachments.first { it.fileName == "chart_1.webp" }.sha256)
 
         val decodedDoc = NoteRichCodec.decode(envelope.notes.first().contentJson)
-        assertEquals(2, decodedDoc.blocks.size)
+        assertEquals(3, decodedDoc.blocks.size)
         assertEquals(NoteBlockType.IMAGE, decodedDoc.blocks[1].type)
         assertEquals("chart_1.webp", decodedDoc.blocks[1].attachmentFileName)
+        assertEquals(NoteBlockType.DOCUMENT, decodedDoc.blocks[2].type)
+        assertEquals("handout_1.pdf", decodedDoc.blocks[2].attachmentFileName)
 
         val syncJson = manager.buildNotesMetaJson(
             notes = listOf(noteWithPath),
@@ -193,8 +195,7 @@ class DeckNotesAndApkgTest {
                     sizeBytes = 4096L,
                     sha256 = "def456"
                 )
-            ),
-            includeOriginalPdf = true
+            )
         )
         val syncEnvelope = manager.parseNotesMetadataEnvelope(syncJson)
         assertEquals(2, syncEnvelope.attachments.size)
@@ -213,7 +214,7 @@ class DeckNotesAndApkgTest {
     }
 
     @Test
-    fun `converted PDF sidecar attachment references survive backups and portable APKG keeps converted media only`() {
+    fun `PDF and converted sidecar attachments survive backups and APKG export`() {
         val converted = NoteRichDocument(
             blocks = listOf(
                 NoteBlock(type = NoteBlockType.HEADING, text = "Page heading"),
@@ -244,11 +245,8 @@ class DeckNotesAndApkgTest {
 
         val portable = ApkgPackageManager().sanitizeNoteEntityForPortableExport(note)
         val portableDocument = NoteRichCodec.decode(portable.contentJson)
-        assertTrue(portableDocument.blocks.none { it.attachmentFileName == "source.pdf" })
-        assertTrue(portableDocument.blocks.any { it.attachmentFileName == "page_1.webp" })
-
-        val sync = ApkgPackageManager().sanitizeNoteEntityForPortableExport(note, includeOriginalPdf = true)
-        assertEquals(fullReferences, NoteRichCodec.extractAttachmentFileNames(NoteRichCodec.decode(sync.contentJson)))
+        assertTrue(portableDocument.blocks.any { it.attachmentFileName == "source.pdf" })
+        assertEquals(fullReferences, NoteRichCodec.extractAttachmentFileNames(portableDocument))
     }
 
     @Test

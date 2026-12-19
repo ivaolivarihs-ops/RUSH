@@ -10,6 +10,10 @@ import android.net.Uri
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.util.LruCache
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.TextRecognizer
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -73,7 +77,6 @@ import com.rush.flashcards.data.local.entity.NoteBlockType
 import com.rush.flashcards.data.local.entity.NoteTextAlign
 import com.rush.flashcards.data.importer.InAppDocumentPreviewContent
 import com.rush.flashcards.data.importer.NoteDocumentParser
-import com.rush.flashcards.data.importer.PdfNoteConversionEngine
 import com.rush.flashcards.domain.NoteOutlineItem
 import com.rush.flashcards.data.local.entity.NoteRichCodec
 import com.rush.flashcards.data.local.entity.NoteRichDocument
@@ -82,6 +85,9 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import java.io.File
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -96,10 +102,39 @@ fun FormattedNoteText(
     style: TextStyle,
     color: Color,
     textAlign: NoteTextAlign = NoteTextAlign.LEFT,
+    searchQuery: String = "",
+    searchMatchStarts: List<Int> = emptyList(),
+    selectedSearchMatch: Int? = null,
     modifier: Modifier = Modifier
 ) {
-    val annotated = remember(text) {
+    val baseAnnotated = remember(text) {
         MarkdownInlineVisualTransformation.filter(AnnotatedString(text)).text
+    }
+    val resolvedSearchStarts = remember(baseAnnotated, searchQuery, searchMatchStarts) {
+        if (searchMatchStarts.isNotEmpty() || searchQuery.isBlank()) searchMatchStarts else buildList {
+            var startAt = 0
+            while (startAt <= baseAnnotated.length - searchQuery.length) {
+                val start = baseAnnotated.text.indexOf(searchQuery, startAt, ignoreCase = true)
+                if (start < 0) break
+                add(start)
+                startAt = start + searchQuery.length
+            }
+        }
+    }
+    val annotated = remember(baseAnnotated, searchQuery, resolvedSearchStarts, selectedSearchMatch) {
+        if (searchQuery.isBlank() || resolvedSearchStarts.isEmpty()) baseAnnotated else buildAnnotatedString {
+            append(baseAnnotated)
+            resolvedSearchStarts.forEachIndexed { index, start ->
+                val end = start + searchQuery.length
+                if (start >= 0 && end <= length) {
+                    addStyle(
+                        SpanStyle(background = if (index == selectedSearchMatch) Color(0xFFFFB74D) else Color(0xFFFFF176)),
+                        start,
+                        end
+                    )
+                }
+            }
+        }
     }
     val resolvedAlign = when (textAlign) {
         NoteTextAlign.LEFT -> TextAlign.Start
@@ -502,6 +537,7 @@ private const val MAX_TABLE_COL_WIDTH_DP = 360f
 fun NoteTableBlockCard(
     block: NoteBlock,
     onRowsChange: (List<List<String>>) -> Unit,
+    searchQuery: String = "",
     onRemoveBlock: () -> Unit,
     isPreviewMode: Boolean = false,
     isActive: Boolean = false,
@@ -728,7 +764,8 @@ fun NoteTableBlockCard(
                                     FormattedNoteText(
                                         text = cellValue.ifBlank { " " },
                                         style = cellTextStyle,
-                                        color = MaterialTheme.colorScheme.onSurface
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        searchQuery = searchQuery
                                     )
                                 } else {
                                     BasicTextField(
@@ -1271,14 +1308,13 @@ private fun BoxScope.ImageEdgeResizeHandle(
 
 /**
  * Lightweight inline document attachment strip embedded directly in the document flow
- * without heavy outer card wrappers, preserving inline lazy PDF rendering and external open.
+ * without heavy outer card wrappers; tapping the attachment opens the in-app document viewer.
  */
 @Composable
 fun NoteDocumentAttachmentCard(
     block: NoteBlock,
     documentFile: File?,
     attachmentFileProvider: (String) -> File?,
-    onSaveFallbackImage: suspend (Bitmap) -> NoteBlock?,
     onAddImageFromUri: suspend (Uri) -> NoteBlock?,
     onExportOriginal: () -> Unit,
     onSaveRichContent: (String) -> Unit,
@@ -1294,7 +1330,6 @@ fun NoteDocumentAttachmentCard(
     val isPdf = block.attachmentMimeType?.contains("pdf", ignoreCase = true) == true ||
         fileName.endsWith(".pdf", ignoreCase = true)
     var showFullViewer by remember(block.id) { mutableStateOf(false) }
-    var showPreview by remember(block.id) { mutableStateOf(false) }
 
     Column(
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -1306,7 +1341,7 @@ fun NoteDocumentAttachmentCard(
             shape = RoundedCornerShape(10.dp),
             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
             border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
-            modifier = Modifier.fillMaxWidth().clickable { showFullViewer = true }
+            modifier = Modifier.fillMaxWidth().clickable(enabled = documentFile?.exists() == true) { showFullViewer = true }
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -1339,13 +1374,6 @@ fun NoteDocumentAttachmentCard(
                     )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                    IconButton(
-                        onClick = { showPreview = true },
-                        enabled = documentFile != null && documentFile.exists(),
-                        modifier = Modifier.size(30.dp)
-                    ) {
-                        Icon(Icons.Rounded.Visibility, contentDescription = "View document in RUSH", modifier = Modifier.size(17.dp))
-                    }
                     if (!isPreviewMode) {
                         if (onMoveUp != null) {
                             IconButton(onClick = onMoveUp, enabled = canMoveUp, modifier = Modifier.size(26.dp)) {
@@ -1370,18 +1398,16 @@ fun NoteDocumentAttachmentCard(
             }
         }
 
-        if (showPreview || showFullViewer) {
+        if (showFullViewer) {
             DocumentAttachmentViewer(
                 file = documentFile,
                 fileName = fileName,
                 mimeType = block.attachmentMimeType.orEmpty(),
                 savedRichContent = block.text,
                 attachmentFileProvider = attachmentFileProvider,
-                onSaveFallbackImage = onSaveFallbackImage,
                 onAddImageFromUri = onAddImageFromUri,
                 onExportOriginal = onExportOriginal,
-                previewOnly = showPreview,
-                onDismiss = { showPreview = false; showFullViewer = false },
+                onDismiss = { showFullViewer = false },
                 onSaveRichContent = onSaveRichContent
             )
         }
@@ -1395,25 +1421,19 @@ private fun DocumentAttachmentViewer(
     mimeType: String,
     savedRichContent: String,
     attachmentFileProvider: (String) -> File?,
-    onSaveFallbackImage: suspend (Bitmap) -> NoteBlock?,
     onAddImageFromUri: suspend (Uri) -> NoteBlock?,
     onExportOriginal: () -> Unit,
-    previewOnly: Boolean,
     onDismiss: () -> Unit,
     onSaveRichContent: (String) -> Unit
 ) {
     val isPdf = mimeType.contains("pdf", true) || fileName.endsWith(".pdf", true)
     var parsed by remember(file, fileName, savedRichContent) { mutableStateOf<InAppDocumentPreviewContent?>(null) }
-    var isEditing by remember(previewOnly) { mutableStateOf(false) }
-    var isViewingConverted by remember(previewOnly) { mutableStateOf(false) }
+    var isEditing by remember(file, fileName) { mutableStateOf(false) }
     var changedBlocks by remember(file, fileName, savedRichContent) { mutableStateOf<List<NoteBlock>>(emptyList()) }
     var search by remember { mutableStateOf("") }
     var currentMatch by remember { mutableIntStateOf(0) }
     var pdfMatches by remember(file, search) { mutableStateOf<List<PdfSearchHit>>(emptyList()) }
-    var isConverting by remember { mutableStateOf(false) }
-    var conversionProgress by remember { mutableFloatStateOf(0f) }
-    var conversionProgressLabel by remember { mutableStateOf("") }
-    var conversionError by remember { mutableStateOf<String?>(null) }
+    var isSearchVisible by remember(file, fileName) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var activeEditBlockIndex by remember(file, savedRichContent) { mutableIntStateOf(0) }
@@ -1468,8 +1488,8 @@ private fun DocumentAttachmentViewer(
     LaunchedEffect(matches, currentMatch) {
         if (matches.isNotEmpty()) scrollState.animateScrollToItem(matches[currentMatch.coerceIn(matches.indices)].first)
     }
-    LaunchedEffect(file, search, isPdf, isViewingConverted) {
-        pdfMatches = if (isPdf && !isViewingConverted && !search.isBlank() && file != null) {
+    LaunchedEffect(file, search, isPdf) {
+        pdfMatches = if (isPdf && search.isNotBlank() && file != null) {
             withContext(Dispatchers.IO) { searchPdfFile(file, search) }
         } else emptyList()
         currentMatch = 0
@@ -1477,84 +1497,42 @@ private fun DocumentAttachmentViewer(
     val totalMatches = if (isPdf) pdfMatches.size else matches.size
 
     Dialog(
-        onDismissRequest = { if (!isConverting) onDismiss() },
-        properties = DialogProperties(usePlatformDefaultWidth = previewOnly)
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Surface(
-            shape = RoundedCornerShape(if (previewOnly) 20.dp else 0.dp),
+            shape = RoundedCornerShape(0.dp),
             color = MaterialTheme.colorScheme.background,
-            modifier = if (previewOnly) Modifier.fillMaxWidth() else Modifier.fillMaxSize()
+            modifier = Modifier.fillMaxSize()
         ) {
-            Column(Modifier.fillMaxSize().padding(horizontal = if (previewOnly) 12.dp else 0.dp)) {
+            Column(Modifier.fillMaxSize()) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)
                 ) {
                     Text(fileName, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                    if (!previewOnly && isPdf && file?.exists() == true) {
+                    if (isPdf && file?.exists() == true) {
                         IconButton(onClick = onExportOriginal) {
                             Icon(Icons.Rounded.FileDownload, contentDescription = "Export original PDF")
                         }
-                        TextButton(
-                            enabled = !isConverting,
-                            onClick = {
-                                if (isViewingConverted) {
-                                    isViewingConverted = false
-                                    isEditing = false
-                                } else if (changedBlocks.isNotEmpty()) {
-                                    isViewingConverted = true
-                                } else if (file != null && file.exists()) {
-                                    scope.launch {
-                                        isConverting = true
-                                        conversionProgress = 0f
-                                        conversionProgressLabel = "Preparing PDF…"
-                                        conversionError = null
-                                        runCatching {
-                                            PdfNoteConversionEngine.convert(file, onSaveFallbackImage) { completed, total ->
-                                                withContext(Dispatchers.Main.immediate) {
-                                                    conversionProgress = completed.toFloat() / total.coerceAtLeast(1)
-                                                    conversionProgressLabel = "Page $completed of $total"
-                                                }
-                                            }
-                                        }
-                                            .onSuccess { converted ->
-                                                changedBlocks = converted.blocks
-                                                parsed = InAppDocumentPreviewContent(fileName, "Converted PDF notes", converted.blocks)
-                                                onSaveRichContent(NoteRichCodec.encode(converted))
-                                                isViewingConverted = true
-                                            }
-                                            .onFailure { error -> conversionError = error.localizedMessage ?: "PDF conversion failed." }
-                                        isConverting = false
-                                    }
-                                }
-                            }
-                        ) {
-                            Text(when {
-                                isConverting -> "Converting…"
-                                isViewingConverted -> "Original PDF"
-                                changedBlocks.isNotEmpty() -> "Converted notes"
-                                else -> "Convert to notes"
-                            })
-                        }
                     }
-                    if (!previewOnly && (!isPdf || isViewingConverted)) {
+                    if (!isPdf) {
                         TextButton(onClick = { isEditing = !isEditing }) { Text(if (isEditing) "Cancel edit" else "Edit") }
                     }
-                    IconButton(onClick = onDismiss, enabled = !isConverting) { Icon(Icons.Rounded.Close, contentDescription = "Close document") }
+                    IconButton(onClick = { isSearchVisible = !isSearchVisible; if (!isSearchVisible) search = "" }) {
+                        Icon(Icons.Rounded.Search, contentDescription = if (isSearchVisible) "Close search" else "Search document")
+                    }
+                    IconButton(onClick = onDismiss) { Icon(Icons.Rounded.Close, contentDescription = "Close document") }
                 }
-                if (isConverting) {
-                    LinearProgressIndicator(progress = conversionProgress, modifier = Modifier.fillMaxWidth())
-                    Text(conversionProgressLabel, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
-                }
-                if (!previewOnly) {
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (isSearchVisible) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
                         OutlinedTextField(
                             value = search,
                             onValueChange = { search = it; currentMatch = 0 },
                             singleLine = true,
-                            label = { Text("Search in document") },
-                            modifier = Modifier.weight(1f)
+                            placeholder = { Text("Search document") },
+                            modifier = Modifier.widthIn(min = 150.dp, max = 230.dp).heightIn(max = 58.dp)
                         )
                         Text("${if (totalMatches == 0) 0 else currentMatch + 1} / $totalMatches", modifier = Modifier.padding(horizontal = 8.dp))
                         IconButton(onClick = { if (totalMatches > 0) currentMatch = (currentMatch - 1 + totalMatches) % totalMatches }, enabled = totalMatches > 0) {
@@ -1567,19 +1545,16 @@ private fun DocumentAttachmentViewer(
                     }
                 }
                 HorizontalDivider()
-                if (isPdf && !isViewingConverted) {
+                if (isPdf) {
                     if (file != null && file.exists()) {
                         LazyPdfDocumentViewer(
                             pdfFile = file,
                             searchMatches = pdfMatches,
                             selectedSearchMatch = currentMatch,
-                            fullDocumentView = !previewOnly,
+                            fullDocumentView = true,
                             modifier = Modifier.weight(1f).padding(12.dp)
                         )
                     } else Text("This PDF attachment is missing.", modifier = Modifier.padding(16.dp))
-                    if (search.isNotBlank() && Build.VERSION.SDK_INT < 35) {
-                        Text("Direct PDF search needs Android 15. Convert this PDF to searchable notes to search older Android versions.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
-                    }
                 } else {
                     val content = parsed
                     if (content == null) {
@@ -1741,7 +1716,7 @@ private fun DocumentAttachmentViewer(
                                             if (bitmap != null) {
                                                 Image(
                                                     bitmap = bitmap.asImageBitmap(),
-                                                    contentDescription = block.attachmentDisplayName ?: "Converted PDF page image",
+                                                    contentDescription = block.attachmentDisplayName ?: "Document page image",
                                                     contentScale = ContentScale.Fit,
                                                     modifier = Modifier.fillMaxWidth().heightIn(max = 540.dp)
                                                 )
@@ -1769,9 +1744,6 @@ private fun DocumentAttachmentViewer(
                             }) { Text("Save changes") }
                         }
                     }
-                }
-                conversionError?.let {
-                    Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
                 }
             }
         }
@@ -2065,39 +2037,90 @@ private class PdfRendererHolder private constructor(
     val pageCount: Int = renderer.pageCount
 
     suspend fun searchText(query: String): List<PdfSearchHit> = withContext(Dispatchers.IO) {
-        if (isClosed || Build.VERSION.SDK_INT < 35 || query.isBlank()) return@withContext emptyList()
+        if (isClosed || query.isBlank()) return@withContext emptyList()
         mutex.withLock {
             if (isClosed) return@withLock emptyList()
             val results = mutableListOf<PdfSearchHit>()
-            val variants = listOf(query, query.lowercase(), query.uppercase()).distinct()
-            for (pageIndex in 0 until pageCount) {
-                if (isClosed) break
-                runCatching {
-                    val page = renderer.openPage(pageIndex)
-                    try {
-                        val pageWidth = page.width.coerceAtLeast(1)
-                        val pageHeight = page.height.coerceAtLeast(1)
-                        variants.forEach { variant ->
-                            val method = page.javaClass.getMethod("searchText", String::class.java)
-                            val pageMatches = method.invoke(page, variant) as? List<*> ?: emptyList<Any>()
-                            pageMatches.forEach matchLoop@{ match ->
-                                val bounds = match?.javaClass?.getMethod("getBounds")?.invoke(match) as? List<*> ?: return@matchLoop
-                                bounds.filterIsInstance<RectF>().forEach { rect ->
-                                    if (rect.width() > 0f && rect.height() > 0f && results.none {
-                                            it.pageIndex == pageIndex && it.bounds == rect
-                                        }
-                                    ) results.add(PdfSearchHit(pageIndex, RectF(rect), pageWidth, pageHeight))
+            val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+            try {
+                for (pageIndex in 0 until pageCount) {
+                    if (isClosed) break
+                    runCatching {
+                        val page = renderer.openPage(pageIndex)
+                        try {
+                            val pageWidth = page.width.coerceAtLeast(1)
+                            val pageHeight = page.height.coerceAtLeast(1)
+                            if (Build.VERSION.SDK_INT >= 35) {
+                                val method = page.javaClass.getMethod("searchText", String::class.java)
+                                val pageMatches = method.invoke(page, query) as? List<*> ?: emptyList<Any>()
+                                pageMatches.forEach matchLoop@{ match ->
+                                    val bounds = match?.javaClass?.getMethod("getBounds")?.invoke(match) as? List<*> ?: return@matchLoop
+                                    bounds.filterIsInstance<RectF>().forEach { rect ->
+                                        if (rect.width() > 0f && rect.height() > 0f && results.none {
+                                                it.pageIndex == pageIndex && it.bounds == rect
+                                            }
+                                        ) results.add(PdfSearchHit(pageIndex, RectF(rect), pageWidth, pageHeight))
+                                    }
                                 }
                             }
+                            if (results.none { it.pageIndex == pageIndex }) {
+                                val bitmapWidth = pageWidth.coerceAtMost(1400).coerceAtLeast(1)
+                                val bitmapHeight = (pageHeight.toFloat() * bitmapWidth / pageWidth).toInt().coerceIn(1, 2600)
+                                val bitmap = Bitmap.createBitmap(bitmapWidth, bitmapHeight, Bitmap.Config.ARGB_8888)
+                                try {
+                                    bitmap.eraseColor(android.graphics.Color.WHITE)
+                                    page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                    val recognized = recognizePdfPage(recognizer, bitmap)
+                                    val scaleX = pageWidth.toFloat() / bitmapWidth
+                                    val scaleY = pageHeight.toFloat() / bitmapHeight
+                                    recognized.textBlocks.flatMap { it.lines }.forEach { line ->
+                                        val lineText = line.text
+                                        val lineBounds = line.boundingBox ?: return@forEach
+                                        var from = 0
+                                        while (from <= lineText.length - query.length) {
+                                            val matchStart = lineText.indexOf(query, from, ignoreCase = true)
+                                            if (matchStart < 0) break
+                                            val leftRatio = matchStart.toFloat() / lineText.length.coerceAtLeast(1)
+                                            val rightRatio = (matchStart + query.length).toFloat() / lineText.length.coerceAtLeast(1)
+                                            val hitBounds = RectF(
+                                                lineBounds.left + lineBounds.width() * leftRatio,
+                                                lineBounds.top.toFloat(),
+                                                lineBounds.left + lineBounds.width() * rightRatio,
+                                                lineBounds.bottom.toFloat()
+                                            )
+                                            results.add(
+                                                PdfSearchHit(
+                                                    pageIndex,
+                                                    RectF(hitBounds.left * scaleX, hitBounds.top * scaleY, hitBounds.right * scaleX, hitBounds.bottom * scaleY),
+                                                    pageWidth,
+                                                    pageHeight
+                                                )
+                                            )
+                                            from = matchStart + query.length
+                                        }
+                                    }
+                                } finally {
+                                    bitmap.recycle()
+                                }
+                            }
+                        } finally {
+                            page.close()
                         }
-                    } finally {
-                        page.close()
                     }
                 }
+            } finally {
+                recognizer.close()
             }
             results
         }
     }
+
+    private suspend fun recognizePdfPage(recognizer: TextRecognizer, bitmap: Bitmap): com.google.mlkit.vision.text.Text =
+        suspendCancellableCoroutine { continuation ->
+            recognizer.process(InputImage.fromBitmap(bitmap, 0))
+                .addOnSuccessListener { if (continuation.isActive) continuation.resume(it) }
+                .addOnFailureListener { if (continuation.isActive) continuation.resumeWithException(it) }
+        }
 
     suspend fun renderPage(pageIndex: Int, targetWidthPx: Int): Bitmap? = withContext(Dispatchers.IO) {
         if (isClosed) return@withContext null

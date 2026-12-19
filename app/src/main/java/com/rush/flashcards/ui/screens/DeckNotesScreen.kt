@@ -497,6 +497,31 @@ private fun NoteEditorView(
     val outlineItems = remember(docDraft.blocks) {
         NoteOutlineManager.extractOutline(docDraft.blocks)
     }
+    var isSearchVisible by remember(note.id) { mutableStateOf(false) }
+    var noteSearch by remember(note.id) { mutableStateOf("") }
+    var selectedNoteSearchMatch by remember(note.id) { mutableIntStateOf(0) }
+    val noteSearchMatches = remember(docDraft.blocks, noteSearch) {
+        if (noteSearch.isBlank()) emptyList() else docDraft.blocks.flatMapIndexed { blockIndex, block ->
+            val text = if (block.type == NoteBlockType.TABLE) {
+                block.tableRows.joinToString(" ") { it.joinToString(" | ") }
+            } else {
+                MarkdownInlineVisualTransformation.filter(androidx.compose.ui.text.AnnotatedString(block.text)).text.text
+            }
+            buildList {
+                var from = 0
+                while (from <= text.length - noteSearch.length) {
+                    val start = text.indexOf(noteSearch, from, ignoreCase = true)
+                    if (start < 0) break
+                    add(blockIndex to start)
+                    from = start + noteSearch.length
+                }
+            }
+        }
+    }
+    LaunchedEffect(noteSearchMatches, selectedNoteSearchMatch) {
+        val match = noteSearchMatches.getOrNull(selectedNoteSearchMatch)
+        if (match != null) listState.animateScrollToItem(match.first)
+    }
 
     var clickedHeadingOverride by remember(note.id) { mutableStateOf<String?>(null) }
     var isProgrammaticScroll by remember(note.id) { mutableStateOf(false) }
@@ -964,6 +989,43 @@ private fun NoteEditorView(
             }
         }
 
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (isSearchVisible) {
+                OutlinedTextField(
+                    value = noteSearch,
+                    onValueChange = { noteSearch = it; selectedNoteSearchMatch = 0 },
+                    singleLine = true,
+                    placeholder = { Text("Search note") },
+                    modifier = Modifier.widthIn(min = 150.dp, max = 220.dp).heightIn(max = 58.dp),
+                    textStyle = MaterialTheme.typography.bodySmall
+                )
+                Text(
+                    "${if (noteSearchMatches.isEmpty()) 0 else selectedNoteSearchMatch + 1} / ${noteSearchMatches.size}",
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.padding(horizontal = 4.dp)
+                )
+                IconButton(
+                    onClick = { if (noteSearchMatches.isNotEmpty()) selectedNoteSearchMatch = (selectedNoteSearchMatch - 1 + noteSearchMatches.size) % noteSearchMatches.size },
+                    enabled = noteSearchMatches.isNotEmpty()
+                ) { Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = "Previous match") }
+                IconButton(
+                    onClick = { if (noteSearchMatches.isNotEmpty()) selectedNoteSearchMatch = (selectedNoteSearchMatch + 1) % noteSearchMatches.size },
+                    enabled = noteSearchMatches.isNotEmpty()
+                ) { Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Next match") }
+                IconButton(onClick = { noteSearch = ""; isSearchVisible = false }) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Close note search")
+                }
+            } else {
+                IconButton(onClick = { isSearchVisible = true }) {
+                    Icon(Icons.Rounded.Search, contentDescription = "Search note")
+                }
+            }
+        }
+
         // Subtle document status bar
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -1085,6 +1147,10 @@ private fun NoteEditorView(
             ) {
                 itemsIndexed(docDraft.blocks, key = { _, block -> block.id }) { index, block ->
                     val itemNumber = numberedOrdinals[block.id] ?: 1
+                    val blockMatches = noteSearchMatches.filter { it.first == index }.map { it.second }
+                    val activeMatchInBlock = noteSearchMatches.getOrNull(selectedNoteSearchMatch)
+                        ?.takeIf { it.first == index }?.let { blockMatches.indexOf(it.second) }
+                    val isSearchTargetBlock = activeMatchInBlock != null
 
                     when (block.type) {
                         NoteBlockType.HEADING,
@@ -1150,6 +1216,9 @@ private fun NoteEditorView(
                                             style = textStyle,
                                             color = MaterialTheme.colorScheme.onBackground,
                                             textAlign = block.align,
+                                            searchQuery = noteSearch,
+                                            searchMatchStarts = blockMatches,
+                                            selectedSearchMatch = activeMatchInBlock,
                                             modifier = Modifier.weight(1f)
                                         )
                                     }
@@ -1189,6 +1258,14 @@ private fun NoteEditorView(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(top = topPadding, bottom = bottomPadding)
+                                        .background(
+                                            when {
+                                                isSearchTargetBlock -> Color(0xFFFFB74D).copy(alpha = 0.22f)
+                                                blockMatches.isNotEmpty() -> Color(0xFFFFF176).copy(alpha = 0.18f)
+                                                else -> Color.Transparent
+                                            },
+                                            RoundedCornerShape(4.dp)
+                                        )
                                 ) {
                                     // Subtle 2dp indicator on the active block only
                                     Box(
@@ -1400,9 +1477,16 @@ private fun NoteEditorView(
                                     NoteTableBlockCard(
                                         block = block,
                                         onRowsChange = {},
+                                        searchQuery = noteSearch,
                                         onRemoveBlock = {},
                                         isPreviewMode = true,
                                         isActive = false,
+                                        modifier = Modifier.background(
+                                            if (isSearchTargetBlock) Color(0xFFFFB74D).copy(alpha = 0.22f)
+                                            else if (blockMatches.isNotEmpty()) Color(0xFFFFF176).copy(alpha = 0.18f)
+                                            else Color.Transparent,
+                                            RoundedCornerShape(4.dp)
+                                        ),
                                         onCopyTable = { rows, widths -> copyTableToClipboard(rows, widths) }
                                     )
                                 }
@@ -1416,9 +1500,16 @@ private fun NoteEditorView(
                                             }
                                         )
                                     },
+                                    searchQuery = noteSearch,
                                     onRemoveBlock = { removeBlock(block.id) },
                                     isPreviewMode = false,
                                     isActive = activeBlockId == block.id,
+                                    modifier = Modifier.background(
+                                        if (isSearchTargetBlock) Color(0xFFFFB74D).copy(alpha = 0.22f)
+                                        else if (blockMatches.isNotEmpty()) Color(0xFFFFF176).copy(alpha = 0.18f)
+                                        else Color.Transparent,
+                                        RoundedCornerShape(4.dp)
+                                    ),
                                     onSelectBlock = { activeBlockId = block.id },
                                     onColumnWidthsChange = { updatedWidths ->
                                         docDraft = docDraft.copy(
@@ -1497,9 +1588,6 @@ private fun NoteEditorView(
                                 block = block,
                                 documentFile = block.attachmentFileName?.let(noteFileProvider),
                                 attachmentFileProvider = noteFileProvider,
-                                onSaveFallbackImage = { bitmap ->
-                                    try { onPasteBitmapImage(bitmap) } finally { bitmap.recycle() }
-                                },
                                 onAddImageFromUri = onAddImageFromUri,
                                 onExportOriginal = {
                                     block.attachmentFileName?.let(noteFileProvider)?.takeIf { it.isFile }?.let { source ->

@@ -394,7 +394,7 @@ class ApkgPackageManager(
             }
             val activeNotes = deckNotes
                 .filter { it.deletedAt == null && deckPathById.containsKey(it.deckId) }
-                .map { sanitizeNoteEntityForPortableExport(it, includeOriginalPdf = embeddedRushMetaJson != null) }
+                .map { sanitizeNoteEntityForPortableExport(it) }
             val noteMediaFiles = mutableListOf<Pair<String, File>>()
             val noteAttachmentMetas = mutableListOf<ApkgNoteAttachmentMeta>()
             if (noteAttachmentStorage != null && activeNotes.isNotEmpty()) {
@@ -432,7 +432,6 @@ class ApkgPackageManager(
                 activeNotes,
                 deckPathById,
                 noteAttachmentMetas,
-                includeOriginalPdf = embeddedRushMetaJson != null
             )
 
             ZipOutputStream(outputStream).use { zos ->
@@ -1707,11 +1706,10 @@ class ApkgPackageManager(
         notes: List<DeckNoteEntity>,
         deckPathById: Map<String, String>,
         attachments: List<ApkgNoteAttachmentMeta> = emptyList(),
-        includeOriginalPdf: Boolean = false
     ): String? {
         val records = notes.mapNotNull { note ->
             val path = deckPathById[note.deckId] ?: return@mapNotNull null
-            val portableNote = sanitizeNoteEntityForPortableExport(note, includeOriginalPdf)
+            val portableNote = sanitizeNoteEntityForPortableExport(note)
             ImportedApkgDeckNote(
                 id = portableNote.id,
                 deckPath = path,
@@ -1759,43 +1757,17 @@ class ApkgPackageManager(
     }
 
     internal fun sanitizeNoteEntityForPortableExport(
-        note: DeckNoteEntity,
-        includeOriginalPdf: Boolean = false
+        note: DeckNoteEntity
     ): DeckNoteEntity {
         val doc = NoteRichCodec.decode(note.contentJson)
         val remappedDoc = remapImportedNoteDocument(doc, emptyMap())
-        val sanitizedDoc = if (includeOriginalPdf) remappedDoc else removeOriginalPdfAttachments(remappedDoc)
-        val encoded = NoteRichCodec.encode(sanitizedDoc)
+        val encoded = NoteRichCodec.encode(remappedDoc)
         return note.copy(
             contentJson = encoded,
             contentHash = note.contentHash.ifBlank {
-                NoteRichCodec.computeContentHash(note.title, sanitizedDoc)
+                NoteRichCodec.computeContentHash(note.title, remappedDoc)
             }
         )
-    }
-
-    /** APKG carries converted PDF note content and images; the original PDF stays in RUSH backups. */
-    private fun removeOriginalPdfAttachments(doc: NoteRichDocument): NoteRichDocument {
-        val portableBlocks = buildList {
-            doc.blocks.forEach { block ->
-                val isPdf = block.type == NoteBlockType.DOCUMENT && (
-                    block.attachmentMimeType.equals("application/pdf", ignoreCase = true) ||
-                        block.attachmentDisplayName.orEmpty().endsWith(".pdf", ignoreCase = true) ||
-                        block.attachmentFileName.orEmpty().endsWith(".pdf", ignoreCase = true)
-                    )
-                if (!isPdf) {
-                    add(block)
-                } else {
-                    val embedded = block.text.trim()
-                    if (embedded.startsWith("{") && embedded.contains("\"blocks\"")) {
-                        runCatching { NoteRichCodec.decode(embedded) }.getOrNull()?.let { converted ->
-                            addAll(removeOriginalPdfAttachments(converted).blocks)
-                        }
-                    }
-                }
-            }
-        }
-        return doc.copy(blocks = portableBlocks.ifEmpty { NoteRichCodec.emptyDocument().blocks })
     }
 
     private fun remapImportedNoteDocument(
