@@ -1,27 +1,60 @@
-# RUSH — Offline-First Android Flashcard & Study App
+# RUSH Changes-Only Package Notes
 
-RUSH (`com.rush.flashcards`) is a native Android application built with Kotlin, Jetpack Compose, Material 3, and Room SQLite. Inspired by Quizlet and AnkiDroid, it prioritizes independent hierarchical decks, persistent learning history, portable `.apkg` / `.apkj` archives, optional Google Drive backup & sync, and full offline functionality on low-RAM Android devices.
+This package contains **only** the modified and newly added files from the RUSH Flashcards & Deck Notes web application update, preserving original project paths so it can be extracted directly into the repository root.
 
-## Project Layout
-This repository uses the standard single-module Android Gradle structure (`include(":app")`):
-- `app/src/main/java/com/rush/flashcards/`: Production Kotlin source code (`data`, `domain`, `ui`).
-- `app/src/main/res/` & `app/src/main/AndroidManifest.xml`: App resources, adaptive launcher icons, file provider paths, and manifest.
-- `app/src/test/java/com/rush/flashcards/`: JVM unit test suites (21 test classes).
-- `gradle/libs.versions.toml` & `gradle/wrapper/gradle-wrapper.properties`: Gradle version catalog and wrapper properties.
-- **CI Status:** GitHub Actions CI is not currently configured in this repository (no `.github/workflows/` workflow files are present).
+## Contents
 
-## Key Features
-- **Independent Hierarchical Decks & Room SQLite Storage (Schema v9)**: Every deck and subdeck has a unique UUID (`parentDeckId` self-referencing hierarchy); editing, moving, or deleting one deck never affects unrelated decks.
-- **Spaced Repetition (FSRS) & Cram Study Modes**: Full FSRS scheduling (`NEW`, `LEARNING`, `REVIEW`, `RELEARNING`) alongside non-destructive Cram / Quick Study sessions.
-- **Navigation-Based Multi-Select Move Mode**: Pre-indexed O(1)/O(N) destination registry (`DestinationSearchIndex`) and debounced bottom-sheet picker (`LightweightDestinationPickerSheet`) for moving decks, subdecks, or flashcards without UI stalls on 4 GB RAM devices.
-- **Anki `.apkg` & Native `.apkj` Import/Export**: Supports standard Anki SQLite `.apkg` and Zstd-compressed Anki 2.1b (`collection.anki21b` via `zstd-jni`), plus native `.apkj` JSON+media snapshots with SHA-256 verification.
-- **Unified Backup Naming & Google Drive Sync**: Generates standard local-time filenames (`YYYY-MM-DD hh-mm-ss AM/PM RUSH.apkg`) across manual exports, local snapshots, and Google Drive auto-sync with `.rushmeta.json` companion manifests.
-- **Quizlet & Bulk Text/CSV Import**: Imports public Quizlet sets (with HTTP 403 anti-bot fallback) and bulk CSV/TSV/Anki text files with Cloze deletion (`{{c1::...}}`) and inline image support.
-- **Study Analytics, Soft-Delete Trash & Undo/Redo**: Daily review heatmap, per-deck accuracy/retention breakdowns, reversible soft-delete trash, and in-session undo/redo.
+### Modified Files (5)
+- `package.json` — Added `jszip` (`^3.10.2`).
+- `bun.lock` — Updated lockfile for `jszip`.
+- `index.html` — Synced title, meta/OpenGraph tags, and fonts.
+- `src/index.css` — RUSH semantic theme tokens and surface/scrollbar styling.
+- `src/App.tsx` — Responsive app shell, persistence bootstrap, routing, and state handlers.
 
-## Documentation
-- [Architecture](ARCHITECTURE.md)
-- [Build Instructions (Android Studio & CLI)](BUILD_INSTRUCTIONS.md)
-- [Feature Status](FEATURE_STATUS.md)
-- [Changelog](CHANGELOG.md)
-- [Developer & Agent Guidelines](GEMINI.md)
+### Newly Added Files (19)
+- `CHANGELOG.md`
+- `README.md`
+- `src/types/rush.ts`
+- `src/data/themes.ts`
+- `src/data/seedData.ts`
+- `src/utils/sha256.ts`
+- `src/utils/noteCodec.ts`
+- `src/utils/rushfileEngine.ts`
+- `src/utils/rushfileEngine.test.ts`
+- `src/utils/storage.ts`
+- `src/components/RushSurface.tsx`
+- `src/components/DraggableFastScrollbar.tsx`
+- `src/components/DocumentViewerModal.tsx`
+- `src/components/NoteEditorView.tsx`
+- `src/components/DeckNotesView.tsx`
+- `src/components/ExportImportViews.tsx`
+- `src/components/DeckDetailView.tsx`
+- `src/components/ReviewerView.tsx`
+- `src/components/SecondaryViews.tsx`
+
+### Deleted Files (0)
+- None.
+
+### Excluded (Unchanged or Generated)
+Unchanged template/reference files (`.env.example`, `.gitignore`, `metadata.json`, `tsconfig.json`, `vite.config.ts`, `src/main.tsx`, `public/assets/aistudio/*`) and generated directories (`node_modules/`, `dist/`, `.playwright-cli/`, `.aistudio/`) are excluded.
+
+## `.rushfile` Format Overview (v1)
+- Archive type: ZIP (`.rushfile`)
+- Format ID: `RUSH_FULL_ARCHIVE` (`formatVersion: 1`, `minReaderVersion: 1`)
+- Entries:
+  - `manifest.json` — Version metadata, counts, card-type breakdown, payload SHA-256, and attachment manifest (paths, MIME types, sizes, SHA-256 digests).
+  - `payload.json` — Categories, decks, cards (`BASIC` / `CLOZE` / `MULTIPLE_CHOICE`), card images, optional review history, and rich Deck Notes JSON.
+  - `media/note_attachments/*` and `media/card_images/*` — Original binary PDF/DOC/DOCX files and images (deduplicated by `fileName`).
+  - `rush_apkg_icon.webp` — Export icon entry when available.
+
+## Verification & Build
+After extracting into the repository root:
+
+```bash
+npm install
+npx tsx --test src/utils/rushfileEngine.test.ts
+npm run lint
+npm run build
+```
+
+> **Note on Gradle / Native Android Build:** This deliverable targets the React/TypeScript/Vite web repository present at the workspace root. The original Android Kotlin/Compose files under `public/assets/aistudio/` are flattened reference snapshots and this container does not include Java/Gradle, so no Gradle build task could be executed here and no Kotlin files were modified or packaged.
