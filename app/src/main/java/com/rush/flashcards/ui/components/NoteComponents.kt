@@ -2,10 +2,11 @@ package com.rush.flashcards.ui.components
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.RectF
 import android.graphics.pdf.PdfRenderer
+import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.util.LruCache
-import android.text.Html
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -18,6 +19,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
@@ -44,6 +46,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontStyle
@@ -60,13 +63,14 @@ import androidx.compose.ui.window.DialogProperties
 import com.rush.flashcards.data.local.entity.NoteBlock
 import com.rush.flashcards.data.local.entity.NoteBlockType
 import com.rush.flashcards.data.local.entity.NoteTextAlign
+import com.rush.flashcards.data.importer.InAppDocumentPreviewContent
+import com.rush.flashcards.data.importer.NoteDocumentParser
 import com.rush.flashcards.domain.NoteOutlineItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.util.zip.ZipFile
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -1261,7 +1265,7 @@ private fun BoxScope.ImageEdgeResizeHandle(
 fun NoteDocumentAttachmentCard(
     block: NoteBlock,
     documentFile: File?,
-    onOpenExternally: () -> Unit,
+    onSaveRichContent: (String) -> Unit,
     onRemoveBlock: () -> Unit,
     isPreviewMode: Boolean = false,
     canMoveUp: Boolean = false,
@@ -1273,38 +1277,8 @@ fun NoteDocumentAttachmentCard(
     val fileName = block.attachmentDisplayName?.takeIf { it.isNotBlank() } ?: block.attachmentFileName.orEmpty()
     val isPdf = block.attachmentMimeType?.contains("pdf", ignoreCase = true) == true ||
         fileName.endsWith(".pdf", ignoreCase = true)
-    var showViewer by remember(block.id) { mutableStateOf(false) }
-    var documentText by remember(block.id, documentFile) { mutableStateOf<String?>(null) }
-    LaunchedEffect(showViewer, documentFile, isPdf) {
-        if (showViewer && !isPdf && documentFile != null && documentFile.exists()) {
-            documentText = withContext(Dispatchers.IO) {
-                runCatching {
-                    if (fileName.endsWith(".docx", true)) {
-                        ZipFile(documentFile).use { zip ->
-                            val entry = zip.getEntry("word/document.xml")
-                                ?: error("This DOCX file has no document content.")
-                            val xml = zip.getInputStream(entry).bufferedReader().use { it.readText() }
-                            Regex("<w:p\\b[^>]*>(.*?)</w:p>", RegexOption.DOT_MATCHES_ALL)
-                                .findAll(xml)
-                                .map { paragraph ->
-                                    Regex("<w:t\\b[^>]*>(.*?)</w:t>", RegexOption.DOT_MATCHES_ALL)
-                                        .findAll(paragraph.groupValues[1])
-                                        .joinToString("") { text ->
-                                            Html.fromHtml(text.groupValues[1], Html.FROM_HTML_MODE_LEGACY).toString()
-                                        }
-                                }
-                                .joinToString("\n")
-                        }
-                    } else if (fileName.endsWith(".doc", true)) {
-                        val bytes = documentFile.readBytes()
-                        Regex("[\\p{Print}\\p{Space}]{4,}").findAll(String(bytes, Charsets.ISO_8859_1))
-                            .joinToString("\n") { it.value.trim() }
-                            .ifBlank { "This legacy DOC file contains text that RUSH cannot render." }
-                    } else "Unsupported document format."
-                }.getOrElse { "Could not read this document. It may be damaged or password protected." }
-            }
-        }
-    }
+    var showFullViewer by remember(block.id) { mutableStateOf(false) }
+    var showPreview by remember(block.id) { mutableStateOf(false) }
 
     Column(
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -1316,7 +1290,7 @@ fun NoteDocumentAttachmentCard(
             shape = RoundedCornerShape(10.dp),
             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
             border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier.fillMaxWidth().clickable { showFullViewer = true }
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -1350,7 +1324,7 @@ fun NoteDocumentAttachmentCard(
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                     IconButton(
-                        onClick = { showViewer = true },
+                        onClick = { showPreview = true },
                         enabled = documentFile != null && documentFile.exists(),
                         modifier = Modifier.size(30.dp)
                     ) {
@@ -1380,24 +1354,260 @@ fun NoteDocumentAttachmentCard(
             }
         }
 
-        if (showViewer && documentFile != null && documentFile.exists()) {
-            AlertDialog(
-                onDismissRequest = { showViewer = false },
-                title = { Text(fileName.ifBlank { "Document" }, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                text = {
-                    if (isPdf) {
-                        LazyPdfDocumentViewer(pdfFile = documentFile, onOpenExternally = { })
+        if (showPreview || showFullViewer) {
+            DocumentAttachmentViewer(
+                file = documentFile,
+                fileName = fileName,
+                mimeType = block.attachmentMimeType.orEmpty(),
+                savedRichContent = block.text,
+                previewOnly = showPreview,
+                onDismiss = { showPreview = false; showFullViewer = false },
+                onSaveRichContent = onSaveRichContent
+            )
+        }
+    }
+}
+
+@Composable
+private fun DocumentAttachmentViewer(
+    file: File?,
+    fileName: String,
+    mimeType: String,
+    savedRichContent: String,
+    previewOnly: Boolean,
+    onDismiss: () -> Unit,
+    onSaveRichContent: (String) -> Unit
+) {
+    val isPdf = mimeType.contains("pdf", true) || fileName.endsWith(".pdf", true)
+    var parsed by remember(file, fileName, savedRichContent) { mutableStateOf<InAppDocumentPreviewContent?>(null) }
+    var isEditing by remember(previewOnly) { mutableStateOf(false) }
+    var changedBlocks by remember(file, fileName, savedRichContent) { mutableStateOf<List<NoteBlock>>(emptyList()) }
+    var search by remember { mutableStateOf("") }
+    var currentMatch by remember { mutableIntStateOf(0) }
+    var pdfMatches by remember(file, search) { mutableStateOf<List<PdfSearchHit>>(emptyList()) }
+    val scrollState = rememberLazyListState()
+
+    LaunchedEffect(file, fileName, mimeType, savedRichContent) {
+        if (!isPdf) {
+            val embedded = savedRichContent.trim().let { it.startsWith("{") && it.contains("\"blocks\"") }
+            parsed = withContext(Dispatchers.IO) {
+                if (embedded) {
+                    val document = com.rush.flashcards.data.local.entity.NoteRichCodec.decode(savedRichContent)
+                    InAppDocumentPreviewContent(fileName, fileName.substringAfterLast('.', "DOC").uppercase(), document.blocks)
+                } else {
+                    NoteDocumentParser.parseDocumentForInAppViewing(file, fileName, mimeType)
+                }
+            }
+            changedBlocks = parsed?.blocks.orEmpty()
+        }
+    }
+
+    val textByBlock = changedBlocks.map { block ->
+        when (block.type) {
+            NoteBlockType.TABLE -> block.tableRows.joinToString(" ") { it.joinToString(" | ") }
+            else -> MarkdownInlineVisualTransformation.filter(AnnotatedString(block.text)).text.text
+        }
+    }
+    val matches = remember(textByBlock, search) {
+        if (search.isBlank()) emptyList() else textByBlock.flatMapIndexed { blockIndex, text ->
+            val found = mutableListOf<Pair<Int, Int>>()
+            var from = 0
+            while (from <= text.length - search.length) {
+                val start = text.indexOf(search, from, ignoreCase = true)
+                if (start < 0) break
+                found.add(blockIndex to start)
+                from = start + search.length
+            }
+            found
+        }
+    }
+
+    LaunchedEffect(matches, currentMatch) {
+        if (matches.isNotEmpty()) scrollState.animateScrollToItem(matches[currentMatch.coerceIn(matches.indices)].first)
+    }
+    LaunchedEffect(file, search, isPdf) {
+        pdfMatches = if (isPdf && !search.isBlank() && file != null) {
+            withContext(Dispatchers.IO) { searchPdfFile(file, search) }
+        } else emptyList()
+        currentMatch = 0
+    }
+    val totalMatches = if (isPdf) pdfMatches.size else matches.size
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = previewOnly)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(if (previewOnly) 20.dp else 0.dp),
+            color = MaterialTheme.colorScheme.background,
+            modifier = if (previewOnly) Modifier.fillMaxWidth() else Modifier.fillMaxSize()
+        ) {
+            Column(Modifier.fillMaxSize().padding(horizontal = if (previewOnly) 12.dp else 0.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    Text(fileName, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    if (!previewOnly) {
+                        TextButton(onClick = { isEditing = !isEditing }) { Text(if (isEditing) "Cancel edit" else "Edit") }
+                    }
+                    IconButton(onClick = onDismiss) { Icon(Icons.Rounded.Close, contentDescription = "Close document") }
+                }
+                if (!previewOnly) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = search,
+                            onValueChange = { search = it; currentMatch = 0 },
+                            singleLine = true,
+                            label = { Text("Search in document") },
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text("${if (totalMatches == 0) 0 else currentMatch + 1} / $totalMatches", modifier = Modifier.padding(horizontal = 8.dp))
+                        IconButton(onClick = { if (totalMatches > 0) currentMatch = (currentMatch - 1 + totalMatches) % totalMatches }, enabled = totalMatches > 0) {
+                            Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = "Previous match")
+                        }
+                        IconButton(onClick = { if (totalMatches > 0) currentMatch = (currentMatch + 1) % totalMatches }, enabled = totalMatches > 0) {
+                            Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Next match")
+                        }
+                        if (search.isNotEmpty()) IconButton(onClick = { search = "" }) { Icon(Icons.Rounded.Close, contentDescription = "Clear search") }
+                    }
+                }
+                HorizontalDivider()
+                if (isPdf) {
+                    if (file != null && file.exists()) {
+                        LazyPdfDocumentViewer(
+                            pdfFile = file,
+                            searchMatches = pdfMatches,
+                            selectedSearchMatch = currentMatch,
+                            modifier = Modifier.weight(1f).padding(12.dp)
+                        )
+                    } else Text("This PDF attachment is missing.", modifier = Modifier.padding(16.dp))
+                    if (search.isNotBlank() && Build.VERSION.SDK_INT < 35) {
+                        Text("PDF text search requires Android 15 or newer.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+                    }
+                } else {
+                    val content = parsed
+                    if (content == null) {
+                        Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                    } else if (content.errorMessage != null) {
+                        Text(content.errorMessage, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(18.dp))
                     } else {
-                        Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState())) {
-                            Text(
-                                documentText.orEmpty().ifBlank { "This document has no readable text." },
-                                style = MaterialTheme.typography.bodyMedium
-                            )
+                        if (isEditing) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.45f),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)
+                            ) {
+                                Text(
+                                    "RUSH saves supported text, lists, and tables with this attachment. The original file remains preserved for formatting RUSH cannot edit.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.padding(10.dp)
+                                )
+                            }
+                        }
+                        LazyColumn(
+                            state = scrollState,
+                            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.weight(1f).fillMaxWidth()
+                        ) {
+                            itemsIndexed(changedBlocks, key = { index, block -> "${block.id}_$index" }) { index, block ->
+                                val highlighted = highlightSearch(textByBlock.getOrElse(index) { block.text }, search, matches.filter { it.first == index }.map { it.second }, matches.indexOfFirst { it.first == index }.takeIf { it >= 0 }?.let { currentMatch - it })
+                                if (isEditing && block.type in setOf(NoteBlockType.HEADING, NoteBlockType.PARAGRAPH, NoteBlockType.BULLET_LIST, NoteBlockType.NUMBERED_LIST, NoteBlockType.BLOCKQUOTE, NoteBlockType.CODE_BLOCK)) {
+                                    BasicTextField(
+                                        value = block.text,
+                                        onValueChange = { text -> changedBlocks = changedBlocks.toMutableList().also { it[index] = block.copy(text = text) } },
+                                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface, lineHeight = MaterialTheme.typography.bodyLarge.lineHeight * 1.35f),
+                                        visualTransformation = MarkdownInlineVisualTransformation,
+                                        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)
+                                    )
+                                } else {
+                                    when (block.type) {
+                                        NoteBlockType.HEADING -> Text(highlighted, style = when (block.headingLevel) { 1 -> MaterialTheme.typography.headlineSmall; 2 -> MaterialTheme.typography.titleLarge; else -> MaterialTheme.typography.titleMedium }, textAlign = when(block.align) { NoteTextAlign.CENTER -> TextAlign.Center; NoteTextAlign.RIGHT -> TextAlign.End; else -> TextAlign.Start })
+                                        NoteBlockType.BULLET_LIST -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Text("•", style = MaterialTheme.typography.bodyLarge)
+                                            Text(highlighted, style = MaterialTheme.typography.bodyLarge.copy(lineHeight = MaterialTheme.typography.bodyLarge.lineHeight * 1.35f))
+                                        }
+                                        NoteBlockType.NUMBERED_LIST -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            val itemNumber = changedBlocks.take(index).count { it.type == NoteBlockType.NUMBERED_LIST } + 1
+                                            Text("$itemNumber.", style = MaterialTheme.typography.bodyLarge)
+                                            Text(highlighted, style = MaterialTheme.typography.bodyLarge.copy(lineHeight = MaterialTheme.typography.bodyLarge.lineHeight * 1.35f))
+                                        }
+                                        NoteBlockType.TABLE -> Column(Modifier.horizontalScroll(rememberScrollState())) {
+                                            val blockMatchStarts = matches.filter { it.first == index }.map { it.second }
+                                            val selectedBlockMatch = matches.getOrNull(currentMatch)?.takeIf { it.first == index }?.second
+                                            var tableOffset = 0
+                                            block.tableRows.forEachIndexed { rowIndex, row ->
+                                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                                    row.forEachIndexed { columnIndex, cell ->
+                                                        if (isEditing) {
+                                                            BasicTextField(
+                                                                value = cell,
+                                                                onValueChange = { updatedCell ->
+                                                                    val rows = block.tableRows.map { it.toMutableList() }.toMutableList()
+                                                                    rows.getOrNull(rowIndex)?.set(columnIndex, updatedCell)
+                                                                    changedBlocks = changedBlocks.toMutableList().also {
+                                                                        it[index] = block.copy(tableRows = rows.map { cells -> cells.toList() })
+                                                                    }
+                                                                },
+                                                                textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface, lineHeight = MaterialTheme.typography.bodyMedium.lineHeight * 1.35f),
+                                                                modifier = Modifier.widthIn(min = 100.dp).padding(vertical = 5.dp)
+                                                            )
+                                                        } else {
+                                                            val cellStarts = blockMatchStarts.filter { it >= tableOffset && it + search.length <= tableOffset + cell.length }
+                                                                .map { it - tableOffset }
+                                                            val selectedCellMatch = selectedBlockMatch?.let { cellStarts.indexOf(it - tableOffset) }
+                                                                ?.takeIf { it >= 0 }
+                                                            Text(highlightSearch(cell, search, cellStarts, selectedCellMatch), style = MaterialTheme.typography.bodyMedium.copy(lineHeight = MaterialTheme.typography.bodyMedium.lineHeight * 1.35f), modifier = Modifier.widthIn(min = 100.dp).padding(vertical = 5.dp))
+                                                        }
+                                                        tableOffset += cell.length
+                                                        if (columnIndex < row.lastIndex) tableOffset += 3
+                                                    }
+                                                }
+                                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                                if (rowIndex < block.tableRows.lastIndex) tableOffset += 1
+                                            }
+                                        }
+                                        else -> Text(highlighted, style = MaterialTheme.typography.bodyLarge.copy(lineHeight = MaterialTheme.typography.bodyLarge.lineHeight * 1.45f), textAlign = when(block.align) { NoteTextAlign.CENTER -> TextAlign.Center; NoteTextAlign.RIGHT -> TextAlign.End; else -> TextAlign.Start })
+                                    }
+                                }
+                            }
                         }
                     }
-                },
-                confirmButton = { TextButton(onClick = { showViewer = false }) { Text("Close") } }
+                    if (isEditing) {
+                        Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.End) {
+                            TextButton(onClick = { isEditing = false; parsed?.let { changedBlocks = it.blocks } }) { Text("Discard") }
+                            Button(onClick = {
+                                val encoded = com.rush.flashcards.data.local.entity.NoteRichCodec.encode(
+                                    com.rush.flashcards.data.local.entity.NoteRichDocument(blocks = changedBlocks)
+                                )
+                                onSaveRichContent(encoded)
+                                parsed = parsed?.copy(blocks = changedBlocks)
+                                isEditing = false
+                            }) { Text("Save changes") }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun highlightSearch(text: String, query: String, starts: List<Int>, selectedLocalIndex: Int?): AnnotatedString {
+    val formatted = MarkdownInlineVisualTransformation.filter(AnnotatedString(text)).text
+    if (query.isBlank() || starts.isEmpty()) return formatted
+    return buildAnnotatedString {
+        append(formatted)
+        var offset = 0
+        starts.forEachIndexed { index, start ->
+            if (start < offset || start + query.length > formatted.length) return@forEachIndexed
+            addStyle(
+                SpanStyle(background = if (index == selectedLocalIndex) Color(0xFFFFB74D) else Color(0xFFFFF176)),
+                start,
+                start + query.length
             )
+            offset = start + query.length
         }
     }
 }
@@ -1407,9 +1617,10 @@ fun NoteDocumentAttachmentCard(
  * so multi-page PDFs stay responsive offline without large memory spikes.
  */
 @Composable
-fun LazyPdfDocumentViewer(
+private fun LazyPdfDocumentViewer(
     pdfFile: File,
-    onOpenExternally: () -> Unit,
+    searchMatches: List<PdfSearchHit> = emptyList(),
+    selectedSearchMatch: Int = 0,
     modifier: Modifier = Modifier
 ) {
     var showFullscreenPdf by remember { mutableStateOf(false) }
@@ -1420,6 +1631,10 @@ fun LazyPdfDocumentViewer(
         onDispose {
             session?.close()
         }
+    }
+    val listState = rememberLazyListState()
+    LaunchedEffect(searchMatches, selectedSearchMatch) {
+        searchMatches.getOrNull(selectedSearchMatch)?.let { listState.animateScrollToItem(it.pageIndex) }
     }
 
     if (session == null || session.pageCount <= 0) {
@@ -1468,13 +1683,20 @@ fun LazyPdfDocumentViewer(
         }
 
         LazyColumn(
+            state = listState,
             verticalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 240.dp, max = 430.dp)
         ) {
             items(session.pageCount, key = { it }) { pageIndex ->
-                PdfRenderedPageCard(session = session, pageIndex = pageIndex)
+                PdfRenderedPageCard(
+                    session = session,
+                    pageIndex = pageIndex,
+                    matches = searchMatches.withIndex().filter { it.value.pageIndex == pageIndex }.map { it.value },
+                    selectedMatchIndex = searchMatches.indexOfFirst { it.pageIndex == pageIndex }
+                        .takeIf { it >= 0 }?.let { selectedSearchMatch - it }
+                )
             }
         }
     }
@@ -1504,23 +1726,25 @@ fun LazyPdfDocumentViewer(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
-                        Row {
-                            IconButton(onClick = onOpenExternally) {
-                                Icon(Icons.Rounded.OpenInNew, contentDescription = "Open externally")
-                            }
-                            IconButton(onClick = { showFullscreenPdf = false }) {
-                                Icon(Icons.Rounded.Close, contentDescription = "Close full screen PDF")
-                            }
+                        IconButton(onClick = { showFullscreenPdf = false }) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Close full screen PDF")
                         }
                     }
                     HorizontalDivider()
                     LazyColumn(
+                        state = listState,
                         contentPadding = PaddingValues(12.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
                         items(session.pageCount, key = { it }) { pageIndex ->
-                            PdfRenderedPageCard(session = session, pageIndex = pageIndex)
+                            PdfRenderedPageCard(
+                                session = session,
+                                pageIndex = pageIndex,
+                                matches = searchMatches.withIndex().filter { it.value.pageIndex == pageIndex }.map { it.value },
+                                selectedMatchIndex = searchMatches.indexOfFirst { it.pageIndex == pageIndex }
+                                    .takeIf { it >= 0 }?.let { selectedSearchMatch - it }
+                            )
                         }
                     }
                 }
@@ -1532,7 +1756,9 @@ fun LazyPdfDocumentViewer(
 @Composable
 private fun PdfRenderedPageCard(
     session: PdfRendererHolder,
-    pageIndex: Int
+    pageIndex: Int,
+    matches: List<PdfSearchHit> = emptyList(),
+    selectedMatchIndex: Int? = null
 ) {
     val density = LocalDensity.current
     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
@@ -1553,18 +1779,22 @@ private fun PdfRenderedPageCard(
             val bmp = pageBitmap
             if (bmp != null && bmp.height > 0) {
                 val ratio = (bmp.width.toFloat() / bmp.height.toFloat()).coerceIn(0.4f, 2.2f)
-                Image(
-                    bitmap = bmp.asImageBitmap(),
-                    contentDescription = "PDF page ${pageIndex + 1}",
-                    contentScale = ContentScale.Fit,
-                    filterQuality = FilterQuality.High,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(ratio)
-                        .background(Color.White, RoundedCornerShape(8.dp))
-                        .clip(RoundedCornerShape(8.dp))
+                BoxWithConstraints(
+                    modifier = Modifier.fillMaxWidth().aspectRatio(ratio)
+                        .background(Color.White, RoundedCornerShape(8.dp)).clip(RoundedCornerShape(8.dp))
                         .border(0.75.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp))
-                )
+                ) {
+                    Image(bitmap = bmp.asImageBitmap(), contentDescription = "PDF page ${pageIndex + 1}", contentScale = ContentScale.Fit, filterQuality = FilterQuality.High, modifier = Modifier.fillMaxSize())
+                    matches.forEachIndexed { index, hit ->
+                        if (hit.pageWidth > 0 && hit.pageHeight > 0) {
+                            Box(
+                                Modifier.offset(x = maxWidth * (hit.bounds.left / hit.pageWidth), y = maxHeight * (hit.bounds.top / hit.pageHeight))
+                                    .size(width = maxWidth * (hit.bounds.width() / hit.pageWidth), height = maxHeight * (hit.bounds.height() / hit.pageHeight))
+                                    .background(if (index == selectedMatchIndex) Color(0xFFFFB74D).copy(alpha = 0.5f) else Color(0xFFFFF176).copy(alpha = 0.38f))
+                            )
+                        }
+                    }
+                }
             } else {
                 Surface(
                     shape = RoundedCornerShape(8.dp),
@@ -1580,6 +1810,23 @@ private fun PdfRenderedPageCard(
     }
 }
 
+private data class PdfSearchHit(
+    val pageIndex: Int,
+    val bounds: RectF,
+    val pageWidth: Int,
+    val pageHeight: Int
+)
+
+private suspend fun searchPdfFile(file: File, query: String): List<PdfSearchHit> {
+    if (Build.VERSION.SDK_INT < 35 || query.isBlank()) return emptyList()
+    val session = PdfRendererHolder.open(file) ?: return emptyList()
+    return try {
+        session.searchText(query)
+    } finally {
+        session.close()
+    }
+}
+
 private class PdfRendererHolder private constructor(
     private val pfd: ParcelFileDescriptor,
     private val renderer: PdfRenderer
@@ -1590,6 +1837,41 @@ private class PdfRendererHolder private constructor(
     private var isClosed = false
 
     val pageCount: Int = renderer.pageCount
+
+    suspend fun searchText(query: String): List<PdfSearchHit> = withContext(Dispatchers.IO) {
+        if (isClosed || Build.VERSION.SDK_INT < 35 || query.isBlank()) return@withContext emptyList()
+        mutex.withLock {
+            if (isClosed) return@withLock emptyList()
+            val results = mutableListOf<PdfSearchHit>()
+            val variants = listOf(query, query.lowercase(), query.uppercase()).distinct()
+            for (pageIndex in 0 until pageCount) {
+                if (isClosed) break
+                runCatching {
+                    val page = renderer.openPage(pageIndex)
+                    try {
+                        val pageWidth = page.width.coerceAtLeast(1)
+                        val pageHeight = page.height.coerceAtLeast(1)
+                        variants.forEach { variant ->
+                            val method = page.javaClass.getMethod("searchText", String::class.java)
+                            val pageMatches = method.invoke(page, variant) as? List<*> ?: emptyList<Any>()
+                            pageMatches.forEach matchLoop@{ match ->
+                                val bounds = match?.javaClass?.getMethod("getBounds")?.invoke(match) as? List<*> ?: return@matchLoop
+                                bounds.filterIsInstance<RectF>().forEach { rect ->
+                                    if (rect.width() > 0f && rect.height() > 0f && results.none {
+                                            it.pageIndex == pageIndex && it.bounds == rect
+                                        }
+                                    ) results.add(PdfSearchHit(pageIndex, RectF(rect), pageWidth, pageHeight))
+                                }
+                            }
+                        }
+                    } finally {
+                        page.close()
+                    }
+                }
+            }
+            results
+        }
+    }
 
     suspend fun renderPage(pageIndex: Int, targetWidthPx: Int): Bitmap? = withContext(Dispatchers.IO) {
         if (isClosed) return@withContext null

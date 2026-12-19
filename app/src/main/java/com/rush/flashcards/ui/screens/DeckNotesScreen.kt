@@ -1476,7 +1476,24 @@ private fun NoteEditorView(
                             NoteDocumentAttachmentCard(
                                 block = block,
                                 documentFile = block.attachmentFileName?.let(noteFileProvider),
-                                onOpenExternally = { },
+                                onSaveRichContent = { encoded ->
+                                    val updated = docDraft.copy(
+                                        blocks = docDraft.blocks.map { current ->
+                                            if (current.id == block.id) current.copy(text = encoded) else current
+                                        }
+                                    )
+                                    docDraft = updated
+                                    scope.launch {
+                                        val saved = onSaveNote(note.id, titleDraft, updated)
+                                        if (saved != null) {
+                                            val savedDocument = NoteRichCodec.decode(saved.contentJson)
+                                            docDraft = savedDocument
+                                            savedDocBaseline = savedDocument
+                                            savedTitleBaseline = saved.title
+                                            titleDraft = saved.title
+                                        }
+                                    }
+                                },
                                 onRemoveBlock = { removeBlock(block.id) },
                                 isPreviewMode = isPreviewMode,
                                 canMoveUp = index > 0,
