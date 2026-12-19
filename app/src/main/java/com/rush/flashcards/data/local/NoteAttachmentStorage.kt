@@ -27,10 +27,6 @@ data class StoredNoteAttachment(
  * Content-addressed filenames eliminate duplicate image copies on repeated imports or re-attachments.
  */
 class NoteAttachmentStorage(private val context: Context) {
-    companion object {
-        const val MAX_DOCUMENT_BYTES = 100L * 1024L * 1024L
-        private val SUPPORTED_DOCUMENT_EXTENSIONS = setOf("pdf", "doc", "docx")
-    }
     private val attachmentDir: File by lazy {
         File(context.filesDir, "note_attachments").apply { mkdirs() }
     }
@@ -301,6 +297,9 @@ class NoteAttachmentStorage(private val context: Context) {
     }
 
     companion object {
+        const val MAX_DOCUMENT_BYTES = 100L * 1024L * 1024L
+        private val SUPPORTED_DOCUMENT_EXTENSIONS = setOf("pdf", "doc", "docx")
+
         fun sha256Hex(bytes: ByteArray): String {
             val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
             return digest.joinToString("") { "%02x".format(it) }
