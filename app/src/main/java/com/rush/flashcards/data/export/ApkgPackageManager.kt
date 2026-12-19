@@ -12,6 +12,7 @@ import com.rush.flashcards.data.local.entity.CategoryEntity
 import com.rush.flashcards.data.local.entity.CramDifficulty
 import com.rush.flashcards.data.local.entity.DeckEntity
 import com.rush.flashcards.data.local.entity.DeckNoteEntity
+import com.rush.flashcards.data.local.entity.NoteBlock
 import com.rush.flashcards.data.local.entity.NoteBlockType
 import com.rush.flashcards.data.local.entity.NoteRichCodec
 import com.rush.flashcards.data.local.entity.NoteRichDocument

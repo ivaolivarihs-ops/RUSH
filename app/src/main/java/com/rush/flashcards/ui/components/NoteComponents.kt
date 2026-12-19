@@ -1822,26 +1822,6 @@ private fun LazyPdfDocumentViewer(
         searchMatches.getOrNull(selectedSearchMatch)?.let { listState.animateScrollToItem(it.pageIndex) }
     }
 
-    if (fullDocumentView) {
-        LazyColumn(
-            state = listState,
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-            modifier = modifier.fillMaxSize()
-        ) {
-            items(session.pageCount, key = { it }) { pageIndex ->
-                PdfRenderedPageCard(
-                    session = session,
-                    pageIndex = pageIndex,
-                    matches = searchMatches.filter { it.pageIndex == pageIndex },
-                    selectedMatchIndex = searchMatches.indexOfFirst { it.pageIndex == pageIndex }
-                        .takeIf { it >= 0 }?.let { selectedSearchMatch - it }
-                )
-            }
-        }
-        return
-    }
-
     if (session == null || session.pageCount <= 0) {
         Surface(
             shape = RoundedCornerShape(10.dp),
@@ -1854,6 +1834,27 @@ private fun LazyPdfDocumentViewer(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(12.dp)
             )
+        }
+        return
+    }
+    val pdfSession = session
+
+    if (fullDocumentView) {
+        LazyColumn(
+            state = listState,
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = modifier.fillMaxSize()
+        ) {
+            items(pdfSession.pageCount, key = { it }) { pageIndex ->
+                PdfRenderedPageCard(
+                    session = pdfSession,
+                    pageIndex = pageIndex,
+                    matches = searchMatches.filter { it.pageIndex == pageIndex },
+                    selectedMatchIndex = searchMatches.indexOfFirst { it.pageIndex == pageIndex }
+                        .takeIf { it >= 0 }?.let { selectedSearchMatch - it }
+                )
+            }
         }
         return
     }
@@ -1872,7 +1873,7 @@ private fun LazyPdfDocumentViewer(
             modifier = Modifier.fillMaxWidth()
         ) {
             Text(
-                text = "${session.pageCount} page(s)",
+                text = "${pdfSession.pageCount} page(s)",
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1894,9 +1895,9 @@ private fun LazyPdfDocumentViewer(
                 .fillMaxWidth()
                 .heightIn(min = 240.dp, max = 430.dp)
         ) {
-            items(session.pageCount, key = { it }) { pageIndex ->
+            items(pdfSession.pageCount, key = { it }) { pageIndex ->
                 PdfRenderedPageCard(
-                    session = session,
+                    session = pdfSession,
                     pageIndex = pageIndex,
                     matches = searchMatches.withIndex().filter { it.value.pageIndex == pageIndex }.map { it.value },
                     selectedMatchIndex = searchMatches.indexOfFirst { it.pageIndex == pageIndex }
@@ -1924,7 +1925,7 @@ private fun LazyPdfDocumentViewer(
                             .padding(horizontal = 12.dp, vertical = 8.dp)
                     ) {
                         Text(
-                            text = "${pdfFile.name} (${session.pageCount} pages)",
+                            text = "${pdfFile.name} (${pdfSession.pageCount} pages)",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
@@ -1942,9 +1943,9 @@ private fun LazyPdfDocumentViewer(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
-                        items(session.pageCount, key = { it }) { pageIndex ->
+                        items(pdfSession.pageCount, key = { it }) { pageIndex ->
                             PdfRenderedPageCard(
-                                session = session,
+                                session = pdfSession,
                                 pageIndex = pageIndex,
                                 matches = searchMatches.withIndex().filter { it.value.pageIndex == pageIndex }.map { it.value },
                                 selectedMatchIndex = searchMatches.indexOfFirst { it.pageIndex == pageIndex }
@@ -2005,13 +2006,15 @@ private fun PdfRenderedPageCard(
                             }
                         }
                 ) {
+                    val pageContainerWidth = this.maxWidth
+                    val pageContainerHeight = this.maxHeight
                     Box(Modifier.fillMaxSize().graphicsLayer(scaleX = zoom, scaleY = zoom, translationX = panX, translationY = panY)) {
                         Image(bitmap = bmp.asImageBitmap(), contentDescription = "PDF page ${pageIndex + 1}", contentScale = ContentScale.Fit, filterQuality = FilterQuality.High, modifier = Modifier.fillMaxSize())
                         matches.forEachIndexed { index, hit ->
                             if (hit.pageWidth > 0 && hit.pageHeight > 0) {
                                 Box(
-                                    Modifier.offset(x = maxWidth * (hit.bounds.left / hit.pageWidth), y = maxHeight * (hit.bounds.top / hit.pageHeight))
-                                        .size(width = maxWidth * (hit.bounds.width() / hit.pageWidth), height = maxHeight * (hit.bounds.height() / hit.pageHeight))
+                                    Modifier.offset(x = pageContainerWidth * (hit.bounds.left / hit.pageWidth), y = pageContainerHeight * (hit.bounds.top / hit.pageHeight))
+                                        .size(width = pageContainerWidth * (hit.bounds.width() / hit.pageWidth), height = pageContainerHeight * (hit.bounds.height() / hit.pageHeight))
                                         .background(if (index == selectedMatchIndex) Color(0xFFFFB74D).copy(alpha = 0.5f) else Color(0xFFFFF176).copy(alpha = 0.38f))
                                 )
                             }
