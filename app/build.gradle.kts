@@ -79,6 +79,7 @@ dependencies {
     implementation(libs.okhttp)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.mlkit.text.recognition)
     implementation("com.github.luben:zstd-jni:1.5.6-6@aar")
 
     testImplementation(libs.junit)

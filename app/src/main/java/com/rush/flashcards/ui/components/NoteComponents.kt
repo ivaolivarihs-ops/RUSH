@@ -4,9 +4,14 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.RectF
 import android.graphics.pdf.PdfRenderer
+import android.content.ClipboardManager
+import android.content.Context
+import android.net.Uri
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.util.LruCache
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -25,6 +30,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.FormatAlignLeft
 import androidx.compose.material.icons.automirrored.rounded.FormatAlignRight
@@ -35,6 +41,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
@@ -45,6 +52,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -65,10 +73,14 @@ import com.rush.flashcards.data.local.entity.NoteBlockType
 import com.rush.flashcards.data.local.entity.NoteTextAlign
 import com.rush.flashcards.data.importer.InAppDocumentPreviewContent
 import com.rush.flashcards.data.importer.NoteDocumentParser
+import com.rush.flashcards.data.importer.PdfNoteConversionEngine
 import com.rush.flashcards.domain.NoteOutlineItem
+import com.rush.flashcards.data.local.entity.NoteRichCodec
+import com.rush.flashcards.data.local.entity.NoteRichDocument
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.max
@@ -1265,6 +1277,10 @@ private fun BoxScope.ImageEdgeResizeHandle(
 fun NoteDocumentAttachmentCard(
     block: NoteBlock,
     documentFile: File?,
+    attachmentFileProvider: (String) -> File?,
+    onSaveFallbackImage: suspend (Bitmap) -> NoteBlock?,
+    onAddImageFromUri: suspend (Uri) -> NoteBlock?,
+    onExportOriginal: () -> Unit,
     onSaveRichContent: (String) -> Unit,
     onRemoveBlock: () -> Unit,
     isPreviewMode: Boolean = false,
@@ -1360,6 +1376,10 @@ fun NoteDocumentAttachmentCard(
                 fileName = fileName,
                 mimeType = block.attachmentMimeType.orEmpty(),
                 savedRichContent = block.text,
+                attachmentFileProvider = attachmentFileProvider,
+                onSaveFallbackImage = onSaveFallbackImage,
+                onAddImageFromUri = onAddImageFromUri,
+                onExportOriginal = onExportOriginal,
                 previewOnly = showPreview,
                 onDismiss = { showPreview = false; showFullViewer = false },
                 onSaveRichContent = onSaveRichContent
@@ -1374,6 +1394,10 @@ private fun DocumentAttachmentViewer(
     fileName: String,
     mimeType: String,
     savedRichContent: String,
+    attachmentFileProvider: (String) -> File?,
+    onSaveFallbackImage: suspend (Bitmap) -> NoteBlock?,
+    onAddImageFromUri: suspend (Uri) -> NoteBlock?,
+    onExportOriginal: () -> Unit,
     previewOnly: Boolean,
     onDismiss: () -> Unit,
     onSaveRichContent: (String) -> Unit
@@ -1381,22 +1405,41 @@ private fun DocumentAttachmentViewer(
     val isPdf = mimeType.contains("pdf", true) || fileName.endsWith(".pdf", true)
     var parsed by remember(file, fileName, savedRichContent) { mutableStateOf<InAppDocumentPreviewContent?>(null) }
     var isEditing by remember(previewOnly) { mutableStateOf(false) }
+    var isViewingConverted by remember(previewOnly) { mutableStateOf(false) }
     var changedBlocks by remember(file, fileName, savedRichContent) { mutableStateOf<List<NoteBlock>>(emptyList()) }
     var search by remember { mutableStateOf("") }
     var currentMatch by remember { mutableIntStateOf(0) }
     var pdfMatches by remember(file, search) { mutableStateOf<List<PdfSearchHit>>(emptyList()) }
+    var isConverting by remember { mutableStateOf(false) }
+    var conversionProgress by remember { mutableFloatStateOf(0f) }
+    var conversionProgressLabel by remember { mutableStateOf("") }
+    var conversionError by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    var activeEditBlockIndex by remember(file, savedRichContent) { mutableIntStateOf(0) }
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) scope.launch {
+            val image = runCatching { onAddImageFromUri(uri) }.getOrNull()
+            if (image != null) {
+                val insertionIndex = (activeEditBlockIndex + 1).coerceIn(0, changedBlocks.size)
+                changedBlocks = changedBlocks.toMutableList().also { it.add(insertionIndex, image) }
+                activeEditBlockIndex = insertionIndex
+            }
+        }
+    }
     val scrollState = rememberLazyListState()
 
     LaunchedEffect(file, fileName, mimeType, savedRichContent) {
-        if (!isPdf) {
-            val embedded = savedRichContent.trim().let { it.startsWith("{") && it.contains("\"blocks\"") }
+        val embedded = savedRichContent.trim().let { it.startsWith("{") && it.contains("\"blocks\"") }
+        if (embedded) {
             parsed = withContext(Dispatchers.IO) {
-                if (embedded) {
-                    val document = com.rush.flashcards.data.local.entity.NoteRichCodec.decode(savedRichContent)
-                    InAppDocumentPreviewContent(fileName, fileName.substringAfterLast('.', "DOC").uppercase(), document.blocks)
-                } else {
-                    NoteDocumentParser.parseDocumentForInAppViewing(file, fileName, mimeType)
-                }
+                val document = NoteRichCodec.decode(savedRichContent)
+                InAppDocumentPreviewContent(fileName, fileName.substringAfterLast('.', "DOC").uppercase(), document.blocks)
+            }
+            changedBlocks = parsed?.blocks.orEmpty()
+        } else if (!isPdf) {
+            parsed = withContext(Dispatchers.IO) {
+                NoteDocumentParser.parseDocumentForInAppViewing(file, fileName, mimeType)
             }
             changedBlocks = parsed?.blocks.orEmpty()
         }
@@ -1425,8 +1468,8 @@ private fun DocumentAttachmentViewer(
     LaunchedEffect(matches, currentMatch) {
         if (matches.isNotEmpty()) scrollState.animateScrollToItem(matches[currentMatch.coerceIn(matches.indices)].first)
     }
-    LaunchedEffect(file, search, isPdf) {
-        pdfMatches = if (isPdf && !search.isBlank() && file != null) {
+    LaunchedEffect(file, search, isPdf, isViewingConverted) {
+        pdfMatches = if (isPdf && !isViewingConverted && !search.isBlank() && file != null) {
             withContext(Dispatchers.IO) { searchPdfFile(file, search) }
         } else emptyList()
         currentMatch = 0
@@ -1434,7 +1477,7 @@ private fun DocumentAttachmentViewer(
     val totalMatches = if (isPdf) pdfMatches.size else matches.size
 
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!isConverting) onDismiss() },
         properties = DialogProperties(usePlatformDefaultWidth = previewOnly)
     ) {
         Surface(
@@ -1449,10 +1492,60 @@ private fun DocumentAttachmentViewer(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)
                 ) {
                     Text(fileName, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                    if (!previewOnly) {
+                    if (!previewOnly && isPdf && file?.exists() == true) {
+                        IconButton(onClick = onExportOriginal) {
+                            Icon(Icons.Rounded.FileDownload, contentDescription = "Export original PDF")
+                        }
+                        TextButton(
+                            enabled = !isConverting,
+                            onClick = {
+                                if (isViewingConverted) {
+                                    isViewingConverted = false
+                                    isEditing = false
+                                } else if (changedBlocks.isNotEmpty()) {
+                                    isViewingConverted = true
+                                } else if (file != null && file.exists()) {
+                                    scope.launch {
+                                        isConverting = true
+                                        conversionProgress = 0f
+                                        conversionProgressLabel = "Preparing PDF…"
+                                        conversionError = null
+                                        runCatching {
+                                            PdfNoteConversionEngine.convert(file, onSaveFallbackImage) { completed, total ->
+                                                withContext(Dispatchers.Main.immediate) {
+                                                    conversionProgress = completed.toFloat() / total.coerceAtLeast(1)
+                                                    conversionProgressLabel = "Page $completed of $total"
+                                                }
+                                            }
+                                        }
+                                            .onSuccess { converted ->
+                                                changedBlocks = converted.blocks
+                                                parsed = InAppDocumentPreviewContent(fileName, "Converted PDF notes", converted.blocks)
+                                                onSaveRichContent(NoteRichCodec.encode(converted))
+                                                isViewingConverted = true
+                                            }
+                                            .onFailure { error -> conversionError = error.localizedMessage ?: "PDF conversion failed." }
+                                        isConverting = false
+                                    }
+                                }
+                            }
+                        ) {
+                            Text(when {
+                                isConverting -> "Converting…"
+                                isViewingConverted -> "Original PDF"
+                                changedBlocks.isNotEmpty() -> "Converted notes"
+                                else -> "Convert to notes"
+                            })
+                        }
+                    }
+                    if (!previewOnly && (!isPdf || isViewingConverted)) {
                         TextButton(onClick = { isEditing = !isEditing }) { Text(if (isEditing) "Cancel edit" else "Edit") }
                     }
-                    IconButton(onClick = onDismiss) { Icon(Icons.Rounded.Close, contentDescription = "Close document") }
+                    IconButton(onClick = onDismiss, enabled = !isConverting) { Icon(Icons.Rounded.Close, contentDescription = "Close document") }
+                }
+                if (isConverting) {
+                    LinearProgressIndicator(progress = conversionProgress, modifier = Modifier.fillMaxWidth())
+                    Text(conversionProgressLabel, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
                 }
                 if (!previewOnly) {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1474,17 +1567,18 @@ private fun DocumentAttachmentViewer(
                     }
                 }
                 HorizontalDivider()
-                if (isPdf) {
+                if (isPdf && !isViewingConverted) {
                     if (file != null && file.exists()) {
                         LazyPdfDocumentViewer(
                             pdfFile = file,
                             searchMatches = pdfMatches,
                             selectedSearchMatch = currentMatch,
+                            fullDocumentView = !previewOnly,
                             modifier = Modifier.weight(1f).padding(12.dp)
                         )
                     } else Text("This PDF attachment is missing.", modifier = Modifier.padding(16.dp))
                     if (search.isNotBlank() && Build.VERSION.SDK_INT < 35) {
-                        Text("PDF text search requires Android 15 or newer.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+                        Text("Direct PDF search needs Android 15. Convert this PDF to searchable notes to search older Android versions.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
                     }
                 } else {
                     val content = parsed
@@ -1506,12 +1600,79 @@ private fun DocumentAttachmentViewer(
                                 )
                             }
                         }
-                        LazyColumn(
-                            state = scrollState,
-                            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 16.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                            modifier = Modifier.weight(1f).fillMaxWidth()
-                        ) {
+                        if (isEditing) {
+                            val activeBlock = changedBlocks.getOrNull(activeEditBlockIndex)
+                            fun updateActiveBlock(transform: (NoteBlock) -> NoteBlock) {
+                                val current = changedBlocks.getOrNull(activeEditBlockIndex) ?: return
+                                changedBlocks = changedBlocks.toMutableList().also {
+                                    it[activeEditBlockIndex] = transform(current)
+                                }
+                            }
+                            RichNoteFormattingToolbar(
+                                activeBlock = activeBlock,
+                                onSetHeading = { level -> updateActiveBlock { it.copy(type = NoteBlockType.HEADING, headingLevel = level) } },
+                                onSetParagraph = { updateActiveBlock { it.copy(type = NoteBlockType.PARAGRAPH) } },
+                                onSetListType = { type -> updateActiveBlock { it.copy(type = type) } },
+                                onSetAlignment = { alignment -> updateActiveBlock { it.copy(align = alignment) } },
+                                onWrapInlineStyle = { marker ->
+                                    updateActiveBlock { block ->
+                                        val value = block.text
+                                        block.copy(text = if (value.startsWith(marker) && value.endsWith(marker) && value.length >= marker.length * 2) {
+                                            value.removePrefix(marker).removeSuffix(marker)
+                                        } else "$marker$value$marker")
+                                    }
+                                },
+                                onAddTable = {
+                                    val position = (activeEditBlockIndex + 1).coerceIn(0, changedBlocks.size)
+                                    changedBlocks = changedBlocks.toMutableList().also {
+                                        it.add(position, NoteBlock(type = NoteBlockType.TABLE, tableRows = listOf(listOf("Column 1", "Column 2"), listOf("", ""))))
+                                    }
+                                    activeEditBlockIndex = position
+                                },
+                                onPickImage = { imagePicker.launch("image/*") },
+                                onPasteFromClipboard = {
+                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                    val pasted = clipboard?.primaryClip?.takeIf { it.itemCount > 0 }
+                                        ?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+                                    if (pasted.isNotEmpty()) updateActiveBlock { it.copy(text = it.text + pasted) }
+                                },
+                                canMoveActiveUp = activeEditBlockIndex > 0,
+                                canMoveActiveDown = activeEditBlockIndex < changedBlocks.lastIndex,
+                                canRemoveActive = changedBlocks.size > 1 && activeBlock != null,
+                                onMoveActiveUp = {
+                                    if (activeEditBlockIndex > 0) {
+                                        val list = changedBlocks.toMutableList()
+                                        val item = list.removeAt(activeEditBlockIndex)
+                                        list.add(activeEditBlockIndex - 1, item)
+                                        changedBlocks = list
+                                        activeEditBlockIndex--
+                                    }
+                                },
+                                onMoveActiveDown = {
+                                    if (activeEditBlockIndex < changedBlocks.lastIndex) {
+                                        val list = changedBlocks.toMutableList()
+                                        val item = list.removeAt(activeEditBlockIndex)
+                                        list.add(activeEditBlockIndex + 1, item)
+                                        changedBlocks = list
+                                        activeEditBlockIndex++
+                                    }
+                                },
+                                onRemoveActive = {
+                                    if (changedBlocks.size > 1 && activeEditBlockIndex in changedBlocks.indices) {
+                                        changedBlocks = changedBlocks.toMutableList().also { it.removeAt(activeEditBlockIndex) }
+                                        activeEditBlockIndex = activeEditBlockIndex.coerceAtMost(changedBlocks.lastIndex)
+                                    }
+                                },
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
+                        }
+                        SelectionContainer {
+                            LazyColumn(
+                                state = scrollState,
+                                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 16.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier.weight(1f).fillMaxWidth()
+                            ) {
                             itemsIndexed(changedBlocks, key = { index, block -> "${block.id}_$index" }) { index, block ->
                                 val highlighted = highlightSearch(textByBlock.getOrElse(index) { block.text }, search, matches.filter { it.first == index }.map { it.second }, matches.indexOfFirst { it.first == index }.takeIf { it >= 0 }?.let { currentMatch - it })
                                 if (isEditing && block.type in setOf(NoteBlockType.HEADING, NoteBlockType.PARAGRAPH, NoteBlockType.BULLET_LIST, NoteBlockType.NUMBERED_LIST, NoteBlockType.BLOCKQUOTE, NoteBlockType.CODE_BLOCK)) {
@@ -1520,7 +1681,7 @@ private fun DocumentAttachmentViewer(
                                         onValueChange = { text -> changedBlocks = changedBlocks.toMutableList().also { it[index] = block.copy(text = text) } },
                                         textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface, lineHeight = MaterialTheme.typography.bodyLarge.lineHeight * 1.35f),
                                         visualTransformation = MarkdownInlineVisualTransformation,
-                                        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)
+                                        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp).onFocusChanged { if (it.isFocused) activeEditBlockIndex = index },
                                     )
                                 } else {
                                     when (block.type) {
@@ -1552,7 +1713,7 @@ private fun DocumentAttachmentViewer(
                                                                     }
                                                                 },
                                                                 textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface, lineHeight = MaterialTheme.typography.bodyMedium.lineHeight * 1.35f),
-                                                                modifier = Modifier.widthIn(min = 100.dp).padding(vertical = 5.dp)
+                                                                modifier = Modifier.widthIn(min = 100.dp).padding(vertical = 5.dp).onFocusChanged { if (it.isFocused) activeEditBlockIndex = index }
                                                             )
                                                         } else {
                                                             val cellStarts = blockMatchStarts.filter { it >= tableOffset && it + search.length <= tableOffset + cell.length }
@@ -1569,10 +1730,30 @@ private fun DocumentAttachmentViewer(
                                                 if (rowIndex < block.tableRows.lastIndex) tableOffset += 1
                                             }
                                         }
+                                        NoteBlockType.IMAGE -> {
+                                            val imageFile = block.attachmentFileName?.let(attachmentFileProvider)
+                                            val imageBitmap by produceState<Bitmap?>(initialValue = null, key1 = imageFile) {
+                                                value = withContext(Dispatchers.IO) {
+                                                    imageFile?.takeIf { it.isFile && it.exists() }?.let { BitmapFactory.decodeFile(it.absolutePath) }
+                                                }
+                                            }
+                                            val bitmap = imageBitmap
+                                            if (bitmap != null) {
+                                                Image(
+                                                    bitmap = bitmap.asImageBitmap(),
+                                                    contentDescription = block.attachmentDisplayName ?: "Converted PDF page image",
+                                                    contentScale = ContentScale.Fit,
+                                                    modifier = Modifier.fillMaxWidth().heightIn(max = 540.dp)
+                                                )
+                                            } else {
+                                                Text("Converted page image is missing.", color = MaterialTheme.colorScheme.error)
+                                            }
+                                        }
                                         else -> Text(highlighted, style = MaterialTheme.typography.bodyLarge.copy(lineHeight = MaterialTheme.typography.bodyLarge.lineHeight * 1.45f), textAlign = when(block.align) { NoteTextAlign.CENTER -> TextAlign.Center; NoteTextAlign.RIGHT -> TextAlign.End; else -> TextAlign.Start })
                                     }
                                 }
                             }
+                        }
                         }
                     }
                     if (isEditing) {
@@ -1588,6 +1769,9 @@ private fun DocumentAttachmentViewer(
                             }) { Text("Save changes") }
                         }
                     }
+                }
+                conversionError?.let {
+                    Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
                 }
             }
         }
@@ -1621,6 +1805,7 @@ private fun LazyPdfDocumentViewer(
     pdfFile: File,
     searchMatches: List<PdfSearchHit> = emptyList(),
     selectedSearchMatch: Int = 0,
+    fullDocumentView: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     var showFullscreenPdf by remember { mutableStateOf(false) }
@@ -1635,6 +1820,26 @@ private fun LazyPdfDocumentViewer(
     val listState = rememberLazyListState()
     LaunchedEffect(searchMatches, selectedSearchMatch) {
         searchMatches.getOrNull(selectedSearchMatch)?.let { listState.animateScrollToItem(it.pageIndex) }
+    }
+
+    if (fullDocumentView) {
+        LazyColumn(
+            state = listState,
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = modifier.fillMaxSize()
+        ) {
+            items(session.pageCount, key = { it }) { pageIndex ->
+                PdfRenderedPageCard(
+                    session = session,
+                    pageIndex = pageIndex,
+                    matches = searchMatches.filter { it.pageIndex == pageIndex },
+                    selectedMatchIndex = searchMatches.indexOfFirst { it.pageIndex == pageIndex }
+                        .takeIf { it >= 0 }?.let { selectedSearchMatch - it }
+                )
+            }
+        }
+        return
     }
 
     if (session == null || session.pageCount <= 0) {
@@ -1761,6 +1966,9 @@ private fun PdfRenderedPageCard(
     selectedMatchIndex: Int? = null
 ) {
     val density = LocalDensity.current
+    var zoom by remember(session, pageIndex) { mutableFloatStateOf(1f) }
+    var panX by remember(session, pageIndex) { mutableFloatStateOf(0f) }
+    var panY by remember(session, pageIndex) { mutableFloatStateOf(0f) }
     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
         val targetWidthPx = remember(maxWidth, density) {
             val rawPx = with(density) { maxWidth.toPx() }
@@ -1783,15 +1991,30 @@ private fun PdfRenderedPageCard(
                     modifier = Modifier.fillMaxWidth().aspectRatio(ratio)
                         .background(Color.White, RoundedCornerShape(8.dp)).clip(RoundedCornerShape(8.dp))
                         .border(0.75.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp))
+                        .clipToBounds()
+                        .pointerInput(pageIndex) {
+                            detectTransformGestures { _, pan, zoomChange, _ ->
+                                zoom = (zoom * zoomChange).coerceIn(1f, 4f)
+                                if (zoom > 1f) {
+                                    panX += pan.x
+                                    panY += pan.y
+                                } else {
+                                    panX = 0f
+                                    panY = 0f
+                                }
+                            }
+                        }
                 ) {
-                    Image(bitmap = bmp.asImageBitmap(), contentDescription = "PDF page ${pageIndex + 1}", contentScale = ContentScale.Fit, filterQuality = FilterQuality.High, modifier = Modifier.fillMaxSize())
-                    matches.forEachIndexed { index, hit ->
-                        if (hit.pageWidth > 0 && hit.pageHeight > 0) {
-                            Box(
-                                Modifier.offset(x = maxWidth * (hit.bounds.left / hit.pageWidth), y = maxHeight * (hit.bounds.top / hit.pageHeight))
-                                    .size(width = maxWidth * (hit.bounds.width() / hit.pageWidth), height = maxHeight * (hit.bounds.height() / hit.pageHeight))
-                                    .background(if (index == selectedMatchIndex) Color(0xFFFFB74D).copy(alpha = 0.5f) else Color(0xFFFFF176).copy(alpha = 0.38f))
-                            )
+                    Box(Modifier.fillMaxSize().graphicsLayer(scaleX = zoom, scaleY = zoom, translationX = panX, translationY = panY)) {
+                        Image(bitmap = bmp.asImageBitmap(), contentDescription = "PDF page ${pageIndex + 1}", contentScale = ContentScale.Fit, filterQuality = FilterQuality.High, modifier = Modifier.fillMaxSize())
+                        matches.forEachIndexed { index, hit ->
+                            if (hit.pageWidth > 0 && hit.pageHeight > 0) {
+                                Box(
+                                    Modifier.offset(x = maxWidth * (hit.bounds.left / hit.pageWidth), y = maxHeight * (hit.bounds.top / hit.pageHeight))
+                                        .size(width = maxWidth * (hit.bounds.width() / hit.pageWidth), height = maxHeight * (hit.bounds.height() / hit.pageHeight))
+                                        .background(if (index == selectedMatchIndex) Color(0xFFFFB74D).copy(alpha = 0.5f) else Color(0xFFFFF176).copy(alpha = 0.38f))
+                                )
+                            }
                         }
                     }
                 }

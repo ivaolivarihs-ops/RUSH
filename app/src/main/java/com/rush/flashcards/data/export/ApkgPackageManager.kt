@@ -394,14 +394,14 @@ class ApkgPackageManager(
             }
             val activeNotes = deckNotes
                 .filter { it.deletedAt == null && deckPathById.containsKey(it.deckId) }
-                .map { sanitizeNoteEntityForPortableExport(it) }
+                .map { sanitizeNoteEntityForPortableExport(it, includeOriginalPdf = embeddedRushMetaJson != null) }
             val noteMediaFiles = mutableListOf<Pair<String, File>>()
             val noteAttachmentMetas = mutableListOf<ApkgNoteAttachmentMeta>()
             if (noteAttachmentStorage != null && activeNotes.isNotEmpty()) {
                 val exportedNoteMedia = mutableSetOf<String>()
                 activeNotes.forEach { note ->
                     val doc = NoteRichCodec.decode(note.contentJson)
-                    doc.blocks.forEach { block ->
+                    NoteRichCodec.flattenBlocks(doc).forEach { block ->
                         if (block.type != NoteBlockType.IMAGE && block.type != NoteBlockType.DOCUMENT) return@forEach
                         val rawName = block.attachmentFileName?.trim()?.takeIf { it.isNotBlank() } ?: return@forEach
                         val safeName = sanitizePortableAttachmentName(rawName) ?: return@forEach
@@ -428,7 +428,12 @@ class ApkgPackageManager(
                     }
                 }
             }
-            val notesMetaJson = buildNotesMetaJson(activeNotes, deckPathById, noteAttachmentMetas)
+            val notesMetaJson = buildNotesMetaJson(
+                activeNotes,
+                deckPathById,
+                noteAttachmentMetas,
+                includeOriginalPdf = embeddedRushMetaJson != null
+            )
 
             ZipOutputStream(outputStream).use { zos ->
                 zos.putNextEntry(ZipEntry("collection.anki2"))
@@ -875,7 +880,7 @@ class ApkgPackageManager(
                 val rawDoc = NoteRichCodec.decode(rawNote.contentJson)
                 val normalizedDoc = remapImportedNoteDocument(rawDoc, remappedAttachments)
                 if (noteAttachmentStorage != null) {
-                    normalizedDoc.blocks
+                    NoteRichCodec.flattenBlocks(normalizedDoc)
                         .filter { it.type == NoteBlockType.IMAGE || it.type == NoteBlockType.DOCUMENT }
                         .mapNotNull { it.attachmentFileName?.trim()?.takeIf { n -> n.isNotBlank() } }
                         .toSet()
@@ -1701,11 +1706,12 @@ class ApkgPackageManager(
     internal fun buildNotesMetaJson(
         notes: List<DeckNoteEntity>,
         deckPathById: Map<String, String>,
-        attachments: List<ApkgNoteAttachmentMeta> = emptyList()
+        attachments: List<ApkgNoteAttachmentMeta> = emptyList(),
+        includeOriginalPdf: Boolean = false
     ): String? {
         val records = notes.mapNotNull { note ->
             val path = deckPathById[note.deckId] ?: return@mapNotNull null
-            val portableNote = sanitizeNoteEntityForPortableExport(note)
+            val portableNote = sanitizeNoteEntityForPortableExport(note, includeOriginalPdf)
             ImportedApkgDeckNote(
                 id = portableNote.id,
                 deckPath = path,
@@ -1752,9 +1758,13 @@ class ApkgPackageManager(
         return parseNotesMetadataEnvelope(rawJson).notes
     }
 
-    internal fun sanitizeNoteEntityForPortableExport(note: DeckNoteEntity): DeckNoteEntity {
+    internal fun sanitizeNoteEntityForPortableExport(
+        note: DeckNoteEntity,
+        includeOriginalPdf: Boolean = false
+    ): DeckNoteEntity {
         val doc = NoteRichCodec.decode(note.contentJson)
-        val sanitizedDoc = remapImportedNoteDocument(doc, emptyMap())
+        val remappedDoc = remapImportedNoteDocument(doc, emptyMap())
+        val sanitizedDoc = if (includeOriginalPdf) remappedDoc else removeOriginalPdfAttachments(remappedDoc)
         val encoded = NoteRichCodec.encode(sanitizedDoc)
         return note.copy(
             contentJson = encoded,
@@ -1764,16 +1774,51 @@ class ApkgPackageManager(
         )
     }
 
+    /** APKG carries converted PDF note content and images; the original PDF stays in RUSH backups. */
+    private fun removeOriginalPdfAttachments(doc: NoteRichDocument): NoteRichDocument {
+        val portableBlocks = buildList {
+            doc.blocks.forEach { block ->
+                val isPdf = block.type == NoteBlockType.DOCUMENT && (
+                    block.attachmentMimeType.equals("application/pdf", ignoreCase = true) ||
+                        block.attachmentDisplayName.orEmpty().endsWith(".pdf", ignoreCase = true) ||
+                        block.attachmentFileName.orEmpty().endsWith(".pdf", ignoreCase = true)
+                    )
+                if (!isPdf) {
+                    add(block)
+                } else {
+                    val embedded = block.text.trim()
+                    if (embedded.startsWith("{") && embedded.contains("\"blocks\"")) {
+                        runCatching { NoteRichCodec.decode(embedded) }.getOrNull()?.let { converted ->
+                            addAll(removeOriginalPdfAttachments(converted).blocks)
+                        }
+                    } else {
+                        add(NoteBlock(type = NoteBlockType.PARAGRAPH, text = "Original PDF is retained in the RUSH backup; no converted notes were included."))
+                    }
+                }
+            }
+        }
+        return doc.copy(blocks = portableBlocks.ifEmpty { NoteRichCodec.emptyDocument().blocks })
+    }
+
     private fun remapImportedNoteDocument(
         doc: NoteRichDocument,
         remappedAttachments: Map<String, String>
     ): NoteRichDocument {
         val updatedBlocks = doc.blocks.map { block ->
-                val rawName = block.attachmentFileName?.trim()?.takeIf { it.isNotBlank() } ?: return@map block
-                val bareName = sanitizePortableAttachmentName(rawName) ?: return@map block.copy(attachmentFileName = null)
-                val resolvedName = remappedAttachments[bareName] ?: bareName
-                block.copy(attachmentFileName = resolvedName)
+            if (block.type == NoteBlockType.DOCUMENT && block.text.trim().let {
+                    it.startsWith("{") && it.contains("\"blocks\"")
+                }
+            ) {
+                val embedded = runCatching { NoteRichCodec.decode(block.text) }.getOrNull()
+                if (embedded != null) {
+                    return@map block.copy(text = NoteRichCodec.encode(remapImportedNoteDocument(embedded, remappedAttachments)))
+                }
             }
+            val rawName = block.attachmentFileName?.trim()?.takeIf { it.isNotBlank() } ?: return@map block
+            val bareName = sanitizePortableAttachmentName(rawName) ?: return@map block.copy(attachmentFileName = null)
+            val resolvedName = remappedAttachments[bareName] ?: bareName
+            block.copy(attachmentFileName = resolvedName)
+        }
         return doc.copy(blocks = updatedBlocks.ifEmpty { NoteRichCodec.emptyDocument().blocks })
     }
 

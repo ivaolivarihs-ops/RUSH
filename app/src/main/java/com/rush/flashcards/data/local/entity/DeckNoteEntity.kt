@@ -202,7 +202,7 @@ object NoteRichCodec {
 
     fun buildPlainTextPreview(doc: NoteRichDocument, maxLength: Int = 400): String {
         val parts = buildList {
-            doc.blocks.forEach { block ->
+            flattenBlocks(doc).forEach { block ->
                 when (block.type) {
                     NoteBlockType.TABLE -> {
                         block.tableRows.forEach { row ->
@@ -218,7 +218,8 @@ object NoteRichCodec {
                     NoteBlockType.DOCUMENT -> {
                         val name = block.attachmentDisplayName?.trim().orEmpty()
                         if (name.isNotBlank()) add(name)
-                        if (block.text.isNotBlank()) add(block.text.trim())
+                        val embedded = block.text.trim().let { it.startsWith("{") && it.contains("\"blocks\"") }
+                        if (block.text.isNotBlank() && !embedded) add(block.text.trim())
                     }
                     else -> {
                         if (block.text.isNotBlank()) add(block.text.trim())
@@ -239,9 +240,27 @@ object NoteRichCodec {
     }
 
     fun extractAttachmentFileNames(doc: NoteRichDocument): Set<String> {
-        return doc.blocks.mapNotNull { block ->
+        return flattenBlocks(doc).mapNotNull { block ->
             block.attachmentFileName?.trim()?.takeIf { it.isNotBlank() }
         }.toSet()
+    }
+
+    /** Includes rich content embedded in a document attachment's note-sidecar field. */
+    fun flattenBlocks(doc: NoteRichDocument, maxDepth: Int = 4): List<NoteBlock> {
+        val flattened = mutableListOf<NoteBlock>()
+        fun append(document: NoteRichDocument, depth: Int) {
+            document.blocks.forEach { block ->
+                flattened.add(block)
+                val embedded = block.text.trim()
+                if (depth < maxDepth && block.type == NoteBlockType.DOCUMENT &&
+                    embedded.startsWith("{") && embedded.contains("\"blocks\"")
+                ) {
+                    runCatching { decode(embedded) }.getOrNull()?.let { append(it, depth + 1) }
+                }
+            }
+        }
+        append(doc, 0)
+        return flattened
     }
 
     /**

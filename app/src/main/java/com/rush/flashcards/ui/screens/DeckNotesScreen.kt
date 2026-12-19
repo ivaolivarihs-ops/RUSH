@@ -7,6 +7,7 @@ import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -437,6 +438,25 @@ private fun NoteEditorView(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    var pendingPdfExport by remember { mutableStateOf<File?>(null) }
+    val exportPdfLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { destination ->
+        val source = pendingPdfExport
+        pendingPdfExport = null
+        if (destination != null && source?.isFile == true) {
+            scope.launch {
+                val copied = withContext(Dispatchers.IO) {
+                    runCatching {
+                        context.contentResolver.openOutputStream(destination)?.use { output ->
+                            source.inputStream().use { input -> input.copyTo(output) }
+                        } ?: error("Unable to write the selected destination.")
+                    }
+                }
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(context, if (copied.isSuccess) "PDF exported" else "Could not export PDF", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
 
     // Read-only by default; Edit (from upper-right three-dot menu) enables editing, Save returns to read-only.
     var isEditing by remember(note.id) { mutableStateOf(false) }
@@ -1476,6 +1496,17 @@ private fun NoteEditorView(
                             NoteDocumentAttachmentCard(
                                 block = block,
                                 documentFile = block.attachmentFileName?.let(noteFileProvider),
+                                attachmentFileProvider = noteFileProvider,
+                                onSaveFallbackImage = { bitmap ->
+                                    try { onPasteBitmapImage(bitmap) } finally { bitmap.recycle() }
+                                },
+                                onAddImageFromUri = onAddImageFromUri,
+                                onExportOriginal = {
+                                    block.attachmentFileName?.let(noteFileProvider)?.takeIf { it.isFile }?.let { source ->
+                                        pendingPdfExport = source
+                                        exportPdfLauncher.launch(block.attachmentDisplayName?.takeIf { it.endsWith(".pdf", true) } ?: "document.pdf")
+                                    }
+                                },
                                 onSaveRichContent = { encoded ->
                                     val updated = docDraft.copy(
                                         blocks = docDraft.blocks.map { current ->
