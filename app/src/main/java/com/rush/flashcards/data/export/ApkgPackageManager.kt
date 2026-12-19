@@ -12,7 +12,6 @@ import com.rush.flashcards.data.local.entity.CategoryEntity
 import com.rush.flashcards.data.local.entity.CramDifficulty
 import com.rush.flashcards.data.local.entity.DeckEntity
 import com.rush.flashcards.data.local.entity.DeckNoteEntity
-import com.rush.flashcards.data.local.entity.NoteBlock
 import com.rush.flashcards.data.local.entity.NoteBlockType
 import com.rush.flashcards.data.local.entity.NoteRichCodec
 import com.rush.flashcards.data.local.entity.NoteRichDocument
@@ -1792,8 +1791,6 @@ class ApkgPackageManager(
                         runCatching { NoteRichCodec.decode(embedded) }.getOrNull()?.let { converted ->
                             addAll(removeOriginalPdfAttachments(converted).blocks)
                         }
-                    } else {
-                        add(NoteBlock(type = NoteBlockType.PARAGRAPH, text = "Original PDF is retained in the RUSH backup; no converted notes were included."))
                     }
                 }
             }
