@@ -18,11 +18,17 @@ data class ImportedNoteDocumentResult(
     val document: NoteRichDocument
 )
 
+data class InAppDocumentPreviewContent(
+    val title: String,
+    val formatLabel: String,
+    val blocks: List<NoteBlock>,
+    val errorMessage: String? = null
+)
+
 /**
- * Pure Kotlin/Android parser for DOCX, DOC, and PDF note uploads.
- * Always preserves the original uploaded file as a DOCUMENT attachment block and, for DOCX/DOC,
- * extracts structured headings, paragraphs, bold/italic/underline runs, alignment, lists, tables,
- * and embedded images into editable NoteBlocks.
+ * Pure Kotlin/Android parser for PDF, DOCX, DOC, TXT, Markdown, CSV, and RTF note uploads and in-app viewing.
+ * Always preserves the original uploaded file as a DOCUMENT attachment block and extracts structured
+ * headings, paragraphs, bold/italic/underline runs, alignment, lists, tables, and embedded images.
  */
 object NoteDocumentParser {
 
@@ -48,6 +54,16 @@ object NoteDocumentParser {
                         "PDF document preserved in original layout"
                     ext == "docx" || mimeType.contains("wordprocessingml", ignoreCase = true) ->
                         "DOCX document preserved & extracted below"
+                    ext == "doc" || mimeType == "application/msword" ->
+                        "Word document preserved"
+                    ext == "md" || ext == "markdown" || mimeType.contains("markdown", ignoreCase = true) ->
+                        "Markdown document preserved & extracted below"
+                    ext == "csv" || mimeType.contains("csv", ignoreCase = true) ->
+                        "CSV spreadsheet preserved & extracted below"
+                    ext == "rtf" || mimeType.contains("rtf", ignoreCase = true) ->
+                        "RTF document preserved & extracted below"
+                    ext == "txt" || mimeType.startsWith("text/plain", ignoreCase = true) ->
+                        "Text document preserved & extracted below"
                     else -> "Document attachment preserved"
                 },
                 attachmentFileName = storedFileName,
@@ -58,25 +74,50 @@ object NoteDocumentParser {
             )
         )
 
-        if (ext == "docx" || mimeType.contains("wordprocessingml", ignoreCase = true)) {
-            val extracted = runCatching {
-                attachmentFile.inputStream().buffered(65_536).use { input ->
-                    parseDocxStream(input, imageSaver)
-                }
-            }.getOrDefault(emptyList())
-            blocks.addAll(extracted)
-        } else if (ext == "doc" || mimeType == "application/msword") {
-            val extracted = runCatching {
-                extractReadableRunsFromLegacyDoc(attachmentFile.readBytes())
-            }.getOrDefault(emptyList())
-            blocks.addAll(extracted)
+        val extracted = when {
+            ext == "docx" || mimeType.contains("wordprocessingml", ignoreCase = true) -> {
+                runCatching {
+                    attachmentFile.inputStream().buffered(65_536).use { input ->
+                        parseDocxStream(input, imageSaver)
+                    }
+                }.getOrDefault(emptyList())
+            }
+            ext == "doc" || mimeType == "application/msword" || mimeType == "application/vnd.ms-word" -> {
+                runCatching {
+                    extractReadableRunsFromLegacyDoc(attachmentFile.readBytes())
+                }.getOrDefault(emptyList())
+            }
+            ext == "md" || ext == "markdown" || mimeType.contains("markdown", ignoreCase = true) -> {
+                runCatching {
+                    parsePlainOrMarkdownText(readUtf8Bounded(attachmentFile), isMarkdown = true)
+                }.getOrDefault(emptyList())
+            }
+            ext == "csv" || mimeType.contains("csv", ignoreCase = true) -> {
+                runCatching {
+                    val rows = parseCsvToTableRows(readUtf8Bounded(attachmentFile))
+                    if (rows.isNotEmpty()) listOf(NoteBlock(type = NoteBlockType.TABLE, tableRows = rows))
+                    else emptyList()
+                }.getOrDefault(emptyList())
+            }
+            ext == "rtf" || mimeType.contains("rtf", ignoreCase = true) -> {
+                runCatching {
+                    extractReadableBlocksFromRtf(readUtf8Bounded(attachmentFile))
+                }.getOrDefault(emptyList())
+            }
+            ext == "txt" || mimeType.startsWith("text/plain", ignoreCase = true) -> {
+                runCatching {
+                    parsePlainOrMarkdownText(readUtf8Bounded(attachmentFile), isMarkdown = false)
+                }.getOrDefault(emptyList())
+            }
+            else -> emptyList()
         }
+        blocks.addAll(extracted)
 
         if (blocks.size == 1 && ext != "pdf" && !mimeType.contains("pdf", ignoreCase = true)) {
             blocks.add(
                 NoteBlock(
                     type = NoteBlockType.PARAGRAPH,
-                    text = "Original file attached above. Tap Open to view in full fidelity or add your study notes below."
+                    text = "Original file attached above. Tap View to read inside RUSH or add your study notes below."
                 )
             )
         }
@@ -85,6 +126,309 @@ object NoteDocumentParser {
             suggestedTitle = baseTitle,
             document = NoteRichDocument(version = 1, blocks = blocks)
         )
+    }
+
+    /**
+     * Parses a stored non-PDF document file for RUSH's built-in in-app document viewer
+     * without requiring any external app. Gracefully handles missing, corrupted, or unsupported files.
+     */
+    fun parseDocumentForInAppViewing(
+        file: File?,
+        displayName: String,
+        mimeType: String
+    ): InAppDocumentPreviewContent {
+        val cleanTitle = displayName.ifBlank { file?.name ?: "Document" }
+        val ext = cleanTitle.substringAfterLast('.', file?.extension.orEmpty()).lowercase()
+        val formatLabel = when {
+            ext == "docx" || mimeType.contains("wordprocessingml", ignoreCase = true) -> "DOCX"
+            ext == "doc" || mimeType == "application/msword" || mimeType == "application/vnd.ms-word" -> "DOC"
+            ext == "md" || ext == "markdown" || mimeType.contains("markdown", ignoreCase = true) -> "Markdown"
+            ext == "csv" || mimeType.contains("csv", ignoreCase = true) -> "CSV"
+            ext == "rtf" || mimeType.contains("rtf", ignoreCase = true) -> "RTF"
+            ext == "txt" || mimeType.startsWith("text/plain", ignoreCase = true) -> "Text"
+            ext.isNotBlank() -> ext.uppercase()
+            else -> "Document"
+        }
+
+        if (file == null || !file.isFile || !file.exists()) {
+            return InAppDocumentPreviewContent(
+                title = cleanTitle,
+                formatLabel = formatLabel,
+                blocks = emptyList(),
+                errorMessage = "This attachment file is missing from local storage. Re-import the APKG or re-sync from Google Drive to restore it."
+            )
+        }
+        if (file.length() <= 0L) {
+            return InAppDocumentPreviewContent(
+                title = cleanTitle,
+                formatLabel = formatLabel,
+                blocks = emptyList(),
+                errorMessage = "This document file appears to be empty (0 bytes)."
+            )
+        }
+
+        return runCatching {
+            val blocks: List<NoteBlock> = when {
+                ext == "docx" || mimeType.contains("wordprocessingml", ignoreCase = true) -> {
+                    file.inputStream().buffered(65_536).use { input ->
+                        parseDocxStream(input) { _, _ -> null }
+                    }
+                }
+                ext == "doc" || mimeType == "application/msword" || mimeType == "application/vnd.ms-word" -> {
+                    extractReadableRunsFromLegacyDoc(file.readBytes())
+                }
+                ext == "md" || ext == "markdown" || mimeType.contains("markdown", ignoreCase = true) -> {
+                    parsePlainOrMarkdownText(readUtf8Bounded(file), isMarkdown = true)
+                }
+                ext == "csv" || mimeType.contains("csv", ignoreCase = true) -> {
+                    val rows = parseCsvToTableRows(readUtf8Bounded(file))
+                    if (rows.isNotEmpty()) listOf(NoteBlock(type = NoteBlockType.TABLE, tableRows = rows))
+                    else emptyList()
+                }
+                ext == "rtf" || mimeType.contains("rtf", ignoreCase = true) -> {
+                    extractReadableBlocksFromRtf(readUtf8Bounded(file))
+                }
+                ext == "txt" || mimeType.startsWith("text/", ignoreCase = true) -> {
+                    parsePlainOrMarkdownText(readUtf8Bounded(file), isMarkdown = false)
+                }
+                else -> {
+                    val raw = file.readBytes()
+                    if (isMostlyReadableText(raw)) {
+                        parsePlainOrMarkdownText(raw.toString(Charsets.UTF_8), isMarkdown = false)
+                    } else {
+                        return InAppDocumentPreviewContent(
+                            title = cleanTitle,
+                            formatLabel = formatLabel,
+                            blocks = emptyList(),
+                            errorMessage = "Inline viewing is not supported for .$ext files yet. You can still open it with an external app if available."
+                        )
+                    }
+                }
+            }
+
+            if (blocks.isEmpty()) {
+                InAppDocumentPreviewContent(
+                    title = cleanTitle,
+                    formatLabel = formatLabel,
+                    blocks = emptyList(),
+                    errorMessage = "No readable text or tables could be extracted from this $formatLabel file. It may be scanned, encrypted, or damaged."
+                )
+            } else {
+                InAppDocumentPreviewContent(
+                    title = cleanTitle,
+                    formatLabel = formatLabel,
+                    blocks = blocks
+                )
+            }
+        }.getOrElse {
+            InAppDocumentPreviewContent(
+                title = cleanTitle,
+                formatLabel = formatLabel,
+                blocks = emptyList(),
+                errorMessage = "Unable to open this $formatLabel file inline because the file appears corrupted or uses an unsupported variant."
+            )
+        }
+    }
+
+    internal fun parsePlainOrMarkdownText(rawText: String, isMarkdown: Boolean): List<NoteBlock> {
+        val normalized = rawText.replace("\r\n", "\n").replace('\r', '\n').trim()
+        if (normalized.isBlank()) return emptyList()
+
+        val lines = normalized.split('\n')
+        val blocks = mutableListOf<NoteBlock>()
+        val paragraphBuf = mutableListOf<String>()
+        val tableBuf = mutableListOf<String>()
+        val headingRegex = Regex("""^(#{1,3})\s+(.+)$""")
+        val bulletRegex = Regex("""^[-*+]\s+(.+)$""")
+        val numberedRegex = Regex("""^\d+[.)]\s+(.+)$""")
+        val tableSepRegex = Regex("""^:?-{2,}:?$""")
+
+        fun flushParagraph() {
+            if (paragraphBuf.isEmpty()) return
+            val joined = paragraphBuf.joinToString("\n").trim()
+            if (joined.isNotEmpty()) {
+                blocks.add(NoteBlock(type = NoteBlockType.PARAGRAPH, text = joined))
+            }
+            paragraphBuf.clear()
+        }
+
+        fun flushTable() {
+            if (tableBuf.isEmpty()) return
+            val parsedRows = mutableListOf<List<String>>()
+            for (line in tableBuf) {
+                val trimmed = line.trim().removePrefix("|").removeSuffix("|")
+                val cells = trimmed.split('|').map { it.trim() }
+                val isSep = cells.isNotEmpty() && cells.all { it.isNotEmpty() && tableSepRegex.matches(it) }
+                if (!isSep && cells.isNotEmpty()) {
+                    parsedRows.add(cells)
+                }
+            }
+            if (parsedRows.size >= 2) {
+                val maxCols = parsedRows.maxOfOrNull { it.size }?.coerceAtLeast(1) ?: 1
+                val normalizedRows = parsedRows.map { row ->
+                    if (row.size < maxCols) row + List(maxCols - row.size) { "" } else row
+                }
+                blocks.add(NoteBlock(type = NoteBlockType.TABLE, tableRows = normalizedRows))
+            } else {
+                paragraphBuf.addAll(tableBuf)
+                flushParagraph()
+            }
+            tableBuf.clear()
+        }
+
+        for (rawLine in lines) {
+            val trimmed = rawLine.trim()
+            if (trimmed.isEmpty()) {
+                flushTable()
+                flushParagraph()
+                continue
+            }
+            if (isMarkdown && trimmed.contains('|') && trimmed.count { it == '|' } >= 2) {
+                flushParagraph()
+                tableBuf.add(trimmed)
+                continue
+            } else if (tableBuf.isNotEmpty()) {
+                flushTable()
+            }
+
+            if (isMarkdown) {
+                val headingMatch = headingRegex.matchEntire(trimmed)
+                if (headingMatch != null) {
+                    flushParagraph()
+                    blocks.add(
+                        NoteBlock(
+                            type = NoteBlockType.HEADING,
+                            headingLevel = headingMatch.groupValues[1].length.coerceIn(1, 3),
+                            text = headingMatch.groupValues[2].trim()
+                        )
+                    )
+                    continue
+                }
+                val bulletMatch = bulletRegex.matchEntire(trimmed)
+                if (bulletMatch != null) {
+                    flushParagraph()
+                    blocks.add(
+                        NoteBlock(
+                            type = NoteBlockType.BULLET_LIST,
+                            text = bulletMatch.groupValues[1].trim()
+                        )
+                    )
+                    continue
+                }
+                val numMatch = numberedRegex.matchEntire(trimmed)
+                if (numMatch != null) {
+                    flushParagraph()
+                    blocks.add(
+                        NoteBlock(
+                            type = NoteBlockType.NUMBERED_LIST,
+                            text = numMatch.groupValues[1].trim()
+                        )
+                    )
+                    continue
+                }
+            }
+            paragraphBuf.add(rawLine.trimEnd())
+        }
+        flushTable()
+        flushParagraph()
+        return blocks
+    }
+
+    internal fun parseCsvToTableRows(rawCsv: String, maxRows: Int = 250): List<List<String>> {
+        val normalized = rawCsv.replace("\r\n", "\n").replace('\r', '\n').trim()
+        if (normalized.isBlank()) return emptyList()
+
+        val rows = mutableListOf<List<String>>()
+        val currentRow = mutableListOf<String>()
+        val cell = StringBuilder()
+        var inQuotes = false
+        var i = 0
+        while (i < normalized.length && rows.size < maxRows) {
+            val ch = normalized[i]
+            when {
+                inQuotes -> {
+                    if (ch == '"') {
+                        if (i + 1 < normalized.length && normalized[i + 1] == '"') {
+                            cell.append('"')
+                            i++
+                        } else {
+                            inQuotes = false
+                        }
+                    } else {
+                        cell.append(ch)
+                    }
+                }
+                ch == '"' -> inQuotes = true
+                ch == ',' -> {
+                    currentRow.add(cell.toString().trim())
+                    cell.setLength(0)
+                }
+                ch == '\n' -> {
+                    currentRow.add(cell.toString().trim())
+                    cell.setLength(0)
+                    if (currentRow.any { it.isNotBlank() }) {
+                        rows.add(currentRow.toList())
+                    }
+                    currentRow.clear()
+                }
+                else -> cell.append(ch)
+            }
+            i++
+        }
+        if ((cell.isNotEmpty() || currentRow.isNotEmpty()) && rows.size < maxRows) {
+            currentRow.add(cell.toString().trim())
+            if (currentRow.any { it.isNotBlank() }) {
+                rows.add(currentRow.toList())
+            }
+        }
+        if (rows.isEmpty()) return emptyList()
+        val maxCols = rows.maxOfOrNull { it.size }?.coerceAtLeast(1) ?: 1
+        return rows.map { row ->
+            if (row.size < maxCols) row + List(maxCols - row.size) { "" } else row
+        }
+    }
+
+    internal fun extractReadableBlocksFromRtf(rawRtf: String): List<NoteBlock> {
+        if (rawRtf.isBlank()) return emptyList()
+        val cleaned = rawRtf
+            .replace(Regex("""\{\\\*[^{}]*\}"""), "")
+            .replace(Regex("""\\(par|line)\b\s?"""), "\n")
+            .replace(Regex("""\\tab\b\s?"""), "    ")
+            .replace(Regex("""\\'([0-9a-fA-F]{2})""")) { match ->
+                match.groupValues[1].toIntOrNull(16)?.toChar()?.toString().orEmpty()
+            }
+            .replace(Regex("""\\[a-zA-Z]+-?\d*\s?"""), "")
+            .replace("{", "")
+            .replace("}", "")
+        return parsePlainOrMarkdownText(cleaned, isMarkdown = false)
+    }
+
+    private fun readUtf8Bounded(file: File, maxBytes: Int = 1_500_000): String {
+        val bytes = file.inputStream().use { input ->
+            val buf = ByteArray(minOf(file.length().coerceAtMost(maxBytes.toLong()).toInt(), maxBytes))
+            var offset = 0
+            while (offset < buf.size) {
+                val read = input.read(buf, offset, buf.size - offset)
+                if (read <= 0) break
+                offset += read
+            }
+            if (offset == buf.size) buf else buf.copyOf(offset)
+        }
+        val clean = stripLeadingUtf8BomAndWhitespace(bytes)
+        return clean.toString(Charsets.UTF_8)
+    }
+
+    private fun isMostlyReadableText(bytes: ByteArray): Boolean {
+        if (bytes.isEmpty()) return false
+        val sampleLen = minOf(bytes.size, 4096)
+        var printable = 0
+        for (i in 0 until sampleLen) {
+            val b = bytes[i].toInt() and 0xFF
+            if (b in 32..126 || b == 9 || b == 10 || b == 13 || b >= 128) {
+                printable++
+            }
+        }
+        return printable.toFloat() / sampleLen.toFloat() >= 0.85f
     }
 
     /**

@@ -2468,30 +2468,51 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
     // --- Offline Deck Notes ---
 
     fun observeDeckNoteCount(deckId: String): Flow<Int> = repo.observeDeckNoteCount(deckId)
+        .catch { error ->
+            _statusMessage.value = "Could not load deck notes: ${error.localizedMessage ?: "database error"}"
+            emit(0)
+        }
 
     fun observeDeckNotes(deckId: String): Flow<List<DeckNoteEntity>> = repo.observeDeckNotes(deckId)
+        .catch { error ->
+            _statusMessage.value = "Could not load deck notes: ${error.localizedMessage ?: "database error"}"
+            emit(emptyList())
+        }
 
     fun createBlankNote(deckId: String, title: String, onCreated: (DeckNoteEntity) -> Unit = {}) {
         viewModelScope.launch {
-            val created = repo.createDeckNote(deckId = deckId, title = title)
-            onCreated(created)
+            runCatching { repo.createDeckNote(deckId = deckId, title = title) }
+                .onSuccess(onCreated)
+                .onFailure { error ->
+                    _statusMessage.value = "Could not create note: ${error.localizedMessage ?: "database error"}"
+                }
         }
     }
 
     suspend fun saveNoteDocument(noteId: String, title: String, document: NoteRichDocument): DeckNoteEntity? {
-        return repo.updateDeckNote(noteId, title, document)
+        return runCatching { repo.updateDeckNote(noteId, title, document) }
+            .onFailure { error ->
+                _statusMessage.value = "Could not save note: ${error.localizedMessage ?: "database error"}"
+            }
+            .getOrNull()
     }
 
     fun renameNote(noteId: String, newTitle: String) {
         viewModelScope.launch {
-            repo.renameDeckNote(noteId, newTitle)
+            runCatching { repo.renameDeckNote(noteId, newTitle) }
+                .onFailure { error ->
+                    _statusMessage.value = "Could not rename note: ${error.localizedMessage ?: "database error"}"
+                }
         }
     }
 
     fun deleteNote(noteId: String) {
         viewModelScope.launch {
-            repo.permanentlyDeleteDeckNote(noteId)
-            _statusMessage.value = "Note deleted"
+            runCatching { repo.permanentlyDeleteDeckNote(noteId) }
+                .onSuccess { _statusMessage.value = "Note deleted" }
+                .onFailure { error ->
+                    _statusMessage.value = "Could not delete note: ${error.localizedMessage ?: "database error"}"
+                }
         }
     }
 
@@ -2501,39 +2522,19 @@ class RushViewModel(application: Application) : AndroidViewModel(application) {
             .getOrNull()
     }
 
+    suspend fun createDocumentBlockFromUri(uri: Uri): NoteBlock? {
+        return runCatching { repo.saveNoteDocumentFromUri(uri) }
+            .onFailure { _statusMessage.value = "Failed to add document: ${it.localizedMessage}" }
+            .getOrNull()
+    }
+
     suspend fun createImageBlockFromBitmap(bitmap: android.graphics.Bitmap): NoteBlock? {
         return runCatching { repo.saveNoteBitmap(bitmap) }
             .onFailure { _statusMessage.value = "Failed to paste image: ${it.localizedMessage}" }
             .getOrNull()
     }
 
-    fun importDocumentAsNewNote(deckId: String, uri: Uri, onImported: (DeckNoteEntity) -> Unit = {}) {
-        viewModelScope.launch {
-            runCatching {
-                repo.importDocumentAsNote(deckId, uri)
-            }.onSuccess { note ->
-                _statusMessage.value = "Saved note '${note.title}'"
-                onImported(note)
-            }.onFailure { e ->
-                _statusMessage.value = "Could not import document: ${e.localizedMessage}"
-            }
-        }
-    }
-
-    suspend fun extractDocumentBlocksForUri(uri: Uri): Pair<String, List<NoteBlock>>? {
-        return runCatching { repo.extractDocumentBlocksForUri(uri) }
-            .onFailure { _statusMessage.value = "Could not read document: ${it.localizedMessage}" }
-            .getOrNull()
-    }
-
     fun getNoteAttachmentFile(fileName: String): File? = repo.getNoteAttachmentFile(fileName)
-
-    fun openNoteAttachment(fileName: String, mimeType: String) {
-        val opened = repo.openNoteAttachmentExternally(fileName, mimeType)
-        if (!opened) {
-            _statusMessage.value = "No installed viewer app can open this document"
-        }
-    }
 
     private fun queryDisplayName(uri: Uri): String? {
         return runCatching {
