@@ -2016,7 +2016,7 @@ private data class PdfSearchHit(
 )
 
 private suspend fun searchPdfFile(file: File, query: String): List<PdfSearchHit> {
-    if (Build.VERSION.SDK_INT < 35 || query.isBlank()) return emptyList()
+    if (query.isBlank()) return emptyList()
     val session = PdfRendererHolder.open(file) ?: return emptyList()
     return try {
         session.searchText(query)
